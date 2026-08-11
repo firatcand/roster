@@ -32,7 +32,13 @@ const FIXTURE = {
   // driver message (`connect ECONNREFUSED <host>:<port>`) reaching stdout is
   // exactly the leak §10 forbids.
   dbHost: '127.0.0.1:1',
+  // The staged rotation credential and the interim provider-issued one: both
+  // must be absent from every transcript in every mode.
+  stagedPassword: `Cc2_${randomBytes(32).toString('base64url')}-C3_`,
+  interimPassword: 'Provider-ISSUED!interim#2026',
 };
+
+const CITATION = `sha256:${'5c6d7e8f'.repeat(8)}`;
 
 const FORBIDDEN_SHAPES: Array<{ name: string; pattern: RegExp }> = [
   { name: 'connection string', pattern: /postgres(?:ql)?:\/\//iu },
@@ -86,11 +92,11 @@ const INVOCATIONS: string[][] = [
   ['init'],
   ['doctor'],
   ['ingest', '--manifest', '{"source":{"kind":"workspace-file","workspacePath":"payload.md"}}'],
-  ['save', '--kind', 'concept', '--slug', 'x'],
+  ['save', '--kind', 'concept', '--slug', 'x', '--source-version', CITATION],
   ['get', '--kind', 'concept', '--slug', 'x'],
-  ['event', '--kind', 'note'],
+  ['event', '--kind', 'note', '--source-version', CITATION],
   ['link', 'a', 'rel', 'b'],
-  ['merge', 'a', 'b'],
+  ['merge', 'a', 'b', '--source-version', CITATION],
   ['record', 'run', '--payload', '{}'],
   ['fs', 'put', '--kind', 'concept', '--slug', 'x', 'payload.md'],
   ['fs', 'get', '--kind', 'concept', '--slug', 'x', 'payload.md'],
@@ -99,6 +105,11 @@ const INVOCATIONS: string[][] = [
   ['query', 'anything'],
   ['mount', 'payload.md'],
   ['config', 'set', 'files.bucket', 'nope'],
+  // #383 §7.5: all three rotation modes. They never print a credential, a
+  // fragment of one, or the staged value they were handed.
+  ['init', '--rotate-runtime-credential'],
+  ['init', '--rotate-runtime-credential', '--recovery-provider-reset'],
+  ['init', '--rotate-runtime-credential', '--recovery-admin'],
 ];
 
 const CREDENTIAL_STATES: Array<{ name: string; env: Record<string, string | undefined> }> = [
@@ -110,6 +121,15 @@ const CREDENTIAL_STATES: Array<{ name: string; env: Record<string, string | unde
       ROSTER_BRAIN_ADMIN_URL: `postgresql://owner:${FIXTURE.adminPassword}@${FIXTURE.dbHost}/brain`,
       AWS_ACCESS_KEY_ID: FIXTURE.awsAccessKeyId,
       AWS_SECRET_ACCESS_KEY: FIXTURE.awsSecretAccessKey,
+      ROSTER_BRAIN_URL_NEXT: `postgresql://${RUNTIME_ROLE_NAME}:${FIXTURE.stagedPassword}@${FIXTURE.dbHost}/brain`,
+    },
+  },
+  {
+    name: 'a provider-issued interim credential plus a staged one',
+    env: {
+      ROSTER_BRAIN_URL: `postgresql://${RUNTIME_ROLE_NAME}:${encodeURIComponent(FIXTURE.interimPassword)}@${FIXTURE.dbHost}/brain`,
+      ROSTER_BRAIN_ADMIN_URL: `postgresql://owner:${FIXTURE.adminPassword}@${FIXTURE.dbHost}/brain`,
+      ROSTER_BRAIN_URL_NEXT: `postgresql://${RUNTIME_ROLE_NAME}:${FIXTURE.stagedPassword}@${FIXTURE.dbHost}/brain`,
     },
   },
 ];

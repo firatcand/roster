@@ -17,16 +17,12 @@ export const BACKUP_DEFERRED_CONSTRAINTS: readonly string[] = [
 // and `files` (both FK mounts). NOTE: this is the authoritative core set — do NOT
 // reuse table.ts CORE_TABLES, which omits entity_merges/entity_aliases (they'd be
 // misclassified as agent tables and the broker can't recreate their FKs/indexes).
+// #383 PR B: the source-lifecycle block leads. entities/facts/events/entity_merges
+// now carry a FK to brain.source_versions AND an insert-only citation trigger, so
+// a restore must land every cited source version BEFORE the rows that cite it.
+// The move is FK-safe in the other direction: no lifecycle or extraction table
+// references entities, mounts, documents, or files.
 export const CORE_TABLE_ORDER: readonly string[] = [
-  'entities',
-  'mounts',
-  'facts',
-  'events',
-  'edges',
-  'documents',
-  'files',
-  'entity_aliases',
-  'entity_merges',
   'source_objects',
   'logical_sources',
   'source_versions',
@@ -37,6 +33,15 @@ export const CORE_TABLE_ORDER: readonly string[] = [
   'source_chunks',
   'embedding_indexes',
   'chunk_embeddings',
+  'entities',
+  'mounts',
+  'facts',
+  'events',
+  'edges',
+  'documents',
+  'files',
+  'entity_aliases',
+  'entity_merges',
 ];
 
 export const CORE_TABLES: ReadonlySet<string> = new Set(CORE_TABLE_ORDER);

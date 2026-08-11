@@ -7,7 +7,7 @@ import pg from 'pg';
 import { createBrainPool } from '../src/lib/brain/connect.ts';
 import { runMigrations } from '../src/lib/brain/migrate.ts';
 import { ensureRuntimeRole } from '../src/lib/brain/roles.ts';
-import { saveEntity } from '../src/lib/brain/save.ts';
+import { saveEntity as saveEntityCited, type SaveInput } from '../src/lib/brain/save.ts';
 import { createLink } from '../src/lib/brain/link.ts';
 import { mountFile } from '../src/lib/brain/mount.ts';
 import { query } from '../src/lib/brain/search.ts';
@@ -17,6 +17,19 @@ import { runDoctor } from '../src/lib/brain/doctor.ts';
 import { exportBrain } from '../src/lib/brain/export.ts';
 import { importBrain } from '../src/lib/brain/import.ts';
 import { HAS_DB, createFreshDb, runtimeClient, seedWorkspaceIdentity } from './brain-helpers.ts';
+import { mintStructuredRecordVersion } from './support/structured-record-fixture.ts';
+
+// #383 PR B: every semantic write cites an immutable structured-record source
+// version. One is minted per fresh database and threaded here so these
+// assertions stay about retrieval rather than about citations.
+let cite = '';
+
+function saveEntity(
+  client: pg.PoolClient | pg.Client,
+  input: Omit<SaveInput, 'sourceVersionId'>,
+): ReturnType<typeof saveEntityCited> {
+  return saveEntityCited(client, { ...input, sourceVersionId: cite });
+}
 
 const opts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set' };
 
@@ -24,10 +37,13 @@ function tmpDir(): string {
   return mkdtempSync(join(tmpdir(), 'brain-search-'));
 }
 
-async function initBrain(url: string): Promise<pg.Pool> {
+// `mint: false` leaves the database with ZERO data rows, which `importBrain`'s
+// empty-target guard requires of a restore destination.
+async function initBrain(url: string, mint = true): Promise<pg.Pool> {
   const pool = createBrainPool('admin', url);
   await runMigrations(pool);
   await seedWorkspaceIdentity(pool);
+  if (mint) cite = await mintStructuredRecordVersion(url);
   return pool;
 }
 
@@ -234,7 +250,7 @@ test('ROS-141 backup round-trips a brain with pgvector embeddings', opts, async 
   const dstDb = await createFreshDb();
   const dir = tmpDir();
   const src = await initBrain(srcDb.url);
-  const dst = await initBrain(dstDb.url);
+  const dst = await initBrain(dstDb.url, false);
   try {
     await mountText(src, dir, 'doc.md', 'Vectored content for backup round-trip.', true);
     const embText = async (pool: pg.Pool): Promise<string[]> =>

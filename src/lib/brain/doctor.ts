@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { RUNTIME_ROLE } from './roles.ts';
+import { CITED_SEMANTIC_BROKERS, RUNTIME_ROLE } from './roles.ts';
 import { pendingMigrations } from './migrate.ts';
 
 // The COMPLETE executable surface the runtime role may hold in brain_evidence:
@@ -296,6 +296,94 @@ async function checksForRole(client: pg.PoolClient, roleName: string): Promise<D
           WHERE n.nspname = 'brain_evidence' AND c.relkind = 'S'
             AND has_sequence_privilege($1, c.oid, p.priv)`,
         [roleName, [...APPROVED_EVIDENCE_EXECUTE_SIGNATURES]],
+      ),
+    );
+  }
+
+  // #383 (AC-2/AC-7): the semantic write path is broker-only. The runtime role
+  // must hold no INSERT/UPDATE/DELETE at table OR column granularity on the four
+  // tables a semantic write is recorded in, EXECUTE on exactly the three cited
+  // brokers (plus the shipped canonical_id reader), and PUBLIC must hold EXECUTE
+  // on no brain function at all — `pg_proc.proacl IS NULL` means the PostgreSQL
+  // default is still in force, i.e. PUBLIC CAN execute, which is why the NULL
+  // clause is part of the violation and not part of the pass.
+  // brain.edges is the deliberate residual: `roster brain link` writes uncited
+  // until #397 registers edges here.
+  // Gated on the MIGRATION LEDGER, never on a sentinel broker: gating on
+  // save_entity_cited's existence meant dropping or renaming that one function
+  // silently deleted the whole audit while doctor stayed green. Any of the three
+  // brokers existing also arms it, so a hand-repaired Brain whose ledger row was
+  // lost is still audited. Once armed, a MISSING broker is a red finding.
+  const armed = await client.query<{ one: number }>(
+    `SELECT 1 AS one
+       WHERE EXISTS (
+         SELECT 1 FROM brain_meta.schema_migrations
+          WHERE filename LIKE '%\_runtime\_operations.sql'
+       )
+       OR EXISTS (
+         SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'brain'
+            AND n.nspname || '.' || p.proname
+                || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')' = ANY ($1)
+       )`,
+    [[...CITED_SEMANTIC_BROKERS]],
+  );
+  if ((armed.rowCount ?? 0) > 0) {
+    checks.push(
+      await check(
+        client,
+        'brain-semantic-broker-only',
+        'runtime role writes entities/facts/events/entity_merges only through the cited brokers'
+        + ' (brain.edges stays uncited until #397)',
+        'runtime role semantic-write privileges are wrong',
+        `SELECT 'brain.' || t.relname || ' ' || p.priv
+           FROM (VALUES ('entities'), ('facts'), ('events'), ('entity_merges')) AS t(relname)
+           CROSS JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE')) AS p(priv)
+          WHERE has_table_privilege($1, ('brain.' || t.relname)::regclass, p.priv)
+          UNION ALL
+         SELECT 'brain.' || t.relname || '.' || a.attname || ' ' || p.priv
+           FROM (VALUES ('entities'), ('facts'), ('events'), ('entity_merges')) AS t(relname)
+           JOIN pg_attribute a ON a.attrelid = ('brain.' || t.relname)::regclass
+           CROSS JOIN (VALUES ('INSERT'), ('UPDATE')) AS p(priv)
+          WHERE a.attnum > 0 AND NOT a.attisdropped
+            AND has_column_privilege($1, ('brain.' || t.relname)::regclass, a.attnum, p.priv)
+          UNION ALL
+         SELECT 'missing EXECUTE on ' || expected.signature
+           FROM unnest($2::text[]) AS expected(signature)
+          WHERE NOT EXISTS (
+            SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'brain'
+               AND n.nspname || '.' || p.proname
+                   || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')' = expected.signature
+               AND has_function_privilege($1, p.oid, 'EXECUTE')
+          )
+          UNION ALL
+         SELECT 'unexpected EXECUTE on ' || n.nspname || '.' || p.proname
+                || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')'
+           FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'brain'
+            AND has_function_privilege($1, p.oid, 'EXECUTE')
+            AND n.nspname || '.' || p.proname
+                || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')' <> ALL ($3::text[])
+          UNION ALL
+         SELECT 'PUBLIC EXECUTE on ' || n.nspname || '.' || p.proname
+                || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')'
+           FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'brain'
+            AND (
+              p.proacl IS NULL
+              OR EXISTS (
+                SELECT 1 FROM aclexplode(p.proacl) a
+                 WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+              )
+            )`,
+        [
+          roleName,
+          [...CITED_SEMANTIC_BROKERS],
+          // canonical_id is the shipped read helper the runtime role legitimately
+          // executes; everything else in `brain` is an unapproved surface.
+          [...CITED_SEMANTIC_BROKERS, 'brain.canonical_id(bigint)'],
+        ],
       ),
     );
   }

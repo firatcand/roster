@@ -518,7 +518,7 @@ export async function listFiles(
 }
 
 export type RmSpec = { kind: string; slug: string; filename: string; actor?: string };
-export type RmFileResult = { op: 'rm'; sourcePath: string; s3Deleted: boolean };
+export type RmFileResult = { op: 'rm'; bytesRetained: true };
 
 type LedgerHead = { op: string; source_path: string; bucket: string; s3_key: string };
 
@@ -554,30 +554,21 @@ async function readHead(client: pg.PoolClient | pg.Client, spec: RmSpec): Promis
   return r.rowCount === 0 ? null : r.rows[0]!;
 }
 
-// Remove a file in TWO locked transactions so the ledger truth is durable before
-// any bytes are destroyed:
+// #383 (AC-7): removal is a TOMBSTONE, never a byte deletion. One locked
+// transaction appends the durable op='rm' ledger row (unless already
+// tombstoned); after it commits the file is gone from every reader's view while
+// the immutable object survives for lineage, backfill (#384), and recovery.
 //
-//   Phase 1 — tombstone (durable). Append an op='rm' row (unless already
-//     tombstoned) and COMMIT. After this the file is gone from every reader's
-//     view, whether or not the S3 delete ever succeeds.
-//   Phase 2 — delete bytes. Re-acquire the lock, RE-READ the head, and delete
-//     the object only if the head is still a tombstone. If a put re-added the
-//     file between phases, the head is now a 'put' and we leave its bytes alone.
-//
-// Splitting the phases (vs. delete-before-commit) means a crash/commit-failure
-// can never strand current_files pointing at deleted bytes: the worst case is a
-// committed tombstone with an orphaned S3 object, which doctor flags and a re-run
-// (phase 2 again) cleans up. Both phases use auto-released xact locks — no
-// session-lock lifetime to leak onto a pooled connection.
+// The byte-deleting second phase — and with it the only production caller of
+// FileStore.del — is deliberately gone, which also drops `fs rm` from S3-live to
+// declared-only: tombstoning now needs no object-storage credential at all.
 export async function rmFile(
   client: pg.PoolClient | pg.Client,
-  store: FileStore,
   spec: RmSpec,
 ): Promise<RmFileResult> {
   const addr = { kind: spec.kind, slug: spec.slug, filename: spec.filename };
 
-  // Phase 1: durable tombstone.
-  const head = await withAddressLock(client, spec.kind, spec.slug, spec.filename, async () => {
+  await withAddressLock(client, spec.kind, spec.slug, spec.filename, async () => {
     const h = await readHead(client, spec);
     if (h === null) throw notFound(addr);
     if (h.op === 'put') {
@@ -590,34 +581,5 @@ export async function rmFile(
     return h;
   });
 
-  // Phase 2: best-effort delete, re-checked under the lock.
-  const s3Deleted = await withAddressLock(client, spec.kind, spec.slug, spec.filename, async () => {
-    const h = await readHead(client, spec);
-    // Only delete when the current head is still a tombstone — a concurrent put
-    // may have re-added the file, and its bytes must survive.
-    if (h !== null && h.op === 'rm') {
-      return tryDelete(store, h.s3_key);
-    }
-    return false;
-  });
-
-  return { op: 'rm', sourcePath: head.source_path, s3Deleted };
-}
-
-// The provider's own message can carry the bucket, endpoint, key, or a request
-// URL, none of which may reach a transcript (#383 §10) — only the error CLASS is
-// reported. This whole byte-deletion phase is removed in PR B, which makes
-// `fs rm` a pure ledger tombstone with no object-storage access at all.
-async function tryDelete(store: FileStore, key: string): Promise<boolean> {
-  try {
-    await store.del(key);
-    return true;
-  } catch (err) {
-    const kind = err instanceof Error && err.name.length > 0 ? err.name : 'Error';
-    process.stderr.write(
-      `roster brain fs rm: tombstoned in the ledger, but the object delete failed (${kind}); ` +
-        `run 'roster brain doctor' — the orphan will be flagged and a re-run retries the delete\n`,
-    );
-    return false;
-  }
+  return { op: 'rm', bytesRetained: true };
 }

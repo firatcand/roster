@@ -345,13 +345,14 @@ test('brain evidence schema installs append-only tables the runtime role can onl
       }
 
       // Pre-013 grants are untouched: source lifecycle stays denied, the merge
-      // broker stays granted.
+      // broker stays granted (#383 replaced the uncited 3-arg signature with the
+      // cited 4-arg one).
       await assert.rejects(
         fixture.runtime.query(`INSERT INTO brain.source_versions DEFAULT VALUES`),
         sqlState('42501'),
       );
       const merge = await fixture.runtime.query<{ ok: boolean }>(
-        `SELECT has_function_privilege(current_user, 'brain.merge_entities(bigint, bigint, text)', 'EXECUTE') AS ok`,
+        `SELECT has_function_privilege(current_user, 'brain.merge_entities_cited(bigint, bigint, text, text)', 'EXECUTE') AS ok`,
       );
       assert.equal(merge.rows[0]!.ok, true);
       const create = await fixture.runtime.query<{ ok: boolean }>(
@@ -528,6 +529,14 @@ test('brain evidence schema upgrades a populated 011-era brain in ledger order',
                 (SELECT count(*)::text FROM brain.entities WHERE slug = 'pre-upgrade-co') AS entities`,
       );
       assert.deepEqual(survivors.rows[0], { versions: '1', entities: '1' });
+
+      // #383 PR B (cheap half of P12): the pre-upgrade entity was written before
+      // the citation column existed, so it survives the upgrade UNCITED. The
+      // citation gate is insert-only precisely so a legacy row stays valid.
+      const legacyCitation = await upgradedPool.query<{ source_version_id: string | null }>(
+        `SELECT source_version_id FROM brain.entities WHERE slug = 'pre-upgrade-co'`,
+      );
+      assert.equal(legacyCitation.rows[0]!.source_version_id, null);
 
       // Grants land with the same bootstrap transaction: the runtime role can
       // record evidence immediately after the upgrade, with no re-init step.

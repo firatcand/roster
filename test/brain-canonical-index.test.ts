@@ -5,7 +5,19 @@ import { createBrainPool, withBrainClient } from '../src/lib/brain/connect.ts';
 import { runMigrations } from '../src/lib/brain/migrate.ts';
 import { ensureRuntimeRole } from '../src/lib/brain/roles.ts';
 import { HAS_DB, createFreshDb, runtimeClient, type FreshDb } from './brain-helpers.ts';
-import { mergeEntities } from '../src/lib/brain/merge.ts';
+import { mergeEntities as mergeEntitiesCited, type MergeInput } from '../src/lib/brain/merge.ts';
+import { mintStructuredRecordVersion } from './support/structured-record-fixture.ts';
+
+// #383 PR B: merge goes through the cited broker, and every raw seed below now
+// carries the same minted structured-record citation.
+let cite = '';
+
+function mergeEntities(
+  client: pg.PoolClient | pg.Client,
+  input: Omit<MergeInput, 'sourceVersionId'>,
+): ReturnType<typeof mergeEntitiesCited> {
+  return mergeEntitiesCited(client, { ...input, sourceVersionId: cite });
+}
 
 const opts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set' };
 
@@ -31,34 +43,38 @@ async function provisionLarge(): Promise<Setup> {
 
   const admin = new pg.Client({ connectionString: fresh.url });
   await admin.connect();
+  cite = await mintStructuredRecordVersion(fresh.url);
   // Seed a large brain so the planner prefers indexes over a seq scan. A handful
   // of named entities (org-1..org-10) drive the merge tests; the bulk use diverse
   // md5 slugs (the realistic dedup case — varied names, where the trigram index
   // is actually selective, unlike a shared 'org-N' prefix).
   await admin.query(
-    `INSERT INTO brain.entities (kind, slug, title)
-       SELECT 'org', 'org-' || g, 'Org ' || g FROM generate_series(1, 10) g`,
+    `INSERT INTO brain.entities (kind, slug, title, source_version_id)
+       SELECT 'org', 'org-' || g, 'Org ' || g, $1 FROM generate_series(1, 10) g`,
+    [cite],
   );
   // Diverse slugs + a ~1KB body each so the table is genuinely large (~20MB):
   // at this size the planner prefers the trigram/lower indexes over a seq scan,
   // which is the whole point of the ticket. Real entities carry comparable bulk.
   await admin.query(
-    `INSERT INTO brain.entities (kind, slug, body)
-       SELECT 'org', md5(g::text), jsonb_build_object('pad', repeat('x', 1000))
+    `INSERT INTO brain.entities (kind, slug, body, source_version_id)
+       SELECT 'org', md5(g::text), jsonb_build_object('pad', repeat('x', 1000)), $2
          FROM generate_series(1, $1) g`,
-    [N],
+    [N, cite],
   );
   await admin.query(
     `INSERT INTO brain.entity_aliases (entity_id, alias)
        SELECT e.id, md5(e.id::text || 'a') FROM brain.entities e WHERE e.kind = 'org'`,
   );
   await admin.query(
-    `INSERT INTO brain.facts (entity_id, key, value)
-       SELECT e.id, 'hq', to_jsonb('city-' || e.id) FROM brain.entities e WHERE e.kind = 'org'`,
+    `INSERT INTO brain.facts (entity_id, key, value, source_version_id)
+       SELECT e.id, 'hq', to_jsonb('city-' || e.id), $1 FROM brain.entities e WHERE e.kind = 'org'`,
+    [cite],
   );
   await admin.query(
-    `INSERT INTO brain.events (entity_id, kind, payload)
-       SELECT e.id, 'seen', '{}'::jsonb FROM brain.entities e WHERE e.kind = 'org'`,
+    `INSERT INTO brain.events (entity_id, kind, payload, source_version_id)
+       SELECT e.id, 'seen', '{}'::jsonb, $1 FROM brain.entities e WHERE e.kind = 'org'`,
+    [cite],
   );
   await admin.query(
     `INSERT INTO brain.edges (src_id, dst_id, rel)

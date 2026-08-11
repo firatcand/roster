@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { redactBrainProviderFailure } from '../src/commands/brain.ts';
+import { duplicateMergeHint, redactBrainProviderFailure } from '../src/commands/brain.ts';
 import { ConditionalWriteUnsupported } from '../src/lib/brain/s3.ts';
 import { RosterError } from '../src/lib/errors.ts';
+import { parseBrainArgs } from '../src/lib/brain-args.ts';
 
 const BIN = resolve(process.cwd(), 'bin/roster.js');
 const PROJECT_ROOT = process.cwd();
@@ -98,28 +99,247 @@ test('the canonical Brain surface is exactly the spec verb list', () => {
   }
 });
 
-test('shipped guidance never instructs an agent to run a disabled Brain verb', () => {
-  const documents = [
-    'README.md',
-    'docs/API.md',
-    'docs/HOWTO.md',
+// ---------------------------------------------------------------------------
+// SHIPPED-GUIDANCE LINT — scope, stated plainly.
+//
+// This is a BEST-EFFORT REGEX LINT over known bad-invocation shapes. It is NOT a
+// markdown parser and NOT a shell parser, and it cannot catch every possible way
+// a doc can express a bad instruction. Doc correctness is owned by the docs
+// themselves and by review; this lint exists to stop the specific regressions we
+// have actually shipped from shipping twice.
+//
+// Known shapes it does NOT catch (each verified against this scanner — listed so
+// the boundary is visible rather than implied):
+//   1. a verb split across two code spans — "`roster brain` `query \"acme\"`"
+//   2. a non-ASCII space between the words — "roster brain<U+200B>query"
+//   3. an instruction co-located with a refusal marker in ONE statement —
+//      "`roster brain export` refuses, so run `roster brain mount ./x` instead."
+//   4. shell indirection — "VERB=query; roster brain $VERB"
+// Closing these needs invocation-scoped parsing, which is deliberately out of
+// scope: the arms race costs more than the class of bug it prevents.
+//
+// The guarded corpus is DERIVED from package.json#files, so a newly shipped
+// skill, agent, or template is linted from the day it is added rather than the
+// day someone remembers to extend a hand-maintained list. The two public references
+// under docs/ are added explicitly: they are not in the tarball but they are the
+// user-facing Brain documentation. Historical docs (roadmap, retros, superpowers
+// design specs) are deliberately NOT scanned — they record what shipped at the
+// time, and rewriting history to match today's surface would be a lie.
+const EXTRA_GUIDANCE_DOCS = ['docs/API.md', 'docs/HOWTO.md'] as const;
+const GUIDANCE_EXTENSIONS = ['.md', '.example'];
+
+function shippedGuidanceFiles(): string[] {
+  const manifest = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8')) as {
+    files: string[];
+  };
+  const found: string[] = [];
+  const walk = (relative: string): void => {
+    const absolute = join(PROJECT_ROOT, relative);
+    if (!existsSync(absolute)) return;
+    if (statSync(absolute).isDirectory()) {
+      for (const entry of readdirSync(absolute)) walk(`${relative}/${entry}`);
+      return;
+    }
+    if (GUIDANCE_EXTENSIONS.some((extension) => relative.endsWith(extension))) found.push(relative);
+  };
+  for (const entry of manifest.files) walk(entry.replace(/\/$/u, ''));
+  for (const extra of EXTRA_GUIDANCE_DOCS) walk(extra);
+  return found.sort();
+}
+
+type Statement = { text: string; line: number; fenced: boolean };
+
+// Continuations are normalized BEFORE anything is tokenized, so a command broken
+// across lines reads as the single command it is — `roster brain \` + `query`
+// must scan as `roster brain query`, not as two innocent fragments. A line
+// continues while it ends in a backslash or leaves a code span open (odd
+// backtick count). A trailing `|` is deliberately NOT a continuation: table rows
+// are independent statements, or one row silently borrows the next row's
+// citation.
+function needsContinuation(accumulated: string): boolean {
+  return accumulated.trimEnd().endsWith('\\')
+    || (accumulated.split('`').length - 1) % 2 === 1;
+}
+
+function joinContinuation(accumulated: string, next: string): string {
+  const left = accumulated.trimEnd().replace(/\\$/u, '').trimEnd();
+  return `${left} ${next.trim()}`;
+}
+
+// Both ``` and ~~~ open a fence; only ``` was recognized before, so a ~~~ block
+// was scanned as prose and could be excused by a neighbouring refusal marker.
+const FENCE = /^\s*(?:```|~~~)/u;
+
+// Every line starts its own statement (statements overlap rather than consume),
+// so a violating line is always scanned on its own terms — a sibling sentence
+// can never lend it an excuse.
+function statementsIn(text: string): Statement[] {
+  const lines = text.split('\n');
+  const statements: Statement[] = [];
+  let fenced = false;
+  for (const [index, line] of lines.entries()) {
+    if (FENCE.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    let cursor = index;
+    let statement = line;
+    while (cursor + 1 < lines.length && needsContinuation(statement)) {
+      cursor += 1;
+      statement = joinContinuation(statement, lines[cursor]!);
+    }
+    statements.push({ text: statement, line: index + 1, fenced });
+  }
+  return statements;
+}
+
+// A markdown table row is a series of independent command cells. Splitting them
+// matters for the citation scan: a cell's command must carry its own flag.
+function citationUnits(statement: string): string[] {
+  return statement.includes('|') ? statement.split('|') : [statement];
+}
+
+// A command reference is `roster brain <verb>` anywhere, or a backticked code
+// span opening with `brain <verb>` (how the docs' verb tables spell it). Bare
+// prose like "the brain save path" matches neither.
+function referencesVerb(verbs: string): RegExp {
+  return new RegExp(`(?:roster\\s+brain\\s+(?:${verbs})\\b|\`brain\\s+(?:${verbs})[ \`])`, 'u');
+}
+
+const DISABLED_VERBS = 'mount|table|sql|config|reindex|gc|export|import|query';
+const CITED_VERBS = 'save|event|merge';
+
+// Prose is allowed — required, even — to NAME a disabled verb in order to say it
+// refuses. A fenced command never is: it is there to be copied. The excuse is
+// scoped to the SAME logical statement, so a refusal marker in a neighbouring
+// sentence cannot launder a separate instruction.
+const REFUSAL_MARKERS = [
+  'fail closed', 'fails closed', 'fail-closed', 'refuse', 'refused', 'disabled',
+  'not available', 'never route', 'never reach', 'recognized but', 'legacy',
+  'BRAIN_LEGACY_COMMAND_DISABLED', 'BRAIN_RETRIEVAL_NOT_READY', 'until #352',
+];
+
+function disabledVerbOffenders(text: string, label: string): string[] {
+  const pattern = referencesVerb(DISABLED_VERBS);
+  const offenders: string[] = [];
+  for (const statement of statementsIn(text)) {
+    if (!pattern.test(statement.text)) continue;
+    const excused = !statement.fenced
+      && REFUSAL_MARKERS.some((marker) => statement.text.toLowerCase().includes(marker.toLowerCase()));
+    if (!excused) offenders.push(`${label}:${statement.line}`);
+  }
+  return offenders;
+}
+
+function uncitedWriteOffenders(text: string, label: string): string[] {
+  const pattern = referencesVerb(CITED_VERBS);
+  const offenders: string[] = [];
+  for (const statement of statementsIn(text)) {
+    for (const unit of citationUnits(statement.text)) {
+      if (!pattern.test(unit)) continue;
+      if (!unit.includes('--source-version')) offenders.push(`${label}:${statement.line}`);
+    }
+  }
+  return offenders;
+}
+
+test('the lint finds no disabled-Brain-verb instruction in shipped guidance', () => {
+  const offenders = shippedGuidanceFiles().flatMap((relative) =>
+    disabledVerbOffenders(readFileSync(join(PROJECT_ROOT, relative), 'utf8'), relative));
+  assert.deepEqual(offenders, []);
+});
+
+// #383 PR B: shipped guidance must not teach a command that cannot parse.
+// `--source-version` is mandatory on save/event/merge, so every invocation an
+// agent could copy has to carry it — prose and fenced alike, wrapped or not.
+test('the lint finds no uncited save, event, or merge in shipped guidance', () => {
+  const offenders = shippedGuidanceFiles().flatMap((relative) =>
+    uncitedWriteOffenders(readFileSync(join(PROJECT_ROOT, relative), 'utf8'), relative));
+  assert.deepEqual(offenders, []);
+});
+
+// The shapes this lint is responsible for. Each was a demonstrated miss once, so
+// each is now a regression case: if a canary stops being caught the lint has
+// silently narrowed. This list is the lint's CLAIM — not a completeness claim.
+// See the scope header above for shapes deliberately left uncovered.
+test('the lint keeps catching the known bad-invocation shapes', () => {
+  const caught = (canary: string, scan: (text: string, label: string) => string[]): boolean =>
+    scan(canary, 'canary').length > 0;
+
+  // (i) the verb split from `roster brain` by a backslash continuation.
+  assert.ok(caught('Run `roster brain \\\n   query "acme"` to look it up.', disabledVerbOffenders), 'split verb');
+  assert.ok(
+    caught('Run `roster brain \\\n   save --kind k --slug s` to record it.', uncitedWriteOffenders),
+    'split verb, uncited',
+  );
+
+  // (ii) a refusal marker in a SIBLING sentence must not excuse its neighbour.
+  assert.ok(
+    caught(
+      '`roster brain export` fails closed and refuses.\nNow run `roster brain mount ./notes.md` to load it.',
+      disabledVerbOffenders,
+    ),
+    'sibling excuse',
+  );
+
+  // (iii) a ~~~ fence is a fence.
+  assert.ok(caught('~~~bash\nroster brain table list\n~~~\n', disabledVerbOffenders), '~~~ fence');
+  assert.ok(
+    caught('~~~bash\nroster brain save --kind k --slug s\n~~~\n', uncitedWriteOffenders),
+    '~~~ fence, uncited',
+  );
+
+  // (iv) a table row must not borrow a later row's citation.
+  assert.ok(
+    caught(
+      '| Save | `roster brain save --kind k --slug s` |\n'
+      + '| Merge | `roster brain merge a b --source-version sha256:x` |\n',
+      uncitedWriteOffenders,
+    ),
+    'table row borrowing',
+  );
+
+  // And the shapes that must stay QUIET: a genuine refusal note, and a cited
+  // command wrapped across lines.
+  assert.equal(
+    disabledVerbOffenders('`roster brain query` fails closed until #352 ships.', 'canary').length,
+    0,
+    'a same-statement refusal note is not an instruction',
+  );
+  assert.equal(
+    uncitedWriteOffenders(
+      'Run `roster brain save --kind k --slug s \\\n  --source-version "$SOURCE_VERSION"`.',
+      'canary',
+    ).length,
+    0,
+    'a wrapped but cited command is fine',
+  );
+});
+
+// The corpus itself is an assertion: if package.json#files stops covering the
+// shipped guidance, both lints above silently scan nothing — a lint that reads
+// no files passes trivially.
+test('the linted guidance corpus is derived from package.json#files', () => {
+  const files = shippedGuidanceFiles();
+  for (const expected of [
     'skills/brain/SKILL.md',
+    'agents/brain-organizer.md',
     'templates/scaffold/brain/RESOLVER.md',
     'templates/CONTEXT.template.md',
     'templates/env.example',
-  ];
-  const disabled = /roster brain (mount|table|sql|config|reindex|gc|export|import|query)\b/gu;
-  const offenders: string[] = [];
-  for (const relative of documents) {
-    const text = readFileSync(join(PROJECT_ROOT, relative), 'utf8');
-    // Only fenced command blocks are instructions to RUN something; prose that
-    // names a disabled verb in order to say it refuses is required, not a bug.
-    const blocks = text.split(/^```/mu).filter((_, index) => index % 2 === 1);
-    for (const block of [...blocks, ...(relative.endsWith('.example') ? [text] : [])]) {
-      for (const match of block.matchAll(disabled)) offenders.push(`${relative}: ${match[0]}`);
-    }
+    'README.md',
+    'docs/API.md',
+    'docs/HOWTO.md',
+  ]) {
+    assert.ok(files.includes(expected), `${expected} must be in the guarded corpus`);
   }
-  assert.deepEqual(offenders, []);
+  assert.ok(files.length >= 20, `expected the shipped guidance corpus, got ${files.length} files`);
+  // History is documentation of the past, not instruction for the present.
+  for (const excluded of files) {
+    assert.equal(excluded.startsWith('docs/retros/'), false, excluded);
+    assert.equal(excluded.startsWith('docs/superpowers/'), false, excluded);
+    assert.equal(excluded === 'docs/roadmap.md', false, excluded);
+  }
 });
 
 // #383 §6.5: `record --file` may not touch caller-supplied content until the
@@ -358,4 +578,124 @@ test('a TLS handshake failure is classified and never echoes the private host', 
   // failure — the narrowing from round 3 must hold.
   const notTls = Object.assign(new Error('bad argument'), { code: 'ERR_INVALID_ARG_TYPE' });
   assert.equal(redactBrainProviderFailure(notTls), notTls);
+});
+
+// #383 §4.3 (T12): rotation grammar. The two recovery flags each REQUIRE the
+// rotation flag, are mutually exclusive, and rotation refuses --embeddings
+// because the flag makes init do ONLY the rotation.
+test('rotation argument grammar is explicit, exclusive, and never implicit', () => {
+  const ok = (argv: string[]): { rotation?: string } => {
+    const parsed = parseBrainArgs(argv);
+    assert.equal(parsed.kind, 'ok', argv.join(' '));
+    if (parsed.kind !== 'ok' || parsed.subcommand !== 'init') throw new Error('wrong shape');
+    return parsed;
+  };
+  const bad = (argv: string[], pattern: RegExp): void => {
+    const parsed = parseBrainArgs(argv);
+    assert.equal(parsed.kind, 'err', argv.join(' '));
+    assert.match(parsed.kind === 'err' ? parsed.message : '', pattern, argv.join(' '));
+  };
+
+  assert.equal(ok(['init']).rotation, undefined);
+  assert.equal(ok(['init', '--embeddings']).rotation, undefined);
+  assert.equal(ok(['init', '--rotate-runtime-credential']).rotation, 'runtime-self');
+  assert.equal(
+    ok(['init', '--rotate-runtime-credential', '--recovery-provider-reset']).rotation,
+    'provider-reset-adopt',
+  );
+  assert.equal(ok(['init', '--rotate-runtime-credential', '--recovery-admin']).rotation, 'admin-alter');
+
+  bad(
+    ['init', '--recovery-provider-reset'],
+    /--recovery-provider-reset requires --rotate-runtime-credential/u,
+  );
+  bad(['init', '--recovery-admin'], /--recovery-admin requires --rotate-runtime-credential/u);
+  bad(
+    ['init', '--rotate-runtime-credential', '--recovery-provider-reset', '--recovery-admin'],
+    /--recovery-provider-reset and --recovery-admin are mutually exclusive/u,
+  );
+  bad(
+    ['init', '--rotate-runtime-credential', '--embeddings'],
+    /--rotate-runtime-credential cannot be combined with --embeddings/u,
+  );
+
+  // doctor shares the parser and must not grow any rotation flag.
+  for (const flag of ['--rotate-runtime-credential', '--recovery-provider-reset', '--recovery-admin']) {
+    assert.equal(parseBrainArgs(['doctor', flag]).kind, 'err', flag);
+  }
+});
+
+// #383 PR B: `brain save`'s duplicate warning hands the agent a command to copy.
+// The markdown guards cannot see it — it is emitted at runtime — so the contract
+// is asserted directly. The REAL shell does the splitting here rather than a
+// hand-rolled `split(' ')`: the claim is that the hint is safe and correct to
+// paste into a shell, so anything less would be testing a different claim.
+function shellSplit(command: string): string[] {
+  const out = execFileSync('bash', ['-c', `printf '%s\\0' ${command}`], { encoding: 'utf8' });
+  return out.split('\0').filter((token) => token.length > 0);
+}
+
+const CITATION_ARG = `sha256:${'ab12cd34'.repeat(8)}`;
+
+// FIX 1's canary: the organizer mandates an ingest command, and an example that
+// omits --bytes-file is a command the executor refuses for every non
+// workspace-file origin. Lift the fenced example out of the doc, substitute its
+// placeholders, and require that it parses.
+test('the organizer ingest example is a command that actually parses', () => {
+  const doc = readFileSync(join(PROJECT_ROOT, 'agents/brain-organizer.md'), 'utf8');
+  // The organizer's fences are indented inside a numbered list, so the split is
+  // whitespace-tolerant rather than column-anchored.
+  const fenced = doc.split(/^[ \t]*```\w*[ \t]*$/mu).filter((_, index) => index % 2 === 1);
+  const example = fenced.find((block) => block.includes('roster brain ingest'));
+  assert.ok(example, 'the organizer must keep a fenced ingest example');
+
+  // Join the backslash continuations the way a shell would, then take the
+  // command itself out of its $( … ) capture and pipeline.
+  const joined = example.replace(/\\\n\s*/gu, ' ');
+  const line = joined.split('\n').find((entry) => entry.includes('roster brain ingest'))!;
+  const command = line.slice(line.indexOf('roster brain ingest')).split('|')[0]!.trim();
+
+  const concrete = command
+    .replaceAll('<name>', 'acme-brief')
+    .replaceAll('<workspace-id>', 'acme-workspace');
+  const tokens = shellSplit(concrete);
+  assert.deepEqual(tokens.slice(0, 2), ['roster', 'brain']);
+  const parsed = parseBrainArgs(tokens.slice(2));
+  assert.equal(parsed.kind, 'ok', concrete);
+  if (parsed.kind !== 'ok' || parsed.subcommand !== 'ingest') throw new Error('wrong shape');
+  // The executor refuses a non-workspace-file origin without bytes, so the
+  // example must carry them (src/commands/brain.ts, ingest input validation).
+  assert.ok(parsed.bytesFile, 'a structured-record example must pass --bytes-file');
+  const manifest = JSON.parse(parsed.manifest ?? '{}') as { source?: { kind?: string } };
+  assert.equal(manifest.source?.kind, 'structured-record');
+});
+
+test('the duplicate-save remediation is a command that actually parses', () => {
+  // Slugs are caller-supplied free text, so the hint must survive a space, a
+  // quote, and shell metacharacters without changing what it means.
+  for (const slug of ['acme-old', 'acme old', "o'brien", 'a;echo pwned', 'a$(echo x)', 'a b\'c']) {
+    const hint = duplicateMergeHint(slug);
+    assert.ok(hint.includes('--source-version'), hint);
+
+    const tokens = shellSplit(
+      hint.replace('<into-slug>', 'acme').replace('<sha256:…>', CITATION_ARG),
+    );
+    assert.deepEqual(tokens.slice(0, 3), ['roster', 'brain', 'merge'], hint);
+    const parsed = parseBrainArgs(tokens.slice(2));
+    assert.equal(parsed.kind, 'ok', hint);
+    if (parsed.kind !== 'ok' || parsed.subcommand !== 'merge') throw new Error('wrong shape');
+    // The slug round-trips BYTE-EXACT through the shell — no splitting, no
+    // expansion, no command substitution.
+    assert.equal(parsed.fromSlug, slug, hint);
+    assert.equal(parsed.intoSlug, 'acme', hint);
+    assert.equal(parsed.sourceVersion, CITATION_ARG, hint);
+  }
+
+  // The two shipped bugs this replaces: no citation flag, and a bare slug that
+  // reparses as extra positionals.
+  assert.equal(parseBrainArgs(['merge', 'acme-old', 'acme']).kind, 'err');
+  assert.equal(
+    parseBrainArgs(['merge', 'acme', 'old', 'acme', '--source-version', CITATION_ARG]).kind,
+    'err',
+  );
 });

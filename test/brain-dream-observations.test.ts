@@ -360,10 +360,11 @@ test('the 40P01 deadlock contract holds for a batching caller and never for Rost
 test('the 014 backfill reconstructs a total, deterministic, gap-free order', options, async (t) => {
   const files = loadMigrations(schemaDir());
   const legacy = files.filter((file) => Number.parseInt(file.filename.split('_', 1)[0]!, 10) <= 13);
+  const upgrades = files.filter((file) => Number.parseInt(file.filename.split('_', 1)[0]!, 10) > 13);
   assert.equal(legacy.at(-1)!.filename, '013_evidence_core.sql');
-  // 014 is the migration under test; later migrations may follow it, so this
-  // pins its presence and position after 013 rather than "014 is last".
-  assert.equal(files[legacy.length]!.filename, '014_dream_readiness.sql');
+  // The dream migration is the FIRST above the staged cut — never asserted to be
+  // the last file on disk, which any later migration would falsify.
+  assert.equal(upgrades[0]!.filename, '014_dream_readiness.sql');
 
   const staged = mkdtempSync(join(tmpdir(), 'roster-brain-013-'));
   for (const file of legacy) cpSync(join(schemaDir(), file.filename), join(staged, file.filename));
@@ -439,8 +440,10 @@ test('the 014 backfill reconstructs a total, deterministic, gap-free order', opt
         runtimeRole: roleBase,
         runtimePassword: password,
       });
-      // 014 is the migration under test; every later migration applies in the
-      // same upgrade, so this pins that 014 leads the applied set.
+      // Everything above the staged cut applies, in ledger order, starting with
+      // the dream migration; a sibling migration landing beside it is expected,
+      // not a regression.
+      assert.deepEqual(upgraded.migrations.applied, upgrades.map((file) => file.filename));
       assert.equal(upgraded.migrations.applied[0], '014_dream_readiness.sql');
     } finally {
       await pool.end();

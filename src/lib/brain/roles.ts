@@ -276,6 +276,19 @@ async function runtimeProtectedBrainTables(client: pg.PoolClient): Promise<Set<s
   return new Set(protectedTables.rows.map((row) => ident(row.table_name)));
 }
 
+// #383 (AC-2/AC-7): the exact executable semantic-write surface a runtime role
+// may hold, compared by FULL signature so an added overload reads as an
+// unapproved surface rather than silently passing. Doctor's
+// brain-semantic-broker-only check BUILDS its SQL from this same array, so the
+// granted surface and the audited surface cannot drift. Signatures are spelled
+// the way pg_catalog.oidvectortypes() renders them, which is what both the
+// GRANT (via to_regprocedure) and the catalog comparison require.
+export const CITED_SEMANTIC_BROKERS = [
+  'brain.save_entity_cited(text, text, text, jsonb, text, numeric, text, text)',
+  'brain.append_event_cited(bigint, text, jsonb, text, text)',
+  'brain.merge_entities_cited(bigint, bigint, text, text)',
+] as const;
+
 export async function applyGrants(
   client: pg.PoolClient,
   roleName: string = RUNTIME_ROLE,
@@ -300,19 +313,25 @@ export async function applyGrants(
   // function REVOKE above self-heals a pre-#383 Brain on re-init.
   await client.query(`GRANT EXECUTE ON FUNCTION brain.canonical_id(bigint) TO ${qrole}`);
 
-  // ROS-146: merge is now an admin-owned SECURITY DEFINER function (008). The
-  // runtime role EXECUTEs it instead of raw-inserting entity_merges/entity_aliases
-  // (those INSERT grants are withheld below), so the cycle guard and the
-  // canonical_id cache cannot be bypassed. refresh_canonical stays internal
-  // (called within the SECURITY DEFINER context), never granted to runtime.
-  // Guarded so pre-008 brains keep working.
-  const hasMerge = await client.query<{ t: string | null }>(
-    `SELECT to_regprocedure('brain.merge_entities(bigint, bigint, text)')::text AS t`,
-  );
-  if (hasMerge.rows[0]?.t) {
-    await client.query(
-      `GRANT EXECUTE ON FUNCTION brain.merge_entities(bigint, bigint, text) TO ${qrole}`,
+  // ROS-146 / #383: every semantic write is an admin-owned SECURITY DEFINER
+  // broker. The runtime role EXECUTEs the three cited brokers instead of
+  // raw-inserting entities/facts/events/entity_merges (those tables are
+  // registered runtime-protected by the runtime-operations migration, so the INSERT
+  // grant below is withheld
+  // structurally), so the citation gate, the cycle guard, and the canonical_id
+  // cache cannot be bypassed. refresh_canonical stays internal (called within the
+  // SECURITY DEFINER context), never granted to runtime. Each grant is guarded so
+  // a brain predating that migration keeps working; it drops the uncited 3-arg merge
+  // broker, so
+  // its guard simply stops matching.
+  for (const signature of CITED_SEMANTIC_BROKERS) {
+    const exists = await client.query<{ t: string | null }>(
+      `SELECT to_regprocedure($1)::text AS t`,
+      [signature],
     );
+    if (exists.rows[0]?.t) {
+      await client.query(`GRANT EXECUTE ON FUNCTION ${signature} TO ${qrole}`);
+    }
   }
 
   // ROS-146: the dedup %-prefilter relies on pg_trgm.similarity_threshold being

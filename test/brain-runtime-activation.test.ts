@@ -29,6 +29,10 @@ const REFUSED = '127.0.0.1:1';
 const RUNTIME_URL_REFUSED = `postgresql://${RUNTIME_ROLE_NAME}:${RUNTIME_PASSWORD}@${REFUSED}/brain`;
 const ADMIN_URL_REFUSED = `postgresql://owner:${RUNTIME_PASSWORD}@${REFUSED}/brain`;
 const CASE_BUDGET_MS = 10_000;
+const CITATION = `sha256:${'9f8e7d6c'.repeat(8)}`;
+const STAGED_PASSWORD = `Bb1_${randomBytes(32).toString('base64url')}-B2_`;
+const STAGED_URL = `postgresql://${RUNTIME_ROLE_NAME}:${STAGED_PASSWORD}@${UNROUTABLE}/brain`;
+const STAGED_ROLE_MISMATCH = `postgresql://someone_else:${STAGED_PASSWORD}@${UNROUTABLE}/brain`;
 
 type BrainBlock = 'none' | 'secrets-only' | 'storage-only' | 'storage-without-bucket' | 'complete';
 
@@ -75,10 +79,13 @@ function workspace(block: BrainBlock): { cwd: string; cleanup: () => void } {
   return { cwd, cleanup: () => rmSync(cwd, { recursive: true, force: true }) };
 }
 
+type StagedState = 'valid' | 'malformed' | 'role-mismatch';
+
 type CredentialState = {
   runtime?: boolean;
   admin?: boolean;
   objectStorage?: boolean;
+  staged?: StagedState;
 };
 
 function envFor(state: CredentialState, reachable = false): NodeJS.ProcessEnv {
@@ -97,6 +104,9 @@ function envFor(state: CredentialState, reachable = false): NodeJS.ProcessEnv {
     env['AWS_ACCESS_KEY_ID'] = 'AKIAACTIVATIONFIXTURE';
     env['AWS_SECRET_ACCESS_KEY'] = 'activation-fixture-secret';
   }
+  if (state.staged === 'valid') env['ROSTER_BRAIN_URL_NEXT'] = STAGED_URL;
+  if (state.staged === 'malformed') env['ROSTER_BRAIN_URL_NEXT'] = 'not-a-url';
+  if (state.staged === 'role-mismatch') env['ROSTER_BRAIN_URL_NEXT'] = STAGED_ROLE_MISMATCH;
   return env;
 }
 
@@ -104,17 +114,20 @@ const ACTIVATION_VERBS: Array<{ name: string; argv: string[]; s3: 'declared' | '
   { name: 'init', argv: ['init'], s3: 'declared', pg: 'admin+runtime' },
   { name: 'doctor', argv: ['doctor'], s3: 'declared', pg: 'admin' },
   { name: 'ingest', argv: ['ingest', '--manifest', '{"source":{"kind":"workspace-file","workspacePath":"payload.md"}}'], s3: 'live', pg: 'admin' },
-  { name: 'save', argv: ['save', '--kind', 'concept', '--slug', 'x'], s3: 'declared', pg: 'runtime' },
+  { name: 'save', argv: ['save', '--kind', 'concept', '--slug', 'x', '--source-version', CITATION], s3: 'declared', pg: 'runtime' },
   { name: 'get', argv: ['get', '--kind', 'concept', '--slug', 'x'], s3: 'declared', pg: 'runtime' },
-  { name: 'event', argv: ['event', '--kind', 'note'], s3: 'declared', pg: 'runtime' },
+  { name: 'event', argv: ['event', '--kind', 'note', '--source-version', CITATION], s3: 'declared', pg: 'runtime' },
   { name: 'link', argv: ['link', 'a', 'rel', 'b'], s3: 'declared', pg: 'runtime' },
-  { name: 'merge', argv: ['merge', 'a', 'b'], s3: 'declared', pg: 'runtime' },
+  { name: 'merge', argv: ['merge', 'a', 'b', '--source-version', CITATION], s3: 'declared', pg: 'runtime' },
   { name: 'record', argv: ['record', 'run', '--payload', '{}'], s3: 'declared', pg: 'runtime' },
   { name: 'fs put', argv: ['fs', 'put', '--kind', 'concept', '--slug', 'x', 'payload.md'], s3: 'live', pg: 'runtime' },
   { name: 'fs get', argv: ['fs', 'get', '--kind', 'concept', '--slug', 'x', 'payload.md'], s3: 'live', pg: 'runtime' },
   { name: 'fs ls', argv: ['fs', 'ls'], s3: 'declared', pg: 'runtime' },
-  { name: 'fs rm', argv: ['fs', 'rm', '--kind', 'concept', '--slug', 'x', 'payload.md'], s3: 'live', pg: 'runtime' },
+  // #383 PR B: removal is a pure ledger tombstone, so `fs rm` needs no ambient
+  // object-storage credential any more.
+  { name: 'fs rm', argv: ['fs', 'rm', '--kind', 'concept', '--slug', 'x', 'payload.md'], s3: 'declared', pg: 'runtime' },
 ];
+
 
 type Refusal = { ok: boolean; code: string; details: Record<string, unknown> };
 
@@ -303,5 +316,107 @@ test('resolveBrainActivationConfig is a pure predicate over declaration and ambi
     ws.cleanup();
     partial.cleanup();
     absent.cleanup();
+  }
+});
+
+// #383 §7.5 (T4 rotation rows). Rotation reads a DIFFERENT credential set per
+// mode, so instead of the generic six configuration states these rows run a
+// 4 x 2 sub-matrix: {staged absent, malformed, role-mismatch, valid} x {the
+// mode's own current credential present / absent}.
+const ROTATION_ROWS: Array<{ name: string; argv: string[]; current: 'runtime' | 'admin' }> = [
+  { name: 'rotate runtime-self', argv: ['init', '--rotate-runtime-credential'], current: 'runtime' },
+  {
+    name: 'rotate provider-reset-adopt',
+    argv: ['init', '--rotate-runtime-credential', '--recovery-provider-reset'],
+    current: 'runtime',
+  },
+  {
+    name: 'rotate admin-alter',
+    argv: ['init', '--rotate-runtime-credential', '--recovery-admin'],
+    current: 'admin',
+  },
+];
+
+test('rotation refuses an unconfigured or half-declared workspace before any credential read', () => {
+  for (const block of ['none', 'secrets-only'] as BrainBlock[]) {
+    const ws = workspace(block);
+    try {
+      for (const row of ROTATION_ROWS) {
+        const payload = refuse(row.argv, ws.cwd, {
+          runtime: true,
+          admin: true,
+          objectStorage: true,
+          staged: 'valid',
+        });
+        assert.equal(
+          payload.code,
+          block === 'none' ? 'BRAIN_NOT_CONFIGURED' : 'BRAIN_CONFIGURATION_INCOMPLETE',
+          `${block} ${row.name}`,
+        );
+      }
+    } finally {
+      ws.cleanup();
+    }
+  }
+});
+
+test('each rotation mode gates on its own current credential and on the staged one', () => {
+  const ws = workspace('complete');
+  try {
+    for (const row of ROTATION_ROWS) {
+      const present: CredentialState = row.current === 'admin' ? { admin: true } : { runtime: true };
+
+      for (const [staged, reason] of [
+        [undefined, 'missing'],
+        ['malformed', 'malformed'],
+        ['role-mismatch', 'role-mismatch'],
+      ] as Array<[StagedState | undefined, string]>) {
+        const payload = refuse(row.argv, ws.cwd, {
+          ...present,
+          ...(staged === undefined ? {} : { staged }),
+        });
+        assert.equal(payload.code, 'BRAIN_ROTATION_STAGED_CREDENTIAL_INVALID', `${row.name} ${reason}`);
+        assert.deepEqual(payload.details, {
+          reason,
+          role_name: RUNTIME_ROLE_NAME,
+          secrets_path: '/roster-brain-activation',
+          staged_env: 'ROSTER_BRAIN_URL_NEXT',
+        }, `${row.name} ${reason}`);
+      }
+
+      // A perfectly valid staged credential still refuses when the mode's own
+      // current credential is absent — and refuses BEFORE opening a socket.
+      const withoutCurrent = refuse(row.argv, ws.cwd, { staged: 'valid' });
+      assert.equal(
+        withoutCurrent.code,
+        row.current === 'admin' ? 'BRAIN_ADMIN_CREDENTIAL_INVALID' : 'BRAIN_RUNTIME_CREDENTIAL_INVALID',
+        row.name,
+      );
+      assert.equal(withoutCurrent.details['reason'], 'missing', row.name);
+    }
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// A normal init must never read the staged variable: poison it and assert the
+// failure is the ordinary runtime-credential refusal, never a rotation code.
+test('a normal brain init never reads the staged rotation credential', () => {
+  const ws = workspace('complete');
+  try {
+    const env = envFor({ admin: true });
+    env['ROSTER_BRAIN_URL_NEXT'] = 'postgres://poison:poison@127.0.0.1:1/poison';
+    const result = spawnSync(process.execPath, [BIN, 'brain', 'init', '--json'], {
+      encoding: 'utf8',
+      env,
+      cwd: ws.cwd,
+      timeout: CASE_BUDGET_MS,
+    });
+    assert.equal(result.status, 1);
+    const payload = JSON.parse(result.stdout) as Refusal;
+    assert.equal(payload.code, 'BRAIN_RUNTIME_CREDENTIAL_INVALID');
+    assert.equal(result.stdout.includes('poison'), false, 'the staged value must not be read or echoed');
+  } finally {
+    ws.cleanup();
   }
 });

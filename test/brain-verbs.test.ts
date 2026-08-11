@@ -5,14 +5,35 @@ import { runMigrations } from '../src/lib/brain/migrate.ts';
 import { ensureRuntimeRole } from '../src/lib/brain/roles.ts';
 import { HAS_DB, createFreshDb, runtimeClient, type FreshDb } from './brain-helpers.ts';
 import { parseBrainArgs } from '../src/lib/brain-args.ts';
-import { saveEntity } from '../src/lib/brain/save.ts';
-import { appendEvent } from '../src/lib/brain/event.ts';
+import { saveEntity as saveEntityCited, type SaveInput } from '../src/lib/brain/save.ts';
+import { appendEvent as appendEventCited, type EventInput } from '../src/lib/brain/event.ts';
 import { createLink } from '../src/lib/brain/link.ts';
 import { getEntity } from '../src/lib/brain/get.ts';
 import { createTable, listTables } from '../src/lib/brain/table.ts';
 import { runReadOnlyQuery, isReadOnlyQuery } from '../src/lib/brain/sql.ts';
 
+import type pg from 'pg';
+import { mintStructuredRecordVersion } from './support/structured-record-fixture.ts';
+
 const opts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set' };
+
+// #383 PR B: save/event go through the cited brokers, so every fresh database
+// mints one structured-record source version and these shims thread it.
+let cite = '';
+
+function saveEntity(
+  client: pg.PoolClient | pg.Client,
+  input: Omit<SaveInput, 'sourceVersionId'>,
+): ReturnType<typeof saveEntityCited> {
+  return saveEntityCited(client, { ...input, sourceVersionId: cite });
+}
+
+function appendEvent(
+  client: pg.PoolClient | pg.Client,
+  input: Omit<EventInput, 'sourceVersionId'>,
+): ReturnType<typeof appendEventCited> {
+  return appendEventCited(client, { ...input, sourceVersionId: cite });
+}
 
 type Setup = { fresh: FreshDb; password: string; teardown: () => Promise<void> };
 
@@ -22,6 +43,7 @@ async function provision(): Promise<Setup> {
   try {
     await runMigrations(pool);
     const role = await withBrainClient(pool, (c) => ensureRuntimeRole(c, fresh.role));
+    cite = await mintStructuredRecordVersion(fresh.url);
     return {
       fresh,
       password: role.password!,
@@ -39,11 +61,14 @@ async function provision(): Promise<Setup> {
 
 // ---------- arg parsing ----------
 
+const SOURCE_VERSION = `sha256:${'a1b2c3d4'.repeat(8)}`;
+
 test('parseBrainArgs: save happy path with field + data + attribution', () => {
   const r = parseBrainArgs([
     'save', '--kind', 'person', '--slug', 'a', '--title', 'A',
     '--field', 'role=eng', '--data', '{"team":"infra","level":3}',
     '--source', 'slack', '--confidence', '0.8', '--actor', 'bot', '--json',
+    '--source-version', SOURCE_VERSION,
   ]);
   assert.equal(r.kind, 'ok');
   if (r.kind !== 'ok' || r.subcommand !== 'save') throw new Error('wrong shape');
@@ -53,6 +78,7 @@ test('parseBrainArgs: save happy path with field + data + attribution', () => {
   assert.equal(r.source, 'slack');
   assert.equal(r.confidence, 0.8);
   assert.equal(r.actor, 'bot');
+  assert.equal(r.sourceVersion, SOURCE_VERSION);
   assert.deepEqual(r.fields, [
     { key: 'role', value: 'eng' },
     { key: 'team', value: 'infra' },
@@ -79,7 +105,10 @@ test('parseBrainArgs: save --confidence non-number errors', () => {
 });
 
 test('parseBrainArgs: event requires --kind, slug optional', () => {
-  const r = parseBrainArgs(['event', '--kind', 'login', '--slug', 'a', '--data', '{"ip":"1"}', '--actor', 'svc']);
+  const r = parseBrainArgs([
+    'event', '--kind', 'login', '--slug', 'a', '--data', '{"ip":"1"}', '--actor', 'svc',
+    '--source-version', SOURCE_VERSION,
+  ]);
   assert.equal(r.kind, 'ok');
   if (r.kind !== 'ok' || r.subcommand !== 'event') throw new Error('wrong shape');
   assert.equal(r.entKind, 'login');
@@ -212,9 +241,14 @@ test('--data fans out to per-key facts; get shows each key', opts, async () => {
   const { fresh, password, teardown } = await provision();
   const rt = await runtimeClient(fresh.url, password, fresh.role);
   try {
-    const parsed = parseBrainArgs(['save', '--kind', 'person', '--slug', 'dave', '--data', '{"team":"infra","level":3,"nested":{"k":"v"}}']);
+    const parsed = parseBrainArgs([
+      'save', '--kind', 'person', '--slug', 'dave',
+      '--data', '{"team":"infra","level":3,"nested":{"k":"v"}}',
+      '--source-version', cite,
+    ]);
     assert.equal(parsed.kind, 'ok');
     if (parsed.kind !== 'ok' || parsed.subcommand !== 'save') throw new Error('bad');
+    assert.equal(parsed.sourceVersion, cite);
     await saveEntity(rt, { kind: parsed.entKind, slug: parsed.slug, fields: parsed.fields });
 
     const truth = await getEntity(rt, 'person', 'dave');

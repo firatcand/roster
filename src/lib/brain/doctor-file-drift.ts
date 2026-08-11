@@ -71,11 +71,14 @@ export async function checkFileDrift(
       }
     }
 
-    // Orphans: any OBJECT whose latest ledger event is a tombstone should be gone
-    // from S3. Keyed per source_path (the object identity), NOT per address — a
-    // bucket/prefix change tombstones the old URI and re-puts the address at a new
-    // one, so the abandoned old object's ADDRESS-latest is a 'put' even though the
-    // object itself was tombstoned.
+    // #383 PR B (AC-7) INVERTS this branch. Removal is now a pure ledger
+    // tombstone that RETAINS the immutable object, so the drift is a tombstoned
+    // object whose bytes have gone MISSING — that is lineage lost out of band,
+    // and #384's backfill depends on those bytes still being there. Keyed per
+    // source_path (the object identity), NOT per address — a bucket/prefix change
+    // tombstones the old URI and re-puts the address at a new one, so the
+    // abandoned old object's ADDRESS-latest is a 'put' even though the object
+    // itself was tombstoned.
     const tombstoned = await client.query<{ source_path: string; s3_key: string }>(
       `SELECT source_path, s3_key FROM (
          SELECT DISTINCT ON (source_path) source_path, s3_key, bucket, op
@@ -86,8 +89,8 @@ export async function checkFileDrift(
     if (tombstoned.rowCount === maxHeads) truncated = true;
     for (const row of tombstoned.rows) {
       const head = await store.head(row.s3_key);
-      if (head !== null) {
-        violations.push(`orphaned after rm: ${row.source_path} (${row.s3_key})`);
+      if (head === null) {
+        violations.push(`tombstoned bytes missing: ${row.source_path} (${row.s3_key})`);
       }
     }
   } catch (err) {

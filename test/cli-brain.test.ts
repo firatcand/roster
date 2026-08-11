@@ -106,6 +106,8 @@ test('parseBrainArgs: doctor rejects --embeddings', () => {
   assert.equal(r.kind, 'err');
 });
 
+const CITATION = `sha256:${'ab12cd34'.repeat(8)}`;
+
 test('parseBrainArgs: the canonical subcommand set is exactly the shipped spellings', () => {
   const canonical = ['init', 'doctor', 'ingest', 'save', 'get', 'event', 'link', 'merge', 'fs', 'record'];
   const legacy = ['mount', 'table', 'sql', 'config', 'reindex', 'gc', 'export', 'import', 'query'];
@@ -113,11 +115,11 @@ test('parseBrainArgs: the canonical subcommand set is exactly the shipped spelli
     init: ['init'],
     doctor: ['doctor'],
     ingest: ['ingest', '--manifest', '{}'],
-    save: ['save', '--kind', 'k', '--slug', 's'],
+    save: ['save', '--kind', 'k', '--slug', 's', '--source-version', CITATION],
     get: ['get', '--kind', 'k', '--slug', 's'],
-    event: ['event', '--kind', 'note'],
+    event: ['event', '--kind', 'note', '--source-version', CITATION],
     link: ['link', 'a', 'rel', 'b'],
-    merge: ['merge', 'a', 'b'],
+    merge: ['merge', 'a', 'b', '--source-version', CITATION],
     fs: ['fs', 'ls'],
     record: ['record', 'run', '--payload', '{}'],
     mount: ['mount', 'f.md'],
@@ -136,6 +138,62 @@ test('parseBrainArgs: the canonical subcommand set is exactly the shipped spelli
     assert.equal(parsed.kind === 'ok' && parsed.subcommand, verb);
   }
   assert.equal(parseBrainArgs(['promote']).kind, 'err');
+});
+
+// #383 PR B (T1, owner decision D2): --source-version is MANDATORY on the three
+// cited semantic writes and REFUSED on link, whose edge citation is #397's.
+test('parseBrainArgs: --source-version is required on save/event/merge and refused on link', () => {
+  const base: Record<string, string[]> = {
+    save: ['save', '--kind', 'k', '--slug', 's'],
+    event: ['event', '--kind', 'note'],
+    merge: ['merge', 'a', 'b'],
+  };
+  for (const [verb, argv] of Object.entries(base)) {
+    const missing = parseBrainArgs(argv);
+    assert.equal(missing.kind, 'err', verb);
+    assert.match(
+      missing.kind === 'err' ? missing.message : '',
+      /requires --source-version <sha256:…>; mint one with 'roster brain ingest'/u,
+      verb,
+    );
+
+    for (const bad of [
+      'sha256:short',
+      `sha256:${'A'.repeat(64)}`,
+      `sha1:${'a'.repeat(64)}`,
+      'a'.repeat(64),
+      `sha256:${'a'.repeat(63)}`,
+      `sha256:${'a'.repeat(65)}`,
+    ]) {
+      const invalid = parseBrainArgs([...argv, '--source-version', bad]);
+      assert.equal(invalid.kind, 'err', `${verb} ${bad}`);
+      assert.match(
+        invalid.kind === 'err' ? invalid.message : '',
+        /--source-version must be sha256:<64 hex>/u,
+        `${verb} ${bad}`,
+      );
+    }
+
+    const valueless = parseBrainArgs([...argv, '--source-version']);
+    assert.equal(valueless.kind, 'err', verb);
+    assert.match(
+      valueless.kind === 'err' ? valueless.message : '',
+      /--source-version requires a value/u,
+      verb,
+    );
+
+    const ok = parseBrainArgs([...argv, '--source-version', CITATION]);
+    assert.equal(ok.kind, 'ok', verb);
+    assert.equal(ok.kind === 'ok' && 'sourceVersion' in ok && ok.sourceVersion, CITATION);
+  }
+
+  const link = parseBrainArgs(['link', 'a', 'rel', 'b', '--source-version', CITATION]);
+  assert.equal(link.kind, 'err');
+  assert.match(
+    link.kind === 'err' ? link.message : '',
+    /'brain link': --source-version is not accepted yet; edge citation ships in #397/u,
+  );
+  assert.equal(parseBrainArgs(['link', 'a', 'rel', 'b']).kind, 'ok');
 });
 
 test('parseBrainArgs: brain ingest envelope grammar', () => {

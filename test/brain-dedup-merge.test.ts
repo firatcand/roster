@@ -5,13 +5,34 @@ import { runMigrations } from '../src/lib/brain/migrate.ts';
 import { ensureRuntimeRole } from '../src/lib/brain/roles.ts';
 import { HAS_DB, createFreshDb, runtimeClient, type FreshDb } from './brain-helpers.ts';
 import { parseBrainArgs } from '../src/lib/brain-args.ts';
-import { saveEntity } from '../src/lib/brain/save.ts';
+import { saveEntity as saveEntityCited, type SaveInput } from '../src/lib/brain/save.ts';
 import { getEntity } from '../src/lib/brain/get.ts';
 import { createLink } from '../src/lib/brain/link.ts';
-import { mergeEntities } from '../src/lib/brain/merge.ts';
+import { mergeEntities as mergeEntitiesCited, type MergeInput } from '../src/lib/brain/merge.ts';
 import { findCandidates } from '../src/lib/brain/dedup.ts';
 
+import type pg from 'pg';
+import { mintStructuredRecordVersion } from './support/structured-record-fixture.ts';
+
 const opts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set' };
+
+// #383 PR B: save/merge go through the cited brokers, so every fresh database
+// mints one structured-record source version and these shims thread it.
+let cite = '';
+
+function saveEntity(
+  client: pg.PoolClient | pg.Client,
+  input: Omit<SaveInput, 'sourceVersionId'>,
+): ReturnType<typeof saveEntityCited> {
+  return saveEntityCited(client, { ...input, sourceVersionId: cite });
+}
+
+function mergeEntities(
+  client: pg.PoolClient | pg.Client,
+  input: Omit<MergeInput, 'sourceVersionId'>,
+): ReturnType<typeof mergeEntitiesCited> {
+  return mergeEntitiesCited(client, { ...input, sourceVersionId: cite });
+}
 
 type Setup = { fresh: FreshDb; password: string; teardown: () => Promise<void> };
 
@@ -21,6 +42,7 @@ async function provision(): Promise<Setup> {
   try {
     await runMigrations(pool);
     const role = await withBrainClient(pool, (c) => ensureRuntimeRole(c, fresh.role));
+    cite = await mintStructuredRecordVersion(fresh.url);
     return {
       fresh,
       password: role.password!,
@@ -39,7 +61,11 @@ async function provision(): Promise<Setup> {
 // ---------- arg parsing ----------
 
 test('parseBrainArgs: merge needs exactly 2 positionals', () => {
-  const r = parseBrainArgs(['merge', 'acme-old', 'acme', '--kind', 'org', '--actor', 'bot', '--json']);
+  const mergeCitation = `sha256:${'0f1e2d3c'.repeat(8)}`;
+  const r = parseBrainArgs([
+    'merge', 'acme-old', 'acme', '--kind', 'org', '--actor', 'bot', '--json',
+    '--source-version', mergeCitation,
+  ]);
   assert.equal(r.kind, 'ok');
   if (r.kind !== 'ok' || r.subcommand !== 'merge') throw new Error('wrong shape');
   assert.equal(r.fromSlug, 'acme-old');
@@ -47,8 +73,9 @@ test('parseBrainArgs: merge needs exactly 2 positionals', () => {
   assert.equal(r.entKind, 'org');
   assert.equal(r.actor, 'bot');
   assert.equal(r.json, true);
-  assert.equal(parseBrainArgs(['merge', 'a']).kind, 'err');
-  assert.equal(parseBrainArgs(['merge', 'a', 'b', 'c']).kind, 'err');
+  assert.equal(r.sourceVersion, mergeCitation);
+  assert.equal(parseBrainArgs(['merge', 'a', '--source-version', mergeCitation]).kind, 'err');
+  assert.equal(parseBrainArgs(['merge', 'a', 'b', 'c', '--source-version', mergeCitation]).kind, 'err');
   assert.equal(parseBrainArgs(['merge', 'a', 'b', '--bogus']).kind, 'err');
 });
 
@@ -379,7 +406,7 @@ test('self-merge is rejected', opts, async () => {
 });
 
 test('merge broker rejects cross-kind ids called directly by the runtime role', opts, async () => {
-  // ROS-146: brain.merge_entities is the runtime-callable SECURITY DEFINER
+  // ROS-146 / #383: brain.merge_entities_cited is the runtime-callable SECURITY DEFINER
   // boundary; a direct call with raw ids must not forge a cross-kind canonical
   // chain even though the TS wrapper resolves both slugs with one kind.
   const { fresh, password, teardown } = await provision();
@@ -388,7 +415,7 @@ test('merge broker rejects cross-kind ids called directly by the runtime role', 
     const org = await saveEntity(rt, { kind: 'org', slug: 'acme', fields: [] });
     const person = await saveEntity(rt, { kind: 'person', slug: 'acme', fields: [] });
     await assert.rejects(
-      rt.query(`SELECT brain.merge_entities($1, $2, NULL)`, [org.entityId, person.entityId]),
+      rt.query(`SELECT brain.merge_entities_cited($1, $2, NULL, $3)`, [org.entityId, person.entityId, cite]),
       /different kinds/i,
     );
   } finally {
@@ -407,7 +434,7 @@ test('runtime role merges only via the broker: SELECT yes, raw INSERT/UPDATE/DEL
     const b = await saveEntity(rt, { kind: 'org', slug: 'b', fields: [] });
     await mergeEntities(rt, { fromSlug: 'a', intoSlug: 'b', kind: 'org' });
 
-    // ROS-146: the broker (brain.merge_entities) is the only write path. The
+    // ROS-146 / #383: the broker (brain.merge_entities_cited) is the only write path. The
     // runtime role can no longer raw-INSERT entity_merges/entity_aliases, so the
     // cycle guard + canonical cache cannot be bypassed.
     await assert.rejects(

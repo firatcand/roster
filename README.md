@@ -360,7 +360,11 @@ roster brain init|doctor|ingest|save|get|query|event|link|merge|fs
 roster brain record run|feedback|artifact|decision
 ```
 
-`roster brain ingest` mints an immutable source version for company knowledge.
+`roster brain ingest` mints an immutable source version for company knowledge, and
+`save`, `event`, and `merge` each require `--source-version <sha256:…>` naming one —
+citation is enforced in the database, not by convention. `roster brain init
+--rotate-runtime-credential` rotates the runtime credential staged in
+`ROSTER_BRAIN_URL_NEXT` and does nothing else.
 Use Infisical (or any ambient credential mechanism) to inject
 database and object-storage credentials per command. Roster configuration stores
 references and non-secret metadata only.

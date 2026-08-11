@@ -15,6 +15,11 @@ import {
 import { parseConfigValue, setConfig } from '../src/lib/brain/config.ts';
 import { parseBrainArgs } from '../src/lib/brain-args.ts';
 import { ADMIN_URL, HAS_DB, createFreshDb } from './brain-helpers.ts';
+import { mintStructuredRecordVersion } from './support/structured-record-fixture.ts';
+
+// #383 PR B: entities/facts/events carry a mandatory structured-record citation,
+// so each fresh database mints one and every raw admin seed threads it.
+let cite = '';
 
 const opts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set' };
 
@@ -60,6 +65,7 @@ async function provision(): Promise<Fixture> {
     await fresh.drop();
     throw err;
   }
+  cite = await mintStructuredRecordVersion(fresh.url);
   return {
     pool,
     url: fresh.url,
@@ -73,8 +79,8 @@ async function provision(): Promise<Fixture> {
 
 async function insertEntity(pool: pg.Pool, slug: string): Promise<number> {
   const r = await pool.query<{ id: number }>(
-    `INSERT INTO brain.entities (kind, slug) VALUES ('t', $1) RETURNING id`,
-    [slug],
+    `INSERT INTO brain.entities (kind, slug, source_version_id) VALUES ('t', $1, $2) RETURNING id`,
+    [slug, cite],
   );
   return Number(r.rows[0]!.id);
 }
@@ -87,9 +93,9 @@ async function insertFact(
   age: string,
 ): Promise<number> {
   const r = await pool.query<{ id: number }>(
-    `INSERT INTO brain.facts (recorded_at, entity_id, key, value)
-     VALUES (now() - $4::interval, $1, $2, to_jsonb($3::text)) RETURNING id`,
-    [entityId, key, value, age],
+    `INSERT INTO brain.facts (recorded_at, entity_id, key, value, source_version_id)
+     VALUES (now() - $4::interval, $1, $2, to_jsonb($3::text), $5) RETURNING id`,
+    [entityId, key, value, age, cite],
   );
   return Number(r.rows[0]!.id);
 }
@@ -163,9 +169,9 @@ test('gc never touches edges or events even when superseded/ancient (design: vis
       [a, b],
     );
     await fx.pool.query(
-      `INSERT INTO brain.events (recorded_at, entity_id, kind)
-       VALUES (now() - interval '5 years', $1, 'ev')`,
-      [a],
+      `INSERT INTO brain.events (recorded_at, entity_id, kind, source_version_id)
+       VALUES (now() - interval '5 years', $1, 'ev', $2)`,
+      [a, cite],
     );
     await runGc(fx.pool, { interval: '2 years' });
     const edges = await fx.pool.query(`SELECT count(*) AS n FROM brain.edges`);
@@ -284,7 +290,7 @@ test('read-time results are identical before and after gc (incl. merged entities
     await insertFact(fx.pool, e1, 'shared', 'from-old', '4 years');
     await insertFact(fx.pool, e1, 'shared', 'from-new', '3 years');
     await insertFact(fx.pool, e2, 'shared', 'into-current', '1 day');
-    await fx.pool.query(`SELECT * FROM brain.merge_entities($1, $2, 'test')`, [e1, e2]);
+    await fx.pool.query(`SELECT * FROM brain.merge_entities_cited($1, $2, 'test', $3)`, [e1, e2, cite]);
     await insertMount(fx.pool, 'x.md', '5 years', ['x-old']);
     await insertMount(fx.pool, 'x.md', '3 years', ['x-new']);
 
