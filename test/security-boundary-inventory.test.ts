@@ -13,12 +13,27 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import pg from 'pg';
 import { createBrainPool, withBrainClient } from '../src/lib/brain/connect.ts';
 import { runMigrations } from '../src/lib/brain/migrate.ts';
 import { ensureRuntimeRole } from '../src/lib/brain/roles.ts';
+import { readCappedFileSync } from '../src/lib/bounded-read.ts';
+import { MAX_REPORT_BYTES } from '../src/commands/run.ts';
 import { HAS_DB, createFreshDb, runtimeClient } from './brain-helpers.ts';
 
 const dbOpts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set' };
@@ -758,5 +773,195 @@ test('T-INV-3 — no RLS/tenancy/per-scope-credential surface across ALL migrati
     const text = readFileSync(abs, 'utf8');
     assert.ok(!/CREATE\s+POLICY/i.test(text), `${rel}: no policy DDL anywhere in src`);
     assert.ok(!/ENABLE\s+ROW\s+LEVEL\s+SECURITY/i.test(text), `${rel}: no RLS DDL anywhere in src`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Behavioral seals: T-INV-2 (grant exactness) and T-INV-5 (v2 default-read
+// symlink refusal at the CLI wiring level).
+
+const posixOnly = process.platform === 'win32' ? 'POSIX only (symlinks/FIFOs)' : false;
+const BIN = join(ROOT, 'src', 'bin', 'roster.ts');
+
+function runCli(cwd: string, args: readonly string[], env: Record<string, string> = {}) {
+  const result = spawnSync(
+    process.execPath,
+    ['--experimental-strip-types', '--no-warnings', BIN, ...args],
+    {
+      cwd,
+      encoding: 'utf8' as const,
+      env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', ...env },
+      stdio: ['ignore', 'pipe', 'pipe'] as const,
+      timeout: 30_000,
+    },
+  );
+  return { status: result.status ?? -1, stdout: result.stdout, stderr: result.stderr };
+}
+
+function scaffoldV2Workspace(root: string): void {
+  for (const args of [
+    ['init', 'boundary-ws', '--silent'],
+    ['scaffold', 'function', 'gtm', '--purpose', 'Grow demand.', '--json'],
+    ['scaffold', 'agent', 'social-manager', '--scope', 'function:gtm', '--purpose', 'Find conversations.', '--json'],
+  ]) {
+    const r = runCli(root, args);
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stdout}\n${r.stderr}`);
+  }
+}
+
+test('T-INV-2 — the argv grant is exact: refuses non-files, reads exactly the named path, never re-roots (acceptance 1)', () => {
+  const base = mkdtempSync(join(tmpdir(), 'roster-364-grant-'));
+  try {
+    const ws = join(base, 'ws');
+    mkdirSync(ws);
+    let r = runCli(ws, ['ops', 'setup', '--backend', 'local', '--name', 'grant-exactness', '--json']);
+    assert.equal(r.status, 0, r.stderr);
+
+    // (a) a directory at the granted path is refused, not walked.
+    r = runCli(ws, ['run', 'report', '--run', 'r-grant-a', '--file', '.', '--json']);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /cannot read report file/u);
+
+    // (b) the grant is the exact resolved operator path — OUTSIDE the workspace,
+    // reached through a `..` segment; the confined default would refuse this,
+    // the granted site must read precisely the named file and no sibling.
+    writeFileSync(join(base, 'named-payload.txt'), 'named-payload-364\n');
+    writeFileSync(join(base, 'sibling-payload.txt'), 'sibling-payload-364\n');
+    r = runCli(ws, ['run', 'report', '--run', 'r-grant-b', '--file', '../named-payload.txt', '--json']);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const show = runCli(ws, ['run', 'show', 'r-grant-b', '--json']);
+    assert.equal(show.status, 0, show.stderr);
+    const composed = JSON.parse(show.stdout) as { run: { report: { data: string } } };
+    assert.equal(composed.run.report.data, 'named-payload-364\n', 'exactly the named bytes');
+    assert.ok(!show.stdout.includes('sibling-payload-364'), 'no sibling read through the grant');
+
+    // …and the same file via an absolute path carrying a `..` segment resolves
+    // to the SAME file — no workspace re-rooting of a granted path.
+    r = runCli(ws, ['run', 'report', '--run', 'r-grant-c', '--file', join(ws, '..', 'named-payload.txt'), '--json']);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('T-INV-2d — a granted FIFO with a controlled over-cap producer abandons at cap+1, never buffers unbounded input (§11-A8)', { skip: posixOnly }, async () => {
+  const base = mkdtempSync(join(tmpdir(), 'roster-364-fifo-'));
+  try {
+    const fifo = join(base, 'report.fifo');
+    const mk = spawnSync('mkfifo', [fifo]);
+    assert.equal(mk.status, 0, 'mkfifo must succeed on POSIX');
+    const cap = MAX_REPORT_BYTES;
+    // Controlled producer: strictly more than cap+1 bytes, started before the
+    // blocking open so the two rendezvous. §11-A8 records the open-blocking
+    // exposure on an UNFED fifo as an accepted residual of the grant model —
+    // this test proves only the bounded-allocation half.
+    const producer = spawn('sh', ['-c', `head -c ${cap * 2} /dev/zero > '${fifo}'`], { stdio: 'ignore' });
+    try {
+      const read = readCappedFileSync(fifo, cap);
+      assert.equal(read.state, 'over-cap', 'the read must classify the stream as over-cap');
+      assert.equal((read as { state: 'over-cap'; size: number | null }).size, null, 'a streamed over-cap has no trustworthy size');
+    } finally {
+      producer.kill('SIGKILL');
+      await new Promise((resolveExit) => producer.once('exit', resolveExit));
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('T-INV-2c — the workspace-confined read and the granted read are distinct contracts on purpose (DB-gated per §11-A4)', { ...dbOpts, timeout: 180_000 }, async () => {
+  const { createEvidenceFixture } = await import('./support/brain-evidence-fixture.ts');
+  const fixture = await createEvidenceFixture('boundary-grant-ws');
+  const base = mkdtempSync(join(tmpdir(), 'roster-364-grantc-'));
+  try {
+    const ws = join(base, 'ws');
+    mkdirSync(ws);
+    writeFileSync(
+      join(ws, 'roster.yaml'),
+      [
+        'schema_version: 2',
+        'workspace_id: boundary-grant-ws',
+        'brain:',
+        '  secrets_path: /boundary-grant-ws',
+        '  storage:',
+        '    bucket: boundary-grant-ws',
+        '    region: eu-central-1',
+        'functions: {}',
+        'hosts:',
+        '  codex: enabled',
+        'tool_uses: []',
+        '',
+      ].join('\n'),
+    );
+    const payload = JSON.stringify({
+      run_id: 'r-364-grant',
+      agent: 'gtm/social-manager',
+      started_at: '2026-08-12T00:00:00Z',
+      ended_at: '2026-08-12T00:01:00Z',
+      outcome: 'success',
+      request_summary: 'grant exactness proof',
+    });
+    writeFileSync(join(base, 'outside-payload.json'), payload);
+    const env = { ROSTER_BRAIN_URL: fixture.runtimeUrl };
+
+    // Workspace-confined site: refuses to read outside the workspace even
+    // though the SAME operator argv names the path (pool opens first — the
+    // refusal is the READ boundary, not connectivity).
+    const record = runCli(ws, ['brain', 'record', 'run', '--file', '../outside-payload.json', '--json'], env);
+    assert.equal(record.status, 1, `expected confinement refusal:\n${record.stdout}\n${record.stderr}`);
+    assert.match(record.stdout + record.stderr, /outside|confin|workspace/iu, 'refusal names the boundary');
+    const recorded = await fixture.runtime.query(`SELECT count(*)::int AS n FROM brain_evidence.completed_runs`);
+    assert.equal(recorded.rows[0]!.n, 0, 'nothing recorded through a refused read');
+
+    // Granted site: the SAME file by absolute path is read exactly.
+    let r = runCli(ws, ['ops', 'setup', '--backend', 'local', '--name', 'grant-c', '--json']);
+    assert.equal(r.status, 0, r.stderr);
+    r = runCli(ws, ['run', 'report', '--run', 'r-grant-pair', '--file', join(base, 'outside-payload.json'), '--json']);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+    await fixture.close();
+  }
+});
+
+test('T-INV-5 — v2 default reads refuse an in-workspace symlinked component end-to-end (acceptance 1)', { skip: posixOnly, timeout: 120_000 }, () => {
+  const base = mkdtempSync(join(tmpdir(), 'roster-364-symlink-'));
+  try {
+    const ws = join(base, 'ws');
+    mkdirSync(ws);
+    scaffoldV2Workspace(ws);
+
+    // Control: the clean workspace validates and yields a bundle.
+    let r = runCli(ws, ['validate', '--json']);
+    assert.equal(r.status, 0, `clean validate: ${r.stdout}\n${r.stderr}`);
+    r = runCli(ws, ['context', 'gtm/social-manager', '--query', 'task', '--json']);
+    assert.equal(r.status, 0, `clean context: ${r.stdout}\n${r.stderr}`);
+
+    // (i) a symlinked directory COMPONENT (functions -> functions-real): every
+    // default read refuses with SYMLINK_COMPONENT; context yields NO bundle.
+    renameSync(join(ws, 'functions'), join(ws, 'functions-real'));
+    symlinkSync('functions-real', join(ws, 'functions'));
+    r = runCli(ws, ['validate', '--json']);
+    assert.equal(r.status, 1, `symlinked functions must fail validate: ${r.stdout}`);
+    assert.match(r.stdout, /SYMLINK_COMPONENT/u);
+    r = runCli(ws, ['context', 'gtm/social-manager', '--query', 'task', '--json']);
+    assert.equal(r.status, 1);
+    const refusal = JSON.parse(r.stdout) as Record<string, unknown>;
+    assert.equal(refusal['code'], 'SYMLINK_COMPONENT');
+    assert.ok(!('bundle' in refusal), 'no partial bundle through a refused read');
+    unlinkSync(join(ws, 'functions'));
+    renameSync(join(ws, 'functions-real'), join(ws, 'functions'));
+
+    // (ii) the workspace MARKER itself as a symlink: refused as an unsafe
+    // marker, never read through.
+    renameSync(join(ws, 'roster.yaml'), join(ws, 'roster-real.yaml'));
+    symlinkSync('roster-real.yaml', join(ws, 'roster.yaml'));
+    r = runCli(ws, ['validate', '--json']);
+    assert.equal(r.status, 1, `symlinked roster.yaml must fail validate: ${r.stdout}`);
+    assert.match(r.stdout, /UNSAFE_WORKSPACE_MARKER/u);
+    r = runCli(ws, ['context', 'gtm/social-manager', '--query', 'task', '--json']);
+    assert.equal(r.status, 1, 'context must refuse a symlinked marker');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });
