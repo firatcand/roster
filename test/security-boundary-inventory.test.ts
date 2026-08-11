@@ -680,3 +680,83 @@ test('T-INV-1W — the file-WRITE surface of src/** is a closed classified set (
   const problems = diffAgainstAllowlist(occurrences.filter((o) => o.kind === 'mutation'), WRITE_ALLOWLIST);
   assert.deepEqual(problems, [], `write-audit drift:\n${problems.join('\n')}`);
 });
+
+// T-INV-3 (§3.3): the global negative — no RLS, no tenancy, no per-scope or
+// per-agent credential model, one runtime-role producer. Extends
+// test/brain-source-schema.test.ts:143/:157 (011 only) to EVERY migration and
+// EVERY role-creation site.
+function listFilesRecursive(dir: string, ext: string, acc: string[] = []): string[] {
+  for (const entry of readdirSync(dir)) {
+    const p = join(dir, entry);
+    if (statSync(p).isDirectory()) listFilesRecursive(p, ext, acc);
+    else if (entry.endsWith(ext)) acc.push(p);
+  }
+  return acc;
+}
+
+test('T-INV-3 — no RLS/tenancy/per-scope-credential surface across ALL migrations and role sites (acceptance 3/4)', () => {
+  const sqlFiles = [
+    ...listFilesRecursive(join(ROOT, 'data', 'brain', 'schema'), '.sql'),
+    ...listFilesRecursive(join(ROOT, 'data', 'ops', 'schema'), '.sql'),
+  ];
+  assert.ok(sqlFiles.length >= 15, `expected the full migration surface, found ${sqlFiles.length} files`);
+  for (const file of sqlFiles) {
+    const text = readFileSync(file, 'utf8');
+    const rel = relative(ROOT, file);
+    assert.doesNotMatch(text, /CREATE\s+POLICY/i, `${rel}: migrations must not create policies`);
+    assert.doesNotMatch(text, /ROW\s+LEVEL\s+SECURITY/i, `${rel}: migrations must not enable/force RLS`);
+    assert.doesNotMatch(text, /CREATE\s+ROLE/i, `${rel}: migrations must not create roles (roles.ts owns role lifecycle)`);
+  }
+
+  // Executed CREATE ROLE sites: exactly the two in src/lib/brain/roles.ts
+  // (ensureWorkspaceRuntimeRole; ensureRuntimeRole — TEST-FIXTURE-ONLY, pinned
+  // by test/static-boundaries.test.ts:331). The persistence/postgres occurrence
+  // is a rendered OPERATOR HINT, never executed.
+  const roleSites: Record<string, { code: number; comment: number }> = {};
+  for (const abs of listSourceFiles(join(ROOT, 'src'))) {
+    const rel = relative(ROOT, abs);
+    for (const line of readFileSync(abs, 'utf8').split('\n')) {
+      if (!line.includes('CREATE ROLE')) continue;
+      const bucket = (roleSites[rel] ??= { code: 0, comment: 0 });
+      if (/^\s*(\/\/|--|\*)/.test(line)) bucket.comment += 1;
+      else bucket.code += 1;
+    }
+  }
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(roleSites).map(([f, b]) => [f, b.code])),
+    {
+      'src/lib/brain/roles.ts': 2,
+      'src/lib/persistence/postgres/roles.ts': 1,
+    },
+    'a new CREATE ROLE site is a new credential surface — classify it deliberately',
+  );
+  const pgRolesText = readFileSync(join(ROOT, 'src/lib/persistence/postgres/roles.ts'), 'utf8');
+  const hintLine = pgRolesText.split('\n').find((l) => l.includes('CREATE ROLE'))!;
+  assert.ok(
+    hintLine.trimStart().startsWith('return') && hintLine.includes('<choose-a-password>'),
+    'the ops CREATE ROLE occurrence must stay a rendered operator hint (placeholder password, returned not queried)',
+  );
+  assert.ok(!hintLine.includes('query('), 'the hint line must not execute SQL');
+
+  // One runtime-role name producer, keyed by WORKSPACE only — no per-scope,
+  // per-agent, or per-binding derivation exists anywhere in src.
+  const rolesText = readFileSync(join(ROOT, 'src/lib/brain/roles.ts'), 'utf8');
+  assert.match(
+    rolesText,
+    /export function deriveWorkspaceRuntimeRoleName\(workspaceId: string, roleBase: string = RUNTIME_ROLE\): string/,
+    'deriveWorkspaceRuntimeRoleName takes workspaceId+roleBase ONLY (no function/agent/scope parameter)',
+  );
+  let domainSepCount = 0;
+  for (const abs of listSourceFiles(join(ROOT, 'src'))) {
+    const text = readFileSync(abs, 'utf8');
+    const re = /roster\.brain\.runtime-role\.v1/g;
+    while (re.exec(text) !== null) domainSepCount += 1;
+  }
+  assert.equal(domainSepCount, 1, 'exactly ONE runtime-role derivation domain separator in src/**');
+  for (const abs of listSourceFiles(join(ROOT, 'src'))) {
+    const rel = relative(ROOT, abs);
+    const text = readFileSync(abs, 'utf8');
+    assert.ok(!/CREATE\s+POLICY/i.test(text), `${rel}: no policy DDL anywhere in src`);
+    assert.ok(!/ENABLE\s+ROW\s+LEVEL\s+SECURITY/i.test(text), `${rel}: no RLS DDL anywhere in src`);
+  }
+});
