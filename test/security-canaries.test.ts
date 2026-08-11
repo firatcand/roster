@@ -1,0 +1,252 @@
+// #364 — planted-canary sweeps (plans/tasks/364.plan.md §3.5, §11-A6, §12-B5,
+// §13-C2). Channel contract:
+//   - SHAPED canaries transit the sanitizer → [REDACTED], never the value.
+//   - The UNSHAPED canary matches no rule → its appearance anywhere is a leak.
+//   - The ONE closed exception (#323, merged contract pinned by
+//     test/cli-run.test.ts:715 and docs/adr/0004): the raw durable ledger
+//     record and its raw readback via composeRun/`run show` carry the
+//     operator's own report bytes verbatim. T-CAN-1 asserts canary PRESENCE in
+//     exactly those two surfaces (characterization, explicitly NOT claimed as
+//     AC6-compliant — §13-C2 owner decision pending) and ABSENCE everywhere
+//     else.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
+import { looksSecret } from '../src/lib/persistence/sanitize-index.ts';
+import {
+  ALL_SHAPED,
+  SHAPED_CANARIES,
+  extractTarball,
+  listRegularFiles,
+  packTarball,
+  sweepTextsForCanaries,
+  sweepTreeForCanaries,
+  unshapedCanary,
+} from './support/security-canaries.ts';
+
+const ROOT = process.cwd();
+const BIN = resolve(ROOT, 'src', 'bin', 'roster.ts');
+
+test('canary vocabulary is falsifiable: every shaped canary is redaction-recognized, the unshaped one is not', () => {
+  for (const [name, canary] of Object.entries(SHAPED_CANARIES)) {
+    assert.ok(looksSecret(canary), `shaped canary '${name}' must match a sanitize-index rule`);
+  }
+  assert.ok(!looksSecret(unshapedCanary('vocab')), 'the unshaped canary must match NO redaction rule');
+});
+
+// ---------------------------------------------------------------------------
+// Shared secret-shape scanner for shipped bytes (T-CAN-3 / T-CAN-4). Exact
+// 64/40-hex digests are exempted BEFORE scanning (the privacy-lint
+// digestPointers pattern); every other rule fires raw.
+
+const DIGEST_TOKEN_RE = /\b(?:sha256:)?[0-9a-f]{64}\b|\b[0-9a-f]{40}\b/g;
+const SHIPPED_SHAPE_RULES: readonly Readonly<{ rule: string; re: RegExp }>[] = [
+  { rule: 'github-token', re: /gh[posur]_[A-Za-z0-9]{20,}/ },
+  { rule: 'aws-access-key', re: /(AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[0-9A-Z]{16}/ },
+  { rule: 'slack-token', re: /xox[baprs]-[A-Za-z0-9-]{10,}/ },
+  { rule: 'provider-key', re: /(^|[^A-Za-z0-9])(sk|rk)-[A-Za-z0-9_-]{16,}/ },
+  { rule: 'jwt', re: /eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/ },
+  { rule: 'bare-long-hex', re: /[0-9a-fA-F]{32,}/ },
+  { rule: 'userinfo-url', re: /\/\/[^\s/@"']+:[^\s/@"']*@/ },
+  { rule: 'connection-string', re: /\b(?:postgres|postgresql|mysql|mongodb|redis|amqp)(?:\+[a-z]+)?:\/\/[^\s"'<>]*@/i },
+  { rule: 'private-key-block', re: /-----BEGIN [A-Z0-9 ]+-----/ },
+];
+
+// The ONLY sanctioned credential-shaped bytes in the shipped surface: the
+// documented placeholder connection string in templates/env.example, whose
+// password segment is EXACTLY the literal '...' — the exemption validates that
+// shape, so a real credential parked in the same position still fails.
+function isDocumentedPlaceholder(file: string, rule: string, match: string): boolean {
+  if (!file.endsWith(join('templates', 'env.example'))) return false;
+  if (rule !== 'userinfo-url' && rule !== 'connection-string') return false;
+  return /\/\/[A-Za-z0-9_]+:\.\.\.@/.test(match);
+}
+
+function scanShippedBytes(files: readonly string[], labelRoot: string): string[] {
+  const findings: string[] = [];
+  for (const file of files) {
+    let text: string;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    const stripped = text.replace(DIGEST_TOKEN_RE, 'DIGEST-EXEMPT');
+    for (const { rule, re } of SHIPPED_SHAPE_RULES) {
+      const match = stripped.match(re);
+      if (match === null) continue;
+      if (isDocumentedPlaceholder(file, rule, match[0])) continue;
+      findings.push(`${relative(labelRoot, file)} :: ${rule} :: ${match[0].slice(0, 60)}`);
+    }
+  }
+  return findings;
+}
+
+test('T-CAN-4 — migrations, templates, skills, and agents ship secret-shape-free (acceptance 6)', () => {
+  const files = ['data', 'templates', 'skills', 'agents'].flatMap((top) => listRegularFiles(join(ROOT, top)));
+  assert.ok(files.length > 50, `expected the full shipped surface, saw ${files.length} files`);
+  const findings = scanShippedBytes(files, ROOT);
+  assert.deepEqual(findings, [], `secret-shaped bytes in shipped sources:\n${findings.join('\n')}`);
+});
+
+test('T-CAN-3 — npm pack tarball CONTENTS are secret-shape-free (acceptance 6; membership-only was security.test.ts:380)', { timeout: 180_000 }, () => {
+  assert.ok(
+    (() => {
+      try {
+        readFileSync(join(ROOT, 'bin', 'roster.js'));
+        return true;
+      } catch {
+        return false;
+      }
+    })(),
+    'bin/roster.js missing — run `pnpm build` before this suite (same requirement as test/security.test.ts:431)',
+  );
+  const scratch = mkdtempSync(join(tmpdir(), 'roster-364-pack-'));
+  try {
+    const tarball = packTarball(ROOT, scratch);
+    const extracted = join(scratch, 'x');
+    mkdirSync(extracted);
+    extractTarball(tarball, extracted);
+    const files = listRegularFiles(join(extracted, 'package'));
+    assert.ok(files.length > 60, `expected the full packed file set, saw ${files.length}`);
+    const findings = scanShippedBytes(files, extracted);
+    assert.deepEqual(findings, [], `secret-shaped bytes inside the published tarball:\n${findings.join('\n')}`);
+    // The planted-ambient procedure (§11 NB2): the canary vocabulary itself
+    // must never be packable — no canary byte-sequence exists anywhere in the
+    // tarball.
+    const canaryHits = sweepTreeForCanaries([join(extracted, 'package')], [...ALL_SHAPED, unshapedCanary('pack')]);
+    assert.deepEqual(canaryHits, [], 'canary values inside the tarball');
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// T-CAN-1 — CLI/system channels (hermetic).
+
+function runCli(cwd: string, args: readonly string[], env: Record<string, string> = {}) {
+  const result = spawnSync(
+    process.execPath,
+    ['--experimental-strip-types', '--no-warnings', BIN, ...args],
+    {
+      cwd,
+      encoding: 'utf8' as const,
+      env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', ...env },
+      stdio: ['ignore', 'pipe', 'pipe'] as const,
+      timeout: 30_000,
+    },
+  );
+  return { status: result.status ?? -1, stdout: result.stdout, stderr: result.stderr };
+}
+
+test('T-CAN-1 — planted canaries never leave their contract channels across CLI/system surfaces (acceptance 6 partial per §13-C2)', { timeout: 120_000 }, () => {
+  const base = mkdtempSync(join(tmpdir(), 'roster-364-can1-'));
+  const ws = join(base, 'ws');
+  mkdirSync(ws);
+  try {
+    const reportCanaries = [
+      SHAPED_CANARIES.awsAccessKeyId,
+      SHAPED_CANARIES.githubToken,
+      SHAPED_CANARIES.jwt,
+      SHAPED_CANARIES.hexDigest,
+    ];
+    const envCanary = unshapedCanary('dotenv');
+    const credCanary = unshapedCanary('ambient-cred');
+    const awsEnvCanary = unshapedCanary('aws-secret');
+    const pendingCanary = unshapedCanary('pending-body');
+    const everyCanary = [...ALL_SHAPED, envCanary, credCanary, awsEnvCanary, pendingCanary];
+
+    let r = runCli(ws, ['init', 'canary-ws', '--silent']);
+    assert.equal(r.status, 0, r.stderr);
+    r = runCli(ws, ['ops', 'setup', '--backend', 'local', '--name', 'canary-ws', '--json']);
+    assert.equal(r.status, 0, r.stderr);
+
+    // Planted inputs (baseline-excluded from the leak sweep by exact path).
+    const dotenvPath = join(ws, '.env');
+    writeFileSync(dotenvPath, `SECRET_TOKEN=${SHAPED_CANARIES.awsAccessKeyId}\nPROVIDER_KEY=${envCanary}\n`);
+    const pendingDir = join(ws, 'roster', 'ops-fn', 'pending');
+    mkdirSync(pendingDir, { recursive: true });
+    const pendingPath = join(pendingDir, 'decision-plant.md');
+    writeFileSync(pendingPath, `---\ntitle: Planted decision item\n---\nBody carries ${pendingCanary} and ${SHAPED_CANARIES.hexDigest}.\n`);
+    const reportPath = join(base, 'report.txt');
+    writeFileSync(reportPath, `agent report\naws ${reportCanaries[0]} gh ${reportCanaries[1]}\njwt ${reportCanaries[2]}\nhex ${reportCanaries[3]}\n`);
+
+    // Drive every channel, capturing stdout+stderr of each invocation.
+    const captured: { label: string; text: string }[] = [];
+    const drive = (label: string, args: readonly string[], env: Record<string, string> = {}) => {
+      const res = runCli(ws, args, env);
+      captured.push({ label, text: res.stdout + res.stderr });
+      return res;
+    };
+
+    drive('validate', ['validate', '--json']);
+    drive('doctor', ['doctor', '--json']);
+    drive('review', ['review', '--json']);
+    const report = drive('run-report', ['run', 'report', '--run', 'r-canary', '--file', reportPath, '--json']);
+    assert.equal(report.status, 0, report.stdout + report.stderr);
+    const show = drive('run-show', ['run', 'show', 'r-canary', '--json']);
+    assert.equal(show.status, 0, show.stdout + show.stderr);
+    drive('run-list', ['run', 'list', '--json']);
+    // Ambient-credential failure path: a Brain-configured workspace whose URL
+    // carries the credential canary; connection fails, envelope must not echo.
+    const rosterYaml = join(ws, 'roster.yaml');
+    const yaml = readFileSync(rosterYaml, 'utf8');
+    writeFileSync(
+      rosterYaml,
+      `${yaml.trimEnd()}\nbrain:\n  secrets_path: /canary-ws\n  storage:\n    bucket: canary-ws-vault\n    region: eu-central-1\n`,
+    );
+    drive('brain-doctor-failure', ['brain', 'doctor', '--json'], {
+      ROSTER_BRAIN_URL: `postgresql://runtime_user:${credCanary}@canary-364-db.invalid:5432/brain`,
+      AWS_ACCESS_KEY_ID: SHAPED_CANARIES.awsAccessKeyId,
+      AWS_SECRET_ACCESS_KEY: awsEnvCanary,
+    });
+
+    // (1) The raw-readback characterization (§12-B5/§13-C2): the report bytes
+    // appear in run show's RAW field — shipped #323 contract, NOT AC6
+    // compliance — while the SANITIZED projection of the same record redacts.
+    const composed = JSON.parse(show.stdout) as { run: { report: { data: string; sanitizedText: string | null } } };
+    for (const canary of reportCanaries) {
+      assert.ok(composed.run.report.data.includes(canary), `raw readback must carry the operator's own bytes (${canary})`);
+      assert.ok(
+        !(composed.run.report.sanitizedText ?? '').includes(canary),
+        'the sanitized projection of the same record must redact every shaped canary',
+      );
+    }
+
+    // (2) Every OTHER captured channel is canary-free — including run-show for
+    // every canary that is not part of the raw-report contract.
+    const nonRawChannels = captured.filter((c) => c.label !== 'run-show');
+    const outputHits = sweepTextsForCanaries(nonRawChannels, everyCanary);
+    assert.deepEqual(outputHits, [], `canary leaked into CLI output:\n${JSON.stringify(outputHits, null, 2)}`);
+    const showHits = sweepTextsForCanaries(
+      captured.filter((c) => c.label === 'run-show'),
+      everyCanary.filter((c) => !reportCanaries.includes(c)),
+    );
+    assert.deepEqual(showHits, [], 'run show leaked a canary outside the raw-report contract');
+
+    // (3) Durable state: sweep EVERY file created under the workspace.
+    // Excluded planted inputs: .env and the pending item. The ledger tree
+    // (.roster/ops/**) is the raw-record surface: the report canaries MUST
+    // appear there (positive control) and nowhere else; no credential/env
+    // canary may appear in ANY file.
+    const hits = sweepTreeForCanaries([ws], everyCanary, { excludePaths: [dotenvPath, pendingPath] });
+    const ledgerPrefix = join(ws, '.roster', 'ops');
+    const offenders = hits.filter(
+      (h) => !(h.where.includes(ledgerPrefix) && reportCanaries.includes(h.canary)),
+    );
+    assert.deepEqual(offenders, [], `canary in durable workspace state outside the raw ledger record:\n${JSON.stringify(offenders, null, 2)}`);
+    const ledgerPositives = hits.filter((h) => h.where.includes(ledgerPrefix));
+    for (const canary of reportCanaries) {
+      assert.ok(
+        ledgerPositives.some((h) => h.canary === canary),
+        `positive control: the raw ledger record must hold the attested report bytes (${canary})`,
+      );
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
