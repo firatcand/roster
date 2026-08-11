@@ -13,6 +13,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import pg from 'pg';
 import { createBrainPool, withBrainClient } from '../src/lib/brain/connect.ts';
 import { runMigrations } from '../src/lib/brain/migrate.ts';
@@ -20,6 +22,7 @@ import { ensureRuntimeRole } from '../src/lib/brain/roles.ts';
 import { HAS_DB, createFreshDb, runtimeClient } from './brain-helpers.ts';
 
 const dbOpts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set' };
+const ROOT = process.cwd();
 
 // The exact partition of brain.* tables on a fully migrated fresh Brain.
 // Registry-protected (brain_meta.runtime_protected_tables, 011/012): no INSERT.
@@ -211,4 +214,469 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
     await pool.end();
     await fresh.drop();
   }
+});
+
+// ---------------------------------------------------------------------------
+// Import-aware filesystem-usage discovery engine (T-INV-1 / T-INV-1W, §13-C1).
+//
+// The audited universe is DISCOVERED, not enumerated by hand: every identifier
+// imported from node:fs / node:fs/promises / fs-extra is classified as a read
+// primitive, a mutation primitive, or explicitly inert — an identifier in none
+// of the three families fails the audit, so a new fs API cannot enter src/**
+// unclassified. Call occurrences of every watched identifier are then counted
+// per module and compared EXACTLY against the classified allowlists below.
+//
+// Classification judgment rules (§12-B2/§13-C1):
+//   confined-primitive-owner  the module IS a boundary implementation — its raw
+//                             calls are the mechanism the rest of src consumes
+//                             (workspace-io, evidence-read, bounded-read, the
+//                             local ops ledger, atomicWriteFile, pending-apply's
+//                             re-confined apply, lesson-materialize's dev/ino-
+//                             verified lock).
+//   argv-granted-external-read / argv-granted-output
+//                             the path is the host-conveyed grant: the operator
+//                             wrote it onto argv under the host's own permission
+//                             system (§3.1 decision; bounded-read.ts:36-38).
+//   install-surface           reads/writes the HOST tool's own config surface or
+//                             packaged skill sources while performing the install
+//                             the user invoked (install.ts, hook-install.ts,
+//                             founder-skills sync, second-opinion preflight).
+//   v1-legacy                 pre-v2 CWD-rooted surface retired with #361-#363;
+//                             shrinking this set is the retirement's progress
+//                             metric.
+//   packaged-asset            reads shipped bytes from ROSTER_ROOT (templates,
+//                             schema SQL, package.json).
+//   test-only-fixture         no runtime caller in src (verified); exercised
+//                             only by tests.
+// Any occurrence that classification shows to be a genuine unconfined
+// default-path access joins the §11-A2 disclosed hardening set or is filed.
+
+const FS_MODULES = new Set(['node:fs', 'node:fs/promises', 'fs', 'fs/promises']);
+const MUTATION_FAMILY = new Set([
+  'writeFileSync', 'writeFile', 'writeSync', 'write', 'appendFileSync', 'appendFile',
+  'createWriteStream', 'truncateSync', 'truncate', 'ftruncateSync', 'ftruncate',
+  'copyFileSync', 'copyFile', 'cpSync', 'cp', 'renameSync', 'rename', 'linkSync', 'link',
+  'symlinkSync', 'symlink', 'unlinkSync', 'unlink', 'rmSync', 'rm', 'rmdirSync', 'rmdir',
+  'mkdirSync', 'mkdir', 'mkdtempSync', 'mkdtemp', 'chmodSync', 'chmod', 'fchmodSync',
+  'fchmod', 'lchmodSync', 'chownSync', 'chown', 'fchownSync', 'lchownSync', 'lchown',
+  'utimesSync', 'utimes', 'futimesSync', 'futimes', 'lutimesSync', 'lutimes',
+]);
+const FSEXTRA_MUTATION_FAMILY = new Set([
+  'copy', 'copySync', 'ensureDir', 'ensureDirSync', 'outputFile', 'outputFileSync',
+  'remove', 'removeSync', 'emptyDir', 'emptyDirSync', 'move', 'moveSync', 'ensureFile',
+  'ensureFileSync', 'ensureLink', 'ensureLinkSync', 'ensureSymlink', 'ensureSymlinkSync',
+  'outputJson', 'outputJsonSync', 'writeJson', 'writeJsonSync', 'mkdirp', 'mkdirpSync',
+]);
+const READ_FAMILY = new Set(['readFileSync', 'readFile', 'createReadStream', 'openSync', 'open']);
+// Repo-owned capped readers: consuming them is the SANCTIONED way to read an
+// argv-granted path, so their call sites are audited alongside the raw family.
+const WRAPPER_READS = ['readCappedFileSync', 'readCappedStream'] as const;
+// Inert: observation-only APIs plus fd-durability calls on already-owned
+// descriptors. fsyncSync/fdatasyncSync persist bytes an audited write already
+// produced — they cannot touch a path.
+const INERT_FS_EXPORTS = new Set([
+  'existsSync', 'lstatSync', 'statSync', 'fstatSync', 'readdirSync', 'readdir',
+  'realpathSync', 'realpath', 'readlinkSync', 'readlink', 'closeSync', 'close',
+  'readSync', 'read', 'stat', 'lstat', 'access', 'accessSync', 'constants',
+  'opendirSync', 'opendir', 'globSync', 'fsyncSync', 'fdatasyncSync',
+]);
+
+type FsOccurrence = { file: string; name: string; count: number; kind: 'read' | 'mutation' };
+
+function listSourceFiles(dir: string, acc: string[] = []): string[] {
+  for (const entry of readdirSync(dir)) {
+    const p = join(dir, entry);
+    if (statSync(p).isDirectory()) listSourceFiles(p, acc);
+    else if (entry.endsWith('.ts')) acc.push(p);
+  }
+  return acc;
+}
+
+function countCalls(text: string, localName: string): number {
+  const re = new RegExp(`\\b${localName}\\s*\\(`, 'g');
+  let count = 0;
+  while (re.exec(text) !== null) count += 1;
+  return count;
+}
+
+function scanSourceFsUsage(): { occurrences: FsOccurrence[]; unclassified: string[] } {
+  const occurrences: FsOccurrence[] = [];
+  const unclassified: string[] = [];
+  for (const abs of listSourceFiles(join(ROOT, 'src'))) {
+    const file = relative(ROOT, abs);
+    const text = readFileSync(abs, 'utf8');
+    const imported = new Map<string, { orig: string; mod: string }>();
+    const importRe = /import\s+(type\s+)?({[\s\S]*?}|\w+|\*\s+as\s+\w+)\s*from\s*'([^']+)'/g;
+    let m: RegExpExecArray | null;
+    while ((m = importRe.exec(text)) !== null) {
+      const [, typeOnly, clause, mod] = m;
+      const isFs = FS_MODULES.has(mod!);
+      const isFsExtra = mod === 'fs-extra';
+      if ((!isFs && !isFsExtra) || typeOnly) continue;
+      if (clause!.startsWith('{')) {
+        for (let spec of clause!.slice(1, -1).split(',')) {
+          spec = spec.trim();
+          if (spec.length === 0 || spec.startsWith('type ')) continue;
+          const asMatch = spec.match(/^(\w+)\s+as\s+(\w+)$/);
+          imported.set(asMatch ? asMatch[2]! : spec, { orig: asMatch ? asMatch[1]! : spec, mod: mod! });
+        }
+      } else if (clause!.startsWith('*')) {
+        imported.set(clause!.match(/\*\s+as\s+(\w+)$/)![1]!, { orig: '*', mod: mod! });
+      } else {
+        imported.set(clause!.trim(), { orig: 'default', mod: mod! });
+      }
+    }
+    for (const [local, info] of [...imported]) {
+      if (info.orig !== 'default' || info.mod !== 'fs-extra') continue;
+      const destructured = text.match(new RegExp(`const\\s*{([^}]*)}\\s*=\\s*${local}\\b`));
+      if (destructured) {
+        for (let spec of destructured[1]!.split(',')) {
+          spec = spec.trim();
+          if (spec.length === 0) continue;
+          const renamed = spec.match(/^(\w+)\s*:\s*(\w+)$/);
+          imported.set(renamed ? renamed[2]! : spec, { orig: renamed ? renamed[1]! : spec, mod: 'fs-extra' });
+        }
+      }
+    }
+    for (const [local, info] of imported) {
+      if (info.orig === 'default' || info.orig === '*') {
+        const memberRe = new RegExp(`\\b${local}\\.(\\w+)\\s*\\(`, 'g');
+        const counts = new Map<string, number>();
+        let mm: RegExpExecArray | null;
+        while ((mm = memberRe.exec(text)) !== null) counts.set(mm[1]!, (counts.get(mm[1]!) ?? 0) + 1);
+        for (const [name, count] of counts) {
+          const mutation = info.mod === 'fs-extra' ? FSEXTRA_MUTATION_FAMILY : MUTATION_FAMILY;
+          if (mutation.has(name)) occurrences.push({ file, name, count, kind: 'mutation' });
+          else if (info.mod !== 'fs-extra' && READ_FAMILY.has(name)) occurrences.push({ file, name, count, kind: 'read' });
+          else if (!INERT_FS_EXPORTS.has(name)) unclassified.push(`${file}: ${local}.${name} (${count})`);
+        }
+        continue;
+      }
+      const mutation = info.mod === 'fs-extra' ? FSEXTRA_MUTATION_FAMILY : MUTATION_FAMILY;
+      const isMutation = mutation.has(info.orig);
+      const isRead = info.mod !== 'fs-extra' && READ_FAMILY.has(info.orig);
+      if (!isMutation && !isRead) {
+        if (!INERT_FS_EXPORTS.has(info.orig)) unclassified.push(`${file}: import ${info.orig}`);
+        continue;
+      }
+      const count = countCalls(text, local);
+      if (count > 0) occurrences.push({ file, name: info.orig, count, kind: isMutation ? 'mutation' : 'read' });
+    }
+    if (file !== 'src/lib/bounded-read.ts') {
+      for (const wrapper of WRAPPER_READS) {
+        if (!new RegExp(`import[\\s\\S]{0,300}\\b${wrapper}\\b[\\s\\S]{0,300}from`).test(text)) continue;
+        const count = countCalls(text, wrapper);
+        if (count > 0) occurrences.push({ file, name: wrapper, count, kind: 'read' });
+      }
+    }
+  }
+  return { occurrences, unclassified };
+}
+
+type AuditTag =
+  | 'confined-primitive-owner'
+  | 'argv-granted-external-read'
+  | 'argv-granted-output'
+  | 'install-surface'
+  | 'v1-legacy'
+  | 'packaged-asset'
+  | 'test-only-fixture';
+type AuditAllowlist = Record<string, Record<string, { n: number; tag: AuditTag; why: string }>>;
+
+function diffAgainstAllowlist(actual: FsOccurrence[], allow: AuditAllowlist): string[] {
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  for (const occ of actual) {
+    const key = `${occ.file} :: ${occ.name}`;
+    seen.add(key);
+    const entry = allow[occ.file]?.[occ.name];
+    if (entry === undefined) {
+      problems.push(`UNCLASSIFIED ${key} x${occ.count} — classify it (tag + why) or route it through a confined primitive`);
+    } else if (entry.n !== occ.count) {
+      problems.push(`COUNT DRIFT ${key}: expected ${entry.n}, found ${occ.count} — re-audit the new/removed call site`);
+    }
+  }
+  for (const [file, prims] of Object.entries(allow)) {
+    for (const name of Object.keys(prims)) {
+      const key = `${file} :: ${name}`;
+      if (!seen.has(key)) problems.push(`STALE ALLOWLIST ${key} — the call site no longer exists; delete the entry`);
+    }
+  }
+  return problems.sort();
+}
+
+// T-INV-1 (§3.1): the closed set of file-READ sites. Default reads of workspace
+// data route through the confined primitives; the only external reads are the
+// argv-granted sites; everything else is a classified owner.
+const READ_ALLOWLIST: AuditAllowlist = {
+  'src/commands/doctor.ts': {
+    readFileSync: { n: 1, tag: 'v1-legacy', why: 'appendKeysToEnvFile .env read (§11-A2 hardening target; doctor.ts:372)' },
+  },
+  'src/commands/dream.ts': {
+    readCappedFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'dream candidate --file, capped (dream.ts:170)' },
+    readCappedStream: { n: 1, tag: 'argv-granted-external-read', why: 'dream candidate --stdin, capped (dream.ts:169)' },
+  },
+  'src/commands/migrate.ts': {
+    readFileSync: { n: 2, tag: 'v1-legacy', why: 'v1→v2 migration engine reads the pre-confinement workspace' },
+  },
+  'src/commands/run.ts': {
+    readCappedFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'run report --file, 128 KiB cap (run.ts:413, #323)' },
+    readCappedStream: { n: 1, tag: 'argv-granted-external-read', why: 'run report --stdin, capped (run.ts:383)' },
+    readFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'declare-artifact --file, digest-verified per #323 (run.ts:504)' },
+  },
+  'src/commands/second-opinion.ts': {
+    readFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'review-artifact read; dev tooling quarantined per spec (second-opinion.ts:78)' },
+  },
+  'src/lib/agent-config-schema.ts': {
+    readFileSync: { n: 1, tag: 'v1-legacy', why: 'v1 agent front-matter reader' },
+  },
+  'src/lib/agent-env-fix-prompt.ts': {
+    readFileSync: { n: 1, tag: 'v1-legacy', why: 'v1 agent env fix prompt reader' },
+  },
+  'src/lib/agent-fanout.ts': {
+    readFileSync: { n: 1, tag: 'v1-legacy', why: 'v1 agent fanout reader' },
+  },
+  'src/lib/audit.ts': {
+    readFileSync: { n: 10, tag: 'v1-legacy', why: 'v1 workspace audit (CWD-rooted)' },
+  },
+  'src/lib/bounded-read.ts': {
+    openSync: { n: 1, tag: 'confined-primitive-owner', why: 'THE capped reader (cap+1 abandonment)' },
+  },
+  'src/lib/brain/fs.ts': {
+    readFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'brain fs put --file — §11-A2 hardening target (raw → capped)' },
+  },
+  'src/lib/brain/import.ts': {
+    readFileSync: { n: 2, tag: 'argv-granted-external-read', why: 'brain import: operator-named backup dir (manifest + tables)' },
+  },
+  'src/lib/brain/mount.ts': {
+    readFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'brain mount: operator-named source file (mount.ts:234)' },
+  },
+  'src/lib/codex-preflight.ts': {
+    readFileSync: { n: 2, tag: 'install-surface', why: 'reads ~/.codex config for subscription attestation' },
+  },
+  'src/lib/create-agent/fixture-loader.ts': {
+    readFileSync: { n: 1, tag: 'test-only-fixture', why: 'no src caller (verified) — guided-agent fixtures loaded only by tests' },
+  },
+  'src/lib/doctor-agent-env-audit.ts': {
+    readFileSync: { n: 3, tag: 'v1-legacy', why: 'v1 doctor agent-env audit' },
+  },
+  'src/lib/doctor-expert-routes.ts': {
+    readFileSync: { n: 2, tag: 'v1-legacy', why: 'v1 doctor expert-route audit' },
+  },
+  'src/lib/doctor-scheduling-drift.ts': {
+    readFileSync: { n: 2, tag: 'v1-legacy', why: 'v1 doctor scheduling-drift audit' },
+  },
+  'src/lib/doctor-secrets-audit.ts': {
+    readFileSync: { n: 5, tag: 'v1-legacy', why: 'v1 doctor secret-hygiene audit (.env, templates, prompts)' },
+  },
+  'src/lib/env-merge.ts': {
+    readFileSync: { n: 1, tag: 'v1-legacy', why: 'v1 merged agent env reader' },
+  },
+  'src/lib/evidence-read.ts': {
+    openSync: { n: 1, tag: 'confined-primitive-owner', why: 'THE hardened evidence reader (O_NOFOLLOW+fstat+bound)' },
+  },
+  'src/lib/fs-utils.ts': {
+    readFileSync: { n: 1, tag: 'v1-legacy', why: 'v1 read helper beside the self-owned symlink probe' },
+  },
+  'src/lib/hook-install.ts': {
+    readFileSync: { n: 1, tag: 'install-surface', why: 'reads host settings.json during hook install' },
+  },
+  'src/lib/install.ts': {
+    readFileSync: { n: 2, tag: 'install-surface', why: 'reads packaged skill sources while installing into host config dirs' },
+  },
+  'src/lib/migrate/execute.ts': {
+    readFileSync: { n: 1, tag: 'v1-legacy', why: 'migration engine (one-way v1→v2, #361-#363 retire)' },
+  },
+  'src/lib/migrate/lock.ts': {
+    openSync: { n: 1, tag: 'v1-legacy', why: 'migration lock create-only probe' },
+  },
+  'src/lib/migrate/manifest.ts': {
+    readFileSync: { n: 2, tag: 'v1-legacy', why: 'migration manifest reader' },
+  },
+  'src/lib/migrate/scan.ts': {
+    readFileSync: { n: 1, tag: 'v1-legacy', why: 'migration scan over the v1 workspace' },
+  },
+  'src/lib/migrate/wrapper.ts': {
+    readFileSync: { n: 2, tag: 'v1-legacy', why: 'migration wrapper/prompt reader' },
+  },
+  'src/lib/paths.ts': {
+    readFileSync: { n: 2, tag: 'packaged-asset', why: 'package.json version from ROSTER_ROOT' },
+  },
+  'src/lib/persistence/local/ledger.ts': {
+    openSync: { n: 9, tag: 'confined-primitive-owner', why: 'ops ledger: O_NOFOLLOW/O_EXCL descriptor discipline' },
+    readFileSync: { n: 2, tag: 'confined-primitive-owner', why: 'fd-reads AFTER descriptor verification (never a path)' },
+  },
+  'src/lib/persistence/migrate-core.ts': {
+    readFileSync: { n: 1, tag: 'packaged-asset', why: 'data/ops schema SQL from ROSTER_ROOT' },
+  },
+  'src/lib/persistence/setup.ts': {
+    openSync: { n: 1, tag: 'confined-primitive-owner', why: 'setup journal create-only open' },
+  },
+  'src/lib/plan-ceilings.ts': {
+    readFileSync: { n: 1, tag: 'packaged-asset', why: 'plan-ceilings data from ROSTER_ROOT' },
+  },
+  'src/lib/project-context.ts': {
+    readFileSync: { n: 2, tag: 'v1-legacy', why: 'legacy project-context (CLAUDE.md) merge reads' },
+  },
+  'src/lib/scaffold-manifest.ts': {
+    readFileSync: { n: 1, tag: 'v1-legacy', why: 'v1 scaffold baseline manifest reader' },
+  },
+  'src/lib/scaffold-render.ts': {
+    readFileSync: { n: 1, tag: 'packaged-asset', why: 'templates from ROSTER_ROOT' },
+  },
+  'src/lib/second-opinion/adapters.ts': {
+    readFileSync: { n: 2, tag: 'install-surface', why: 'host-CLI config preflight (dev tooling)' },
+  },
+  'src/lib/second-opinion/claude-preflight.ts': {
+    readFileSync: { n: 2, tag: 'install-surface', why: 'host-CLI config preflight (dev tooling)' },
+  },
+  'src/lib/upgrade.ts': {
+    readFileSync: { n: 2, tag: 'v1-legacy', why: 'v1 scaffold upgrade reads (baseline + on-disk)' },
+  },
+  'src/lib/workspace-io.ts': {
+    openSync: { n: 4, tag: 'confined-primitive-owner', why: 'THE v2 confined read/write boundary' },
+  },
+  'src/lib/workspace-probe.ts': {
+    readFileSync: { n: 1, tag: 'v1-legacy', why: 'v1 workspace probe' },
+  },
+};
+
+// T-INV-1W (§11-A2/§12-B2/§13-C1): the classified complete write inventory.
+const WRITE_ALLOWLIST: AuditAllowlist = {
+  'src/commands/doctor.ts': {
+    chmodSync: { n: 3, tag: 'v1-legacy', why: 'v1 doctor --fix .env permission repair' },
+    symlinkSync: { n: 1, tag: 'v1-legacy', why: 'v1 doctor --fix hook link' },
+    unlinkSync: { n: 1, tag: 'v1-legacy', why: 'v1 doctor --fix hook link replacement' },
+    writeFileSync: { n: 1, tag: 'v1-legacy', why: '.env append (§11-A2 hardening target; doctor.ts:372)' },
+  },
+  'src/commands/migrate.ts': {
+    cpSync: { n: 1, tag: 'v1-legacy', why: 'migration copy (no-dereference, errorOnExist; migrate.ts:181)' },
+    mkdirSync: { n: 2, tag: 'v1-legacy', why: 'migration target dirs' },
+    renameSync: { n: 1, tag: 'v1-legacy', why: 'migration atomic swap' },
+    unlinkSync: { n: 1, tag: 'v1-legacy', why: 'migration tmp cleanup' },
+    writeFileSync: { n: 1, tag: 'v1-legacy', why: 'migration report write' },
+  },
+  'src/lib/brain/export.ts': {
+    mkdirSync: { n: 1, tag: 'argv-granted-output', why: 'brain export --out dir (operator-named; export.ts:227)' },
+    writeFileSync: { n: 3, tag: 'argv-granted-output', why: 'manifest + tables + dump into the granted --out dir' },
+  },
+  'src/lib/brain/fs.ts': {
+    writeFileSync: { n: 1, tag: 'argv-granted-output', why: 'brain fs get output — §11-A2 hardening target (leaf-safe confined write)' },
+  },
+  'src/lib/brain/lesson-materialize.ts': {
+    mkdirSync: { n: 1, tag: 'confined-primitive-owner', why: 'dream-phase lock dir create (verified confinement posture)' },
+    rmdirSync: { n: 1, tag: 'confined-primitive-owner', why: 'lock release ONLY after lstat dev/ino identity re-proof; empty-dir rmdir (lesson-materialize.ts:275)' },
+  },
+  'src/lib/codex-install.ts': {
+    mkdirSync: { n: 1, tag: 'v1-legacy', why: 'v1 codex schedule spec dir' },
+  },
+  'src/lib/doctor-agent-env-audit.ts': {
+    renameSync: { n: 1, tag: 'v1-legacy', why: 'v1 doctor agent-env fix (atomic swap)' },
+    writeFileSync: { n: 1, tag: 'v1-legacy', why: 'v1 doctor agent-env fix' },
+  },
+  'src/lib/founder-skills/sync.ts': {
+    rmSync: { n: 1, tag: 'install-surface', why: 'prune of roster-created skill dirs; realpath-verified, refuses symlinked base/leaf (sync.ts:104-113)' },
+  },
+  'src/lib/fs-utils.ts': {
+    symlinkSync: { n: 1, tag: 'v1-legacy', why: 'self-owned symlink capability probe (created+removed in probeSymlinkSupport)' },
+    unlinkSync: { n: 1, tag: 'v1-legacy', why: 'removes the probe link it just created' },
+  },
+  'src/lib/hook-install.ts': {
+    chmodSync: { n: 3, tag: 'install-surface', why: 'hook script exec bits in host config dir' },
+    copyFileSync: { n: 2, tag: 'install-surface', why: 'hook script + settings backup into host config dir' },
+    mkdirSync: { n: 3, tag: 'install-surface', why: 'host hook dirs' },
+    renameSync: { n: 1, tag: 'install-surface', why: 'atomic settings swap' },
+    writeFileSync: { n: 1, tag: 'install-surface', why: 'settings tmp write before rename' },
+  },
+  'src/lib/install.ts': {
+    copy: { n: 2, tag: 'install-surface', why: 'fs-extra copy of packaged skills/agents into host config dirs (install.ts:179)' },
+    ensureDir: { n: 2, tag: 'install-surface', why: 'host skills/agents target dirs (install.ts:268)' },
+    rm: { n: 1, tag: 'install-surface', why: 'replace-on-install of a previous skill dir (install.ts:163)' },
+    writeFileSync: { n: 2, tag: 'install-surface', why: 'normalized SKILL.md + agent file writes (install.ts:146,:200)' },
+  },
+  'src/lib/migrate/execute.ts': {
+    chmodSync: { n: 2, tag: 'v1-legacy', why: 'migration script perm restore' },
+    copyFileSync: { n: 2, tag: 'v1-legacy', why: 'migration file copies' },
+    mkdirSync: { n: 4, tag: 'v1-legacy', why: 'migration target dirs' },
+    renameSync: { n: 1, tag: 'v1-legacy', why: 'migration atomic swap' },
+    unlinkSync: { n: 1, tag: 'v1-legacy', why: 'migration tmp cleanup' },
+    writeFileSync: { n: 1, tag: 'v1-legacy', why: 'migration write' },
+  },
+  'src/lib/migrate/lock.ts': {
+    mkdirSync: { n: 1, tag: 'v1-legacy', why: 'migration lock dir' },
+    unlinkSync: { n: 1, tag: 'v1-legacy', why: 'migration lock release' },
+    writeFileSync: { n: 1, tag: 'v1-legacy', why: 'migration lock owner record' },
+  },
+  'src/lib/migrate/manifest.ts': {
+    mkdirSync: { n: 1, tag: 'v1-legacy', why: 'migration manifest dir' },
+    renameSync: { n: 1, tag: 'v1-legacy', why: 'manifest atomic swap' },
+    unlinkSync: { n: 1, tag: 'v1-legacy', why: 'manifest tmp cleanup' },
+    writeFileSync: { n: 1, tag: 'v1-legacy', why: 'manifest tmp write' },
+  },
+  'src/lib/pending-apply.ts': {
+    mkdirSync: { n: 1, tag: 'confined-primitive-owner', why: 'approve target dir after re-confinement' },
+    renameSync: { n: 1, tag: 'confined-primitive-owner', why: 'approve rename after re-confinement (pending-apply.ts)' },
+    unlinkSync: { n: 1, tag: 'confined-primitive-owner', why: 'reject unlink after re-confinement' },
+  },
+  'src/lib/persistence/local/ledger.ts': {
+    chmodSync: { n: 3, tag: 'confined-primitive-owner', why: 'owned-dir/file mode repair inside confinedLedgerDir' },
+    fchmodSync: { n: 1, tag: 'confined-primitive-owner', why: 'fd-scoped mode on an owned descriptor' },
+    ftruncateSync: { n: 1, tag: 'confined-primitive-owner', why: 'ledger recovery truncate on a verified fd (ledger.ts:1241)' },
+    linkSync: { n: 1, tag: 'confined-primitive-owner', why: 'create-once publication (link(2) → O_EXCL → refuse)' },
+    mkdirSync: { n: 1, tag: 'confined-primitive-owner', why: 'ensureOwnedDir component create' },
+    renameSync: { n: 2, tag: 'confined-primitive-owner', why: 'sidecar atomic swaps inside the confined tree' },
+    unlinkSync: { n: 8, tag: 'confined-primitive-owner', why: 'lock/tmp/blob cleanup inside the confined tree' },
+    writeSync: { n: 1, tag: 'confined-primitive-owner', why: 'fd write on an owned descriptor' },
+  },
+  'src/lib/persistence/setup-journal.ts': {
+    unlinkSync: { n: 1, tag: 'confined-primitive-owner', why: 'journal removal at completed setup' },
+  },
+  'src/lib/persistence/setup.ts': {
+    mkdirSync: { n: 1, tag: 'confined-primitive-owner', why: 'ops tree create under ensureOwnedDir discipline' },
+    unlinkSync: { n: 2, tag: 'confined-primitive-owner', why: 'journal/tmp cleanup' },
+    writeSync: { n: 1, tag: 'confined-primitive-owner', why: 'journal fd write' },
+  },
+  'src/lib/project-context.ts': {
+    symlinkSync: { n: 3, tag: 'v1-legacy', why: 'legacy CLAUDE.md/AGENTS.md link installs (project-context.ts:200-234)' },
+    unlinkSync: { n: 2, tag: 'v1-legacy', why: 'legacy link replacement' },
+    writeFileSync: { n: 4, tag: 'v1-legacy', why: 'legacy project context files (project-context.ts:262-286)' },
+  },
+  'src/lib/scaffold-manifest.ts': {
+    mkdirSync: { n: 1, tag: 'v1-legacy', why: 'v1 scaffold baseline .roster dir' },
+    renameSync: { n: 1, tag: 'v1-legacy', why: 'baseline atomic swap' },
+    unlinkSync: { n: 1, tag: 'v1-legacy', why: 'baseline tmp cleanup' },
+    writeFileSync: { n: 1, tag: 'v1-legacy', why: 'baseline tmp write' },
+  },
+  'src/lib/schedule-yaml.ts': {
+    mkdirSync: { n: 1, tag: 'confined-primitive-owner', why: 'atomicWriteFile parent create (confined caller contract)' },
+    renameSync: { n: 1, tag: 'confined-primitive-owner', why: 'atomicWriteFile swap' },
+    unlinkSync: { n: 1, tag: 'confined-primitive-owner', why: 'atomicWriteFile tmp cleanup' },
+    writeFileSync: { n: 1, tag: 'confined-primitive-owner', why: 'atomicWriteFile tmp write — THE confined atomic writer' },
+  },
+  'src/lib/upgrade.ts': {
+    mkdirSync: { n: 1, tag: 'v1-legacy', why: 'v1 scaffold upgrade target dirs (upgrade.ts:295)' },
+    writeFileSync: { n: 1, tag: 'v1-legacy', why: 'v1 scaffold upgrade file write (upgrade.ts:296)' },
+  },
+  'src/lib/workspace-io.ts': {
+    fchmodSync: { n: 1, tag: 'confined-primitive-owner', why: 'fd-scoped mode on an owned descriptor' },
+    linkSync: { n: 4, tag: 'confined-primitive-owner', why: 'create-once publication chain' },
+    mkdirSync: { n: 2, tag: 'confined-primitive-owner', why: 'anchored component create' },
+    renameSync: { n: 3, tag: 'confined-primitive-owner', why: 'anchored atomic swaps' },
+    rmdirSync: { n: 3, tag: 'confined-primitive-owner', why: 'anchored empty-dir removal' },
+    unlinkSync: { n: 10, tag: 'confined-primitive-owner', why: 'anchored tmp/lock cleanup' },
+    writeSync: { n: 1, tag: 'confined-primitive-owner', why: 'fd write on an owned descriptor — THE v2 write boundary' },
+  },
+};
+
+test('T-INV-1 — the file-READ surface of src/** is a closed classified set (acceptance 1)', () => {
+  const { occurrences, unclassified } = scanSourceFsUsage();
+  assert.deepEqual(unclassified, [], `fs identifiers outside every classification family:\n${unclassified.join('\n')}`);
+  const problems = diffAgainstAllowlist(occurrences.filter((o) => o.kind === 'read'), READ_ALLOWLIST);
+  assert.deepEqual(problems, [], `read-audit drift:\n${problems.join('\n')}`);
+});
+
+test('T-INV-1W — the file-WRITE surface of src/** is a closed classified set (acceptance 1, §13-C1)', () => {
+  const { occurrences } = scanSourceFsUsage();
+  const problems = diffAgainstAllowlist(occurrences.filter((o) => o.kind === 'mutation'), WRITE_ALLOWLIST);
+  assert.deepEqual(problems, [], `write-audit drift:\n${problems.join('\n')}`);
 });
