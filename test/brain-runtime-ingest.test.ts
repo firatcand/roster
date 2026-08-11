@@ -502,11 +502,8 @@ test('T-ORD-2 — mutation verbs under mismatch issue no DML at the verb level (
         (error: unknown) => (error as { code?: unknown }).code === 'BRAIN_WORKSPACE_MISMATCH',
         `brain ${name} must refuse before any caller statement`,
       );
+      // Zero non-handshake statements subsumes "no brain./brain_evidence. DML".
       assert.deepEqual(spy.content, [], `brain ${name}: zero statements beyond the handshake`);
-      assert.ok(
-        !spy.content.some((sql) => sql.includes('brain.') || sql.includes('brain_evidence.')),
-        `brain ${name}: no brain/brain_evidence DML`,
-      );
       assert.ok(spy.handshake.length > 0, `brain ${name}: handshake observed`);
     }
 
