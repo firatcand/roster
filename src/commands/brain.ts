@@ -269,7 +269,12 @@ export function redactBrainProviderFailure(error: unknown): unknown {
   });
 }
 
-type RuntimeVerbOptions = { cwd: string; json: boolean };
+// Test seam (#364): mirrors `makeObjectStore` — an injected constructor wraps
+// the verified pool so ordering proofs can classify every issued statement.
+// Behavior-identical when absent.
+type CreateVerifiedPool = (cwd: string) => VerifiedBrainPool;
+
+type RuntimeVerbOptions = { cwd: string; json: boolean; createVerifiedPool?: CreateVerifiedPool };
 
 // The pool is opened FIRST and closed LAST: opening it runs the §6 activation
 // preflight and the runtime-credential contract check synchronously, before the
@@ -277,8 +282,9 @@ type RuntimeVerbOptions = { cwd: string; json: boolean };
 async function withVerifiedRuntimePool<T>(
   cwd: string,
   fn: (pool: VerifiedBrainPool) => Promise<T>,
+  createVerifiedPool: CreateVerifiedPool = openVerifiedRuntimePool,
 ): Promise<T> {
-  const pool = openVerifiedRuntimePool(cwd);
+  const pool = createVerifiedPool(cwd);
   try {
     return await guardBrainProvider(() => fn(pool));
   } finally {
@@ -289,6 +295,7 @@ async function withVerifiedRuntimePool<T>(
 async function withVerifiedRuntimeClient<T>(
   cwd: string,
   fn: (client: pg.PoolClient) => Promise<T>,
+  createVerifiedPool?: CreateVerifiedPool,
 ): Promise<T> {
   return await withVerifiedRuntimePool(cwd, async (pool) => {
     const client = await pool.connect();
@@ -297,7 +304,7 @@ async function withVerifiedRuntimeClient<T>(
     } finally {
       client.release();
     }
-  });
+  }, createVerifiedPool);
 }
 
 export type BrainIngestOptions = {
@@ -309,6 +316,8 @@ export type BrainIngestOptions = {
   // Test seam: the hermetic ingest matrix needs a BrainObjectTransport double,
   // and the real store is only reachable with live object-storage credentials.
   makeObjectStore?: (config: BrainObjectStoreConfig) => BrainActivationStore;
+  // Test seam (#364): mirrors makeObjectStore for the ADMIN pool construction.
+  createVerifiedPool?: CreateVerifiedPool;
 };
 
 const MAX_INGEST_MANIFEST_BYTES = 262_144;
@@ -366,7 +375,9 @@ export async function executeBrainIngest(opts: BrainIngestOptions): Promise<numb
   const bytes = readWorkspaceFile(opts.cwd, bytesPath, { maxBytes: MAX_SOURCE_BYTES });
 
   const storeConfig = brainObjectStoreConfigFromRegistry(activation.brain);
-  const pool = openVerifiedAdminPool(opts.cwd);
+  const pool = opts.createVerifiedPool === undefined
+    ? openVerifiedAdminPool(opts.cwd)
+    : opts.createVerifiedPool(opts.cwd);
   const objectStore = opts.makeObjectStore === undefined
     ? createBrainObjectStore(storeConfig)
     : opts.makeObjectStore(storeConfig);
@@ -436,6 +447,7 @@ export async function executeBrainSave(opts: BrainSaveOptions): Promise<number> 
       confidence: opts.confidence,
       actor: opts.actor,
     }),
+    opts.createVerifiedPool,
   );
   if (opts.json) {
     console.log(JSON.stringify({ ok: true, ...result }, null, 2));
@@ -471,6 +483,7 @@ export async function executeBrainMerge(opts: BrainMergeOptions): Promise<number
       kind: opts.kind,
       actor: opts.actor,
     }),
+    opts.createVerifiedPool,
   );
   if (opts.json) {
     console.log(JSON.stringify({ ok: true, ...result }, null, 2));
@@ -490,8 +503,10 @@ export type BrainEventOptions = RuntimeVerbOptions & {
 };
 
 export async function executeBrainEvent(opts: BrainEventOptions): Promise<number> {
-  const result = await withVerifiedRuntimeClient(opts.cwd, (client) =>
-    appendEvent(client, { kind: opts.kind, slug: opts.slug, payload: opts.payload, actor: opts.actor }),
+  const result = await withVerifiedRuntimeClient(
+    opts.cwd,
+    (client) => appendEvent(client, { kind: opts.kind, slug: opts.slug, payload: opts.payload, actor: opts.actor }),
+    opts.createVerifiedPool,
   );
   if (opts.json) {
     console.log(JSON.stringify({ ok: true, ...result }, null, 2));
@@ -525,6 +540,7 @@ export async function executeBrainLink(opts: BrainLinkOptions): Promise<number> 
       props: opts.props,
       actor: opts.actor,
     }),
+    opts.createVerifiedPool,
   );
   if (opts.json) {
     console.log(JSON.stringify({ ok: true, ...result, cited: false, citation_owner: '397' }, null, 2));
@@ -538,7 +554,7 @@ export async function executeBrainLink(opts: BrainLinkOptions): Promise<number> 
 export type BrainGetOptions = RuntimeVerbOptions & { kind: string; slug: string };
 
 export async function executeBrainGet(opts: BrainGetOptions): Promise<number> {
-  const truth = await withVerifiedRuntimeClient(opts.cwd, (client) => getEntity(client, opts.kind, opts.slug));
+  const truth = await withVerifiedRuntimeClient(opts.cwd, (client) => getEntity(client, opts.kind, opts.slug), opts.createVerifiedPool);
   if (truth.entity === null) {
     if (opts.json) console.log(JSON.stringify({ ok: false, found: false }, null, 2));
     else console.log(chalk.yellow(`no entity ${opts.kind}/${opts.slug}`));
@@ -577,8 +593,11 @@ export type BrainFsOptions = RuntimeVerbOptions & {
 // caller may see.
 export async function executeBrainFs(opts: BrainFsOptions): Promise<number> {
   if (opts.op === 'ls') {
-    const entries = await withVerifiedRuntimeClient(opts.cwd, (client) =>
-      listFiles(client, { kind: opts.kind, slug: opts.slug }));
+    const entries = await withVerifiedRuntimeClient(
+      opts.cwd,
+      (client) => listFiles(client, { kind: opts.kind, slug: opts.slug }),
+      opts.createVerifiedPool,
+    );
     if (opts.json) {
       console.log(JSON.stringify({
         ok: true,
@@ -623,7 +642,7 @@ export async function executeBrainFs(opts: BrainFsOptions): Promise<number> {
     } finally {
       client.release();
     }
-  });
+  }, opts.createVerifiedPool);
 }
 
 async function runFsOperation(
@@ -707,6 +726,8 @@ export type BrainRecordOptions = {
   recordKind: EvidenceRecordVerb;
   payload?: string;
   file?: string;
+  // Test seam (#364): mirrors makeObjectStore — see CreateVerifiedPool.
+  createVerifiedPool?: CreateVerifiedPool;
 };
 
 const MAX_RECORD_PAYLOAD_BYTES = 262_144;
@@ -759,5 +780,5 @@ export async function executeBrainRecord(opts: BrainRecordOptions): Promise<numb
       );
     }
     return EXIT_OK;
-  });
+  }, opts.createVerifiedPool);
 }
