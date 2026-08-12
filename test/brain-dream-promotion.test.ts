@@ -373,3 +373,74 @@ test('a promotion is re-proved against current policy and real time', options, a
     await fixture.close();
   }
 });
+
+// #364 T-DECIDE (§11-A7) — decision evidence is never execution authority: ONLY
+// the exact host-recorded decision authorizes promotion. This is the consumer
+// side of AC-6.7. The five attack vectors and their #358 error-taxonomy
+// mapping, CITED cell-by-cell so the review audits claims not vibes:
+//   - forged decision id ...... RBE03 BRAIN_DREAM_REF_NOT_FOUND ..... CITED brain-dream-promotion.test.ts:95 (hd-nonexistent)
+//   - wrong-action decision ... RBE08 BRAIN_DREAM_DECISION_UNBOUND .. CITED :80 (wrong-verb) + dream-lifecycle-e2e.test.ts:1297
+//   - decision for a different candidate . RBE08 ................... CITED :73 (wrong-target)
+//   - stale decision (candidate proved due at draft, state moved:
+//       policy change / superseded snapshot / aged evidence) . RBE07 SNAPSHOT_STALE . CITED :326, :360 + :156 tampered-watermark
+//   - digest-mismatched decision (forged action_digest against an
+//       honestly-recorded decision) ... RBE08 .................... ADDED BELOW (genuinely missing)
+// The happy path requiring the recorded row is CITED :99-122; a positive
+// control is re-asserted below so the digest-mismatch refusal is non-vacuous.
+test('T-DECIDE — only the exact recorded decision authorizes promotion (acceptance 6.7)', options, async (t) => {
+  const fixture = await createEvidenceFixture('dream-tdecide');
+  try {
+    await registerDreamPolicy(fixture.admin, {
+      ...DEFAULT_DREAM_POLICY,
+      policyVersion: 'tdecide.suite.v1',
+      scopeKey: 'workspace',
+      cooldown: 'PT0S',
+      activationAssurance: 'human-confirmed',
+      registeredBy: 'fixture',
+    });
+    await seedRuns(fixture, 6);
+    const snapshot = await readiness(fixture);
+    assert.equal(snapshot.status, 'due');
+    const cites = await citation(fixture, 'run-0');
+    const created = await createCandidate(fixture, snapshot, cites, { lessonId: 'tdecide-lesson' });
+    const honest = await recordDecision(
+      fixture, 'hd-tdecide', 'promote', created.candidateId, 'agent:social-media/manager',
+    );
+
+    await t.test('a forged action_digest against an honestly-recorded decision is refused (digest-mismatch)', async () => {
+      // The decision row is honest and binds to THIS candidate/verb/scope; only
+      // the action_digest submitted alongside it is forged. The DB re-derives
+      // the digest from the recorded action and refuses the mismatch — a caller
+      // cannot substitute a digest the human never attested.
+      await assert.rejects(
+        decide(
+          fixture,
+          'promote',
+          created.candidateId,
+          { decisionId: honest.decisionId, actionDigest: `sha256:${'e'.repeat(64)}` },
+          { contentHash: CONTENT_HASH },
+        ),
+        refuses('BRAIN_DREAM_DECISION_UNBOUND'),
+      );
+      // Nothing advanced under the refusal.
+      const watermarks = await fixture.admin.query<{ n: string }>(
+        `SELECT count(*)::text AS n FROM brain_evidence.dream_watermarks`,
+      );
+      assert.equal(watermarks.rows[0]!.n, '0', 'a digest-mismatched decision mutates nothing');
+    });
+
+    await t.test('positive control — the exact honest decision promotes (the refusals are not vacuous)', async () => {
+      const promoted = await decide(
+        fixture, 'promote', created.candidateId, honest, { contentHash: CONTENT_HASH },
+      );
+      assert.equal(promoted.status, 'created');
+      assert.equal(promoted.subjectCurrent, true);
+      const watermarks = await fixture.admin.query<{ n: string }>(
+        `SELECT count(*)::text AS n FROM brain_evidence.dream_watermarks`,
+      );
+      assert.equal(watermarks.rows[0]!.n, '1', 'the correctly-bound decision advances exactly one watermark');
+    });
+  } finally {
+    await fixture.close();
+  }
+});
