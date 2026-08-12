@@ -250,3 +250,135 @@ test('T-CAN-1 — planted canaries never leave their contract channels across CL
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// T-CAN-2 (DB-gated) — Brain channels: the embedding provider payload and the
+// context bundle. §11-A6: RUN reindexChunkEmbeddings with a CAPTURE adapter and
+// include the POSITIVE control (the adapter received the non-secret content)
+// before asserting the secret canary's absence — no vacuous pass. The
+// credential-canary-in-brain-output channel is covered by T-CAN-1's
+// brain-doctor-failure invocation and test/brain-runtime-privacy.ts.
+
+import { HAS_DB } from './brain-helpers.ts';
+import {
+  createRetrievalCorpus,
+  ingestCorpusSource,
+  RETRIEVAL_WORKSPACE_ID,
+} from './support/brain-retrieval-corpus.ts';
+import {
+  BRAIN_RUNTIME_URL_ENV,
+  retrieveBrainContextEvidence,
+} from '../src/lib/brain/context-retrieval.ts';
+import { reindexChunkEmbeddings } from '../src/lib/brain/embedding-index.ts';
+import type { EmbeddingProvider, EmbeddingResolution } from '../src/lib/brain/embedding-provider.ts';
+import type { ContextRetrievalRequest } from '../src/lib/workspace-context.ts';
+import { createHash } from 'node:crypto';
+
+const dbOpts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set', timeout: 240_000 };
+const EMBED_DIMENSIONS = 8;
+
+function captureProvider(): EmbeddingProvider & { seen: string[] } {
+  const seen: string[] = [];
+  return {
+    provider: 'canary-capture',
+    model: 'canary-capture-model',
+    dimensions: EMBED_DIMENSIONS,
+    specVersion: 1,
+    get seen() {
+      return seen;
+    },
+    async embed(texts: readonly string[]): Promise<number[][]> {
+      seen.push(...texts);
+      return texts.map((text) => {
+        const seed = createHash('sha256').update(text).digest();
+        return Array.from({ length: EMBED_DIMENSIONS }, (_u, i) => (seed[i % 32]! - 128) / 128);
+      });
+    },
+  } as EmbeddingProvider & { seen: string[] };
+}
+
+const CAN2_TARGET = { functionId: 'gtm', agentId: 'social-manager', planId: 'opportunity-discovery' };
+// The proven membership baseline (acceptance 1 / crafted-value suite): this
+// prose matches the two selectors below.
+const CAN2_EVIDENCE_TEXT = 'Reliable operations evidence about strong examples and steady company positioning.';
+
+function can2Request(corpus: Awaited<ReturnType<typeof createRetrievalCorpus>>): ContextRetrievalRequest {
+  return {
+    workspaceId: RETRIEVAL_WORKSPACE_ID,
+    brainAuthority: {
+      workspaceId: corpus.authority.workspaceId,
+      fingerprintFormatVersion: corpus.authority.fingerprintFormatVersion,
+      namespaceFingerprint: corpus.authority.namespaceFingerprint,
+    },
+    target: CAN2_TARGET,
+    planClosureQualifiedIds: ['gtm/social-manager#opportunity-discovery'],
+    selectors: [
+      { selector: 'strong-examples', origins: ['plan-selector'], required: true, descriptions: ['Successful replies.'] },
+      { selector: 'company-positioning', origins: ['plan-selector'], required: false, descriptions: ['Positioning.'] },
+    ],
+    query: 'reliable operations evidence',
+    stepHint: null,
+    budgetTokens: 12_000,
+    includeLegacyUnverified: false,
+  };
+}
+
+test('T-CAN-2 — secret-class content never reaches the embedding provider or the context bundle (acceptance 6)', dbOpts, async () => {
+  const corpus = await createRetrievalCorpus();
+  const inScope = [{
+    workspace: RETRIEVAL_WORKSPACE_ID,
+    function: CAN2_TARGET.functionId,
+    agent: CAN2_TARGET.agentId,
+    plan: CAN2_TARGET.planId,
+  }] as const;
+  const secretCanary = unshapedCanary('secret-content');
+  const internalCanary = unshapedCanary('internal-content');
+  try {
+    // Internal source (embeddable, retrievable) carrying its own marker; secret
+    // source carrying the unshaped canary (must be excluded everywhere).
+    await ingestCorpusSource(corpus, {
+      stableKey: 'can2-internal',
+      body: `${CAN2_EVIDENCE_TEXT} Internal marker ${internalCanary}.`,
+      labels: [...inScope],
+      privacy: 'internal',
+    });
+    await ingestCorpusSource(corpus, {
+      stableKey: 'can2-secret',
+      body: `${CAN2_EVIDENCE_TEXT} Secret marker ${secretCanary}.`,
+      labels: [...inScope],
+      privacy: 'secret',
+    });
+
+    // (1) Embedding provider payloads: run the reindex with the capture adapter.
+    const provider = captureProvider();
+    const resolution: EmbeddingResolution = { status: 'resolved', provider };
+    const report = await reindexChunkEmbeddings(corpus.activation, resolution);
+    assert.equal(report.embeddings, 'resolved');
+    // POSITIVE control: the adapter DID receive the non-secret content — the
+    // exclusion assertion below is therefore not vacuous.
+    assert.ok(
+      provider.seen.some((text) => text.includes(internalCanary)),
+      'the capture adapter must have received the internal chunk content',
+    );
+    // The secret canary never reached the provider.
+    assert.ok(
+      !provider.seen.some((text) => text.includes(secretCanary)),
+      'secret-class content must never reach the embedding provider',
+    );
+
+    // (2) Context bundle: retrieve and prove the secret canary is absent from
+    // the serialized bundle AND the diagnostics/report.
+    const evidence = await retrieveBrainContextEvidence(can2Request(corpus), {
+      env: { [BRAIN_RUNTIME_URL_ENV]: corpus.db.url },
+    });
+    const serialized = JSON.stringify(evidence);
+    // POSITIVE control: the internal source IS retrieved and its marker appears
+    // in the bundle — so the secret-absence assertion is not vacuously true.
+    assert.equal(evidence.status, 'available');
+    assert.ok(serialized.includes(internalCanary), 'the internal source must be present in the bundle (retrieval works)');
+    assert.ok(!serialized.includes(secretCanary), 'the secret canary must never appear in the context evidence bundle');
+    assert.ok(!JSON.stringify(evidence.report).includes(secretCanary), 'the secret canary must never appear in the retrieval report');
+  } finally {
+    await corpus.close();
+  }
+});
