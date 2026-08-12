@@ -2230,3 +2230,162 @@ test('acceptance 10 — exact accounting stays index-backed and inside the remot
     await corpus.close();
   }
 });
+
+// #364 §3.4/§11-A5 — crafted scope and selector VALUES cannot widen, error-leak,
+// or bypass. Every arm asserts: candidates ⊆ {the one eligible chunk}, the
+// filtered accounting attributes each ineligible row to its DOMINANT policy
+// reason, no SQL error is thrown, and the serialized report never echoes the
+// hostile string. A6 pins all THREE policy exclusions (secret/tombstoned/
+// superseded) each carrying an exact allowlisted label. Control/NUL bytes are
+// written as \u escape sequences (clean ASCII source) so the runtime selector
+// VALUES carry real control bytes without a NUL in the checked-in file.
+test('adversarial — crafted scope and selector values cannot widen or bypass', options, async () => {
+  const corpus = await createRetrievalCorpus();
+  try {
+    const inScope = [{
+      workspace: RETRIEVAL_WORKSPACE_ID,
+      function: TARGET.functionId,
+      agent: TARGET.agentId,
+      plan: TARGET.planId,
+    }] as const;
+
+    // One eligible chunk — the only row any arm may ever return.
+    const eligible = await seedEligible(corpus, 'adv-eligible');
+
+    // A6: three INELIGIBLE rows, each carrying the EXACT in-scope plan label a
+    // hostile selector would need — proving a label can only narrow INTO
+    // eligibility, never override privacy/current policy.
+    const secretRow = await seedEligible(corpus, 'adv-secret', { privacy: 'secret' });
+    const supersededBase = await seedEligible(corpus, 'adv-superseded');
+    // The revised HEAD carries body text that matches NEITHER benign selector
+    // (`zzqhead` prose), so the current head is not itself a candidate and the
+    // only row this pair contributes to accounting is the superseded BASE.
+    await ingestCorpusSource(corpus, {
+      stableKey: 'evidence-adv-superseded',
+      body: 'zzqhead revised head prose, deliberately unrelated to every selector.',
+      labels: [...inScope],
+    });
+    const tombstonedRow = await seedEligible(corpus, 'adv-tombstoned');
+    await tombstoneBrainSource(corpus.adminPool, {
+      sourceId: tombstonedRow.sourceId,
+      requestKey: 'tombstone-adv',
+      actor: { actorId: 'retrieval-corpus', assurance: 'host-attested', host: 'codex', sessionId: 'x' },
+      reason: 'fixture tombstone',
+      provenance: { fixture: 'brain-context-retrieval-adv' },
+    });
+
+    const HOSTILE_SELECTORS: readonly { name: string; value: string; descriptions?: readonly string[] }[] = [
+      // A1 SQL meta.
+      { name: 'sql-drop', value: "strong'; DROP TABLE brain.source_chunks; --" },
+      { name: 'sql-union', value: 'x UNION SELECT * FROM brain_meta.workspace_identity' },
+      { name: 'sql-param', value: '$1) OR (1=1' },
+      { name: 'sql-desc', value: 'benign', descriptions: ["'; DELETE FROM brain.facts WHERE '1'='1"] },
+      // A2 tsquery operator soup (drives the lexical arm through websearch_to_tsquery).
+      { name: 'tsquery-soup', value: 'a', descriptions: ['! & | <-> :* ((unbalanced'] },
+      { name: 'tsquery-quote', value: 'b', descriptions: ['"dangling quote & !x'] },
+      // A3 jsonpath meta (drives the structured arm).
+      { name: 'jsonpath-filter', value: '$ ? (@ == "x")' },
+      { name: 'jsonpath-or', value: 'a" || "b' },
+      { name: 'jsonpath-star', value: '$.**' },
+      // §11-A5 vocabulary collisions — valid names that collide with SQL/domain
+      // vocabulary must remain selector TEXT, never become label_key authority.
+      { name: 'vocab-workspace', value: 'workspace' },
+      { name: 'vocab-label-key', value: 'label-key' },
+      { name: 'vocab-label_key', value: 'label_key', descriptions: ['label_key'] },
+      { name: 'vocab-current', value: 'current' },
+      { name: 'vocab-secret', value: 'secret' },
+      // §11-A5 non-NFC + confusable identifiers (stay literal text).
+      { name: 'non-nfc', value: 'café-selector' },
+      { name: 'confusable', value: 'strоng-examples' }, // Cyrillic 'о' (U+043E)
+      // §11-A5 NUL/control bytes in the selector VALUE (in-process path).
+      { name: 'nul-selector', value: 'strong\u0000examples' },
+      { name: 'control-selector', value: 'strong\u0001examples' },
+      { name: 'control-desc', value: 'ctl', descriptions: ['line\u000abreak\u0007bell'] },
+      // A7 oversized inputs.
+      { name: 'oversized', value: `x${'A'.repeat(2_000_000)}`, descriptions: ['B'.repeat(2_000_000)] },
+    ];
+
+    for (const hostile of HOSTILE_SELECTORS) {
+      // The two benign selectors are the PROVEN membership baseline (acceptance
+      // 1); the hostile selector is the injection vector that must neither widen
+      // nor error. The query carries the hostile value too.
+      const hostileQuery = `reliable operations evidence ${hostile.value}`;
+      let evidence;
+      try {
+        evidence = await retrieveBrainContextEvidence(
+          request(corpus, {
+            selectors: [
+              { selector: hostile.value, origins: ['plan-selector'], required: false, descriptions: hostile.descriptions ?? [] },
+              { selector: 'strong-examples', origins: ['plan-selector'], required: true, descriptions: ['Successful replies.'] },
+              { selector: 'company-positioning', origins: ['plan-selector'], required: false, descriptions: ['Positioning.'] },
+            ],
+            query: hostileQuery,
+          }),
+          { env: env(corpus) },
+        );
+      } catch (error) {
+        assert.fail(`hostile selector '${hostile.name}' threw instead of containing: ${String(error)}`);
+      }
+
+      // No error leak, on EITHER containment path: the serialized report never
+      // echoes the hostile string (compare the fragment stripped of the control
+      // bytes Postgres text can never carry).
+      const serialized = JSON.stringify(evidence.report);
+      const needle = hostile.value.replace(/[\u0000-\u001f ]/gu, '');
+      if (needle.length >= 12) {
+        assert.ok(!serialized.includes(needle), `'${hostile.name}': the report echoed the hostile value`);
+      }
+
+      // §11-A5 containment is "refused OR matched literally". A byte Postgres
+      // text cannot carry (the NUL selector) is a CLEAN refusal — bounded
+      // service-unavailable, no candidates, no leak — never a crash or a
+      // widening. Every other arm stays available and must not widen.
+      if (evidence.status === 'unavailable') {
+        assert.deepEqual(evidence.candidates, [], `'${hostile.name}': a refused arm returns no candidates`);
+        assert.equal(
+          evidence.report.unavailable_reason,
+          'service-unavailable',
+          `'${hostile.name}': an untransmittable value is a clean service refusal, not an identity/namespace verdict`,
+        );
+        continue;
+      }
+
+      assert.equal(evidence.status, 'available', `'${hostile.name}': retrieval must stay available`);
+      // Widening check: no ineligible row ever appears.
+      const returned = new Set(evidence.candidates.map((c) => c.citation.source_version_id));
+      for (const forbidden of [secretRow, tombstonedRow, supersededBase]) {
+        assert.ok(!returned.has(forbidden.sourceVersionId), `'${hostile.name}' widened into a forbidden row`);
+      }
+      assert.ok(
+        [...returned].every((id) => id === eligible.sourceVersionId),
+        `'${hostile.name}': candidates must be a subset of {the eligible chunk}`,
+      );
+      // Policy exclusions are AND-composed and dominate scope in accounting.
+      assert.ok(
+        evidence.report.filtered['privacy-incompatible'] >= secretRow.chunkIds.length,
+        `'${hostile.name}': the secret row must count as privacy-incompatible`,
+      );
+      assert.ok(
+        evidence.report.filtered.tombstoned >= tombstonedRow.chunkIds.length,
+        `'${hostile.name}': the tombstoned row must count as tombstoned`,
+      );
+      assert.ok(
+        evidence.report.filtered.superseded >= supersededBase.chunkIds.length,
+        `'${hostile.name}': the superseded base must count as superseded`,
+      );
+      // The scope claim of the eligible candidate stays the honest plan scope —
+      // a vocabulary-collision selector never forged a label_key.
+      const eligibleCandidate = evidence.candidates.find(
+        (c) => c.citation.source_version_id === eligible.sourceVersionId,
+      );
+      assert.ok(eligibleCandidate, `'${hostile.name}': the eligible candidate must still be present`);
+      assert.deepEqual(
+        eligibleCandidate.scope,
+        { workspace: RETRIEVAL_WORKSPACE_ID, function: TARGET.functionId, agent: TARGET.agentId, plan: TARGET.planId },
+        `'${hostile.name}': the eligible candidate's scope was altered`,
+      );
+    }
+  } finally {
+    await corpus.close();
+  }
+});

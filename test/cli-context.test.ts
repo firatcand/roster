@@ -304,6 +304,119 @@ test('context sanitizes lower-layer workspace and YAML failures before serializa
   }
 });
 
+// #364 §3.4-A4 — traversal-shaped context targets are refused at the argument
+// boundary with an INVALID_ARGS envelope that never echoes the raw value.
+test('context refuses traversal-shaped targets without echoing the raw value (acceptance 4)', () => {
+  const fx = fixture();
+  try {
+    initializeAgent(fx.root);
+    const traversalTargets = [
+      'gtm/../evil',
+      '../gtm/social-manager',
+      'gtm/social-manager/../../etc',
+      'gtm/social-manager#../../plan',
+      'gtm/social..manager',
+    ];
+    for (const target of traversalTargets) {
+      const result = runCli(fx.root, ['context', target, '--query', 'task', '--json']);
+      const envelope = expectInvalidArgs(result);
+      assert.equal(envelope['code'], 'INVALID_ARGS');
+      assert.equal(`${result.stdout}${result.stderr}`.includes('evil'), false, `echoed for ${target}`);
+      assert.equal(`${result.stdout}${result.stderr}`.includes('etc'), false, `echoed for ${target}`);
+    }
+  } finally {
+    fx.cleanup();
+  }
+});
+
+// #364 §12-B4-iii — REPRESENTABLE control characters (0x01-0x1F minus NUL, which
+// OS argv cannot transit) in --query/--step are refused end-to-end through a
+// real spawn with a clean INVALID_ARGS envelope. §12-B4-i (the in-process
+// parser NUL/control rejection) is covered at test/context-args.test.ts:200.
+test('context refuses representable control characters in query/step end-to-end (acceptance 4/6, §12-B4)', () => {
+  const fx = fixture();
+  try {
+    initializeAgent(fx.root);
+    for (const code of [0x01, 0x07, 0x1b, 0x1f]) {
+      const ctl = String.fromCharCode(code);
+      const q = runCli(fx.root, ['context', 'gtm/social-manager', '--query', `task${ctl}here`, '--json']);
+      const qEnvelope = expectInvalidArgs(q);
+      assert.match(String(qEnvelope['message']), /--query must not contain control characters/u);
+      const s = runCli(fx.root, ['context', 'gtm/social-manager', '--query', 'task', '--step', `step${ctl}x`, '--json']);
+      const sEnvelope = expectInvalidArgs(s);
+      assert.match(String(sEnvelope['message']), /--step must not contain control characters/u);
+    }
+  } finally {
+    fx.cleanup();
+  }
+});
+
+// #364 §12-B4-ii — authored-file BYTES can carry NUL/control (unlike argv); the
+// parse/validate/serialize layer must handle them CLEANLY end-to-end: never a
+// crash, never a raw control byte in the output, always well-formed JSON. The
+// shipped mechanism is EITHER a clean structured refusal (when the bytes break
+// YAML structure or land in an unknown field) OR safe carriage as JSON escapes
+// (a NUL becomes the six ASCII characters backslash-u-0-0-0-0) when they sit
+// inside a structurally valid quoted authored-policy
+// field — see the ## DEVIATIONS note in plans/tasks/364.plan.md: the plan's
+// literal wording expected refusal, but safe-escaping is an equally clean
+// containment of the SAME invariant (no raw bytes, no crash, valid output).
+// The NUL bytes live ONLY in this generated tmp fixture, never in a checked-in
+// file (§12-B4).
+test('context handles authored plan file bytes carrying NUL/control cleanly (acceptance 4/6, §12-B4)', () => {
+  const nul = String.fromCharCode(0x00);
+  const bel = String.fromCharCode(0x07);
+
+  const assertCleanHandling = (result: { status: number; stdout: string; stderr: string }): void => {
+    // (1) never a crash / signal termination.
+    assert.ok(result.status === 0 || result.status === 1, `unexpected exit ${result.status}`);
+    // (2) no RAW control byte on any stream — escaped or absent, never raw.
+    for (const [name, stream] of [['stdout', result.stdout], ['stderr', result.stderr]] as const) {
+      const bytes = Buffer.from(stream, 'utf8');
+      assert.ok(!bytes.includes(0x00), `raw NUL byte in ${name}`);
+      assert.ok(!bytes.includes(0x07), `raw BEL byte in ${name}`);
+    }
+    // (3) stdout is always well-formed JSON (success bundle or error envelope).
+    assert.doesNotThrow(() => JSON.parse(result.stdout), `stdout not JSON: ${result.stdout}`);
+    const payload = JSON.parse(result.stdout) as Record<string, unknown>;
+    if (result.status === 1) {
+      assert.equal(payload['ok'], false, 'a nonzero result is a structured refusal');
+    }
+  };
+
+  // (a) NUL + BEL inside a structurally VALID quoted authored field value.
+  const valid = fixture();
+  try {
+    initializeAgent(valid.root);
+    authorPlan(valid.root);
+    const planPath = join(valid.root, 'functions/gtm/agents/social-manager/plans/opportunity-discovery.yaml');
+    const poisoned = readFileSync(planPath, 'utf8').replace(/purpose: .*/u, `purpose: "Find repl${nul}y${bel}ops here."`);
+    writeFileSync(planPath, Buffer.from(poisoned, 'utf8'));
+    assert.ok(readFileSync(planPath).includes(0x00), 'the fixture must carry a real NUL byte');
+    assertCleanHandling(runCli(valid.root, ['context', 'gtm/social-manager#opportunity-discovery', '--query', 'task', '--json']));
+  } finally {
+    valid.cleanup();
+  }
+
+  // (b) NUL that breaks structure (planted in an unknown top-level field) — the
+  // parse/validate layer refuses cleanly, still never emitting a raw byte.
+  const broken = fixture();
+  try {
+    initializeAgent(broken.root);
+    authorPlan(broken.root);
+    const planPath = join(broken.root, 'functions/gtm/agents/social-manager/plans/opportunity-discovery.yaml');
+    writeFileSync(
+      planPath,
+      Buffer.concat([readFileSync(planPath), Buffer.from(`\ninjected_extra: bad${nul}value\n`, 'utf8')]),
+    );
+    const result = runCli(broken.root, ['context', 'gtm/social-manager#opportunity-discovery', '--query', 'task', '--json']);
+    assertCleanHandling(result);
+    assert.equal(result.status, 1, `a structure-breaking NUL must refuse:\n${result.stdout}`);
+  } finally {
+    broken.cleanup();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // #352 — the retrieval flag, the awaited command path, and the stable fatal
 // Brain configuration code. `discover`, `scaffold`, and `validate` are held
