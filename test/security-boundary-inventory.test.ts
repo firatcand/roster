@@ -424,9 +424,6 @@ function diffAgainstAllowlist(actual: FsOccurrence[], allow: AuditAllowlist): st
 // data route through the confined primitives; the only external reads are the
 // argv-granted sites; everything else is a classified owner.
 const READ_ALLOWLIST: AuditAllowlist = {
-  'src/commands/doctor.ts': {
-    readFileSync: { n: 1, tag: 'v1-legacy', why: 'appendKeysToEnvFile .env read (§11-A2 hardening target; doctor.ts:372)' },
-  },
   'src/commands/dream.ts': {
     readCappedFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'dream candidate --file, capped (dream.ts:170)' },
     readCappedStream: { n: 1, tag: 'argv-granted-external-read', why: 'dream candidate --stdin, capped (dream.ts:169)' },
@@ -560,10 +557,9 @@ const READ_ALLOWLIST: AuditAllowlist = {
 // T-INV-1W (§11-A2/§12-B2/§13-C1): the classified complete write inventory.
 const WRITE_ALLOWLIST: AuditAllowlist = {
   'src/commands/doctor.ts': {
-    chmodSync: { n: 3, tag: 'v1-legacy', why: 'v1 doctor --fix .env permission repair' },
+    chmodSync: { n: 3, tag: 'v1-legacy', why: 'v1 doctor --fix .env permission repair (incl. the 0o600 re-assert after the atomic .env write)' },
     symlinkSync: { n: 1, tag: 'v1-legacy', why: 'v1 doctor --fix hook link' },
     unlinkSync: { n: 1, tag: 'v1-legacy', why: 'v1 doctor --fix hook link replacement' },
-    writeFileSync: { n: 1, tag: 'v1-legacy', why: '.env append (§11-A2 hardening target; doctor.ts:372)' },
   },
   'src/commands/migrate.ts': {
     cpSync: { n: 1, tag: 'v1-legacy', why: 'migration copy (no-dereference, errorOnExist; migrate.ts:181)' },

@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { chmodSync, existsSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, symlinkSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { auditTool, type ItemStatus, type ToolAuditResult } from '../lib/audit.ts';
@@ -15,10 +15,13 @@ import {
   EXIT_OK,
   EXIT_ERROR,
   EXIT_NO_TOOLS,
+  RosterError,
   legacyWorkspaceError,
   mixedWorkspaceError,
   unsafeWorkspaceMarkerError,
 } from '../lib/errors.ts';
+import { readEvidenceFileSync } from '../lib/evidence-read.ts';
+import { atomicWriteFile } from '../lib/schedule-yaml.ts';
 import { auditWorkspace, type WorkspaceAuditResult, type SymlinkStatus } from '../lib/project-context.ts';
 import { validateSchedulesInCwd, type ValidationReport } from '../lib/schedule-validate.ts';
 import {
@@ -369,19 +372,36 @@ function uniqueKeysFromRefs(refs: AgentEnvRefsResult): Array<{ key: string; refs
     .map(([key, refs]) => ({ key, refs }));
 }
 
-function appendKeysToEnvFile(cwd: string, keys: string[]): { added: string[]; skipped: string[] } {
+// #364 (§11-A2): the workspace `.env` holds ambient secrets, so both the read
+// and the overwrite go through hardened primitives instead of raw
+// readFileSync/writeFileSync. The read is the O_NOFOLLOW + fstat regular-file +
+// bounded evidence reader (a symlinked/FIFO/oversized `.env` is refused, never
+// followed or block-read); the overwrite is the confined atomic writer (tmp +
+// boundary-checked rename), followed by an unconditional 0o600 chmod so the
+// atomic rename never weakens an existing secret file's permissions.
+const MAX_ENV_FILE_BYTES = 64 * 1024;
+
+// Exported for the #364 hardening regression (the interactive prompt path that
+// normally reaches it cannot be driven headlessly).
+export function appendKeysToEnvFile(cwd: string, keys: string[]): { added: string[]; skipped: string[] } {
   const envPath = join(cwd, '.env');
   const added: string[] = [];
   const skipped: string[] = [];
 
+  const read = readEvidenceFileSync(envPath, MAX_ENV_FILE_BYTES);
   let existing = '';
-  let hadFile = false;
-  try {
-    existing = readFileSync(envPath, 'utf8');
-    hadFile = true;
-  } catch {
-    // file absent — we'll create it
+  if (read.state === 'ok') {
+    existing = read.content;
+  } else if (read.state === 'malformed') {
+    throw new RosterError({
+      header: 'Refusing to modify an unsafe .env',
+      body: `The workspace .env is ${read.reason}; it must be a bounded regular file.`,
+      remedy: 'Inspect and replace .env with a plain regular file, then retry.',
+      exitCode: EXIT_ERROR,
+      code: 'UNSAFE_ENV_FILE',
+    });
   }
+  // read.state === 'missing' → absent; we create it below.
   let existingKeys = new Set<string>();
   try {
     existingKeys = new Set(parseEnvKeys(existing));
@@ -408,13 +428,16 @@ function appendKeysToEnvFile(cwd: string, keys: string[]): { added: string[]; sk
   if (body.length > 0 && !body.endsWith('\n')) body += '\n';
   body += newLines.join('\n') + '\n';
 
-  writeFileSync(envPath, body, { encoding: 'utf8' });
-  if (!hadFile && !isWindows()) {
+  atomicWriteFile(envPath, body, cwd);
+  if (!isWindows()) {
     try {
+      // Unconditional: the atomic rename replaces the file at the tmp's mode, so
+      // 0o600 must be re-asserted every time — never only for a new file — or an
+      // existing secret .env would be silently loosened to 0o644.
       chmodSync(envPath, 0o600);
     } catch {
-      // chmod failure is non-fatal — file was created; check 11 will surface
-      // the wrong-perm finding on the next pass.
+      // chmod failure is non-fatal — file was written; check 11 will surface the
+      // wrong-perm finding on the next pass.
     }
   }
   return { added, skipped };
