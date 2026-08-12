@@ -127,6 +127,61 @@ test('object keys are digest-derived and confined beneath the optional root', ()
   assert.throws(() => brainObjectKey(undefined, 'not-a-digest'), BrainObjectStoreError);
 });
 
+// #364 §3.6 — hostile root prefixes and malformed S3 observations, the cases
+// the :120 key test above does not already cover (empty-middle segment, the
+// 757-byte length cap, and control characters).
+test('object key derivation refuses empty-segment, oversized, and control-char root prefixes', () => {
+  const hash = 'ab'.repeat(32);
+  // Control bytes are built at runtime so the source stays pure ASCII.
+  const nul = String.fromCharCode(0x00);
+  const unitSep = String.fromCharCode(0x1f);
+  const del = String.fromCharCode(0x7f);
+  const hostilePrefixes = [
+    'a//b', // empty middle segment
+    'a/./b', // dot segment
+    'a/../b', // traversal middle segment
+    'a'.repeat(758), // one byte past the 757-byte cap
+    `company${nul}raw`, // NUL control char
+    `company${unitSep}raw`, // unit-separator control char
+    `company${del}raw`, // DEL / C1 control char
+    '/leading',
+    'trailing/',
+    'back\\slash',
+  ];
+  for (const bad of hostilePrefixes) {
+    assert.throws(
+      () => brainObjectKey(bad, hash),
+      (error: unknown) => error instanceof BrainObjectStoreError && error.code === 'INVALID_OBJECT_PREFIX',
+      `prefix ${JSON.stringify(bad.slice(0, 16))} must be refused`,
+    );
+  }
+  // A valid multi-segment prefix at the 757-byte boundary still succeeds.
+  const maxPrefix = 'a'.repeat(757);
+  assert.equal(brainObjectKey(maxPrefix, hash), `${maxPrefix}/objects/ab/${hash}`);
+});
+
+test('create-or-verify refuses an oversized or control-char S3 version/ETag observation (INVALID_S3_RESPONSE)', async () => {
+  const bytes = Buffer.from('immutable observed bytes');
+  const sha256 = digest(bytes);
+  const control = String.fromCharCode(0x01);
+  const hostileObservations = [
+    { versionId: `ver${control}sion`, etag: '"opaque"' }, // control char in versionId
+    { versionId: 'v', etag: `"${'e'.repeat(1_025)}"` }, // etag past the 1024-byte cap
+    { versionId: 'v'.repeat(1_025), etag: '"opaque"' }, // versionId past the cap
+  ];
+  for (const hostile of hostileObservations) {
+    const transport = new FakeTransport();
+    // Override putIfAbsent's returned observation with the hostile value.
+    (transport as unknown as { putIfAbsent: BrainObjectTransport['putIfAbsent'] }).putIfAbsent = async () =>
+      hostile as unknown as TransportObservation;
+    const store = new ContentAddressedBrainObjectStore(transport, STORE_CONFIG);
+    await assert.rejects(
+      store.createOrVerify({ sha256, bytes, contentType: 'text/plain' }),
+      (error: unknown) => error instanceof BrainObjectStoreError && error.code === 'INVALID_S3_RESPONSE',
+    );
+  }
+});
+
 test('create-or-verify is create-only, converges races, and keeps ETag opaque', async () => {
   const bytes = Buffer.from('immutable source bytes');
   const sha256 = digest(bytes);
