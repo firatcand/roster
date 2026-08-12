@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBrainPool, withBrainClient } from '../src/lib/brain/connect.ts';
@@ -25,6 +25,7 @@ import {
   getFile,
   listFiles,
   rmFile,
+  MAX_BRAIN_FS_PUT_BYTES,
 } from '../src/lib/brain/fs.ts';
 import { HAS_DB, createFreshDb, runtimeClient, type FreshDb } from './brain-helpers.ts';
 
@@ -202,6 +203,56 @@ test('fs put: entity-missing is a warning, not an error (file still stored)', op
   }
 });
 
+// #364 §11-A2 — `fs put` reads its input through the bounded/capped reader.
+test('fs put: an input file over the 64 MiB cap is refused before any DB or S3 write', opts, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const store = new MemoryFileStore();
+  // A sparse file whose STAT size exceeds the cap — over-cap is decided from the
+  // fstat, so no 64 MiB of bytes are ever read.
+  const dir = mkdtempSync(join(tmpdir(), 'brain-fs-oversize-'));
+  const oversize = join(dir, 'huge.md');
+  writeFileSync(oversize, '');
+  truncateSync(oversize, MAX_BRAIN_FS_PUT_BYTES + 1);
+  try {
+    await assert.rejects(
+      putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'big', file: oversize }),
+      (error: unknown) => {
+        assert.ok(error instanceof RosterError);
+        assert.equal(error.code, 'BRAIN_FS_INPUT_TOO_LARGE');
+        return true;
+      },
+    );
+    const rows = await rt.query<{ c: number }>(`SELECT count(*)::int AS c FROM brain.files`);
+    assert.equal(rows.rows[0]!.c, 0, 'nothing recorded in the ledger');
+  } finally {
+    await rt.end();
+    rmSync(dir, { recursive: true, force: true });
+    await teardown();
+  }
+});
+
+test('fs put: an unreadable input path is refused with a bounded-reader error', opts, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const store = new MemoryFileStore();
+  try {
+    await assert.rejects(
+      putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, {
+        kind: 'concept', slug: 'ghost', file: join(tmpdir(), `roster-nonexistent-${Date.now()}.md`),
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof RosterError);
+        assert.equal(error.code, 'BRAIN_FS_INPUT_UNREADABLE');
+        return true;
+      },
+    );
+  } finally {
+    await rt.end();
+    await teardown();
+  }
+});
+
 // ---------- getFile ----------
 
 test('fs get: round-trips bytes to a local path and verifies the hash', opts, async () => {
@@ -220,6 +271,40 @@ test('fs get: round-trips bytes to a local path and verifies the hash', opts, as
     await rt.end();
     rmSync(file, { force: true });
     rmSync(outDir, { recursive: true, force: true });
+    await teardown();
+  }
+});
+
+// #364 §11-A2/§12-B2 — `fs get` writes through the leaf-safe confined writer.
+test('fs get: refuses to write through a symlink planted at the output leaf', { ...opts, skip: opts.skip || (process.platform === 'win32' ? 'POSIX only (symlinks)' : false) }, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const store = new MemoryFileStore();
+  const file = tmpFile('post.md', '# RRF\nleaf-safe bytes\n');
+  const outDir = mkdtempSync(join(tmpdir(), 'brain-fs-symlink-'));
+  const decoyDir = mkdtempSync(join(tmpdir(), 'brain-fs-decoy-'));
+  const decoyTarget = join(decoyDir, 'stolen.md');
+  const outPath = join(outDir, 'fetched.md');
+  // A planted symlink at the destination leaf pointing OUT to a decoy file.
+  symlinkSync(decoyTarget, outPath);
+  try {
+    await putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'rrf', file });
+    await assert.rejects(
+      getFile(rt, store, { kind: 'concept', slug: 'rrf', filename: 'post.md', out: outPath }),
+      (error: unknown) => {
+        assert.ok(error instanceof RosterError);
+        assert.equal(error.code, 'BRAIN_FS_OUTPUT_UNSAFE');
+        return true;
+      },
+    );
+    // The symlink was never followed: the decoy target was never created.
+    assert.equal(existsSync(decoyTarget), false, 'the bytes must not divert through the symlink');
+    assert.equal(lstatSync(outPath).isSymbolicLink(), true, 'the planted symlink is left intact');
+  } finally {
+    await rt.end();
+    rmSync(file, { force: true });
+    rmSync(outDir, { recursive: true, force: true });
+    rmSync(decoyDir, { recursive: true, force: true });
     await teardown();
   }
 });

@@ -1,14 +1,68 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { basename, extname, resolve } from 'node:path';
+import { closeSync, constants as fsConstants, openSync, writeSync } from 'node:fs';
+import { basename, dirname, extname, resolve } from 'node:path';
 import type pg from 'pg';
 import { RosterError, EXIT_ERROR } from '../errors.ts';
+import { readCappedFileSync } from '../bounded-read.ts';
+import { MAX_SOURCE_BYTES } from './source-contracts.ts';
 import { assertSafeSegment } from '../persistence/safe-path.ts';
 import { createS3FileStore, ConditionalWriteFailed, type FileStore } from './s3.ts';
 import { createS3NetworkBoundary, type S3NetworkPolicyDeps } from './s3-network-policy.ts';
 import type { BrainObjectStoreConfig } from './object-store.ts';
 
 export { assertSafeSegment };
+
+// #364 (§11-A2): the input file of `fs put` is an argv-granted external read —
+// the grant is the exact path the host wrote onto the CLI (bounded-read.ts:36).
+// It is read through the SAME capped reader as `run report`/`declare-artifact`
+// (bounded, symlink-tolerant on a host-named path, abandons an unbounded pipe at
+// cap+1) with an explicit 64 MiB ceiling — the Roster-wide single-blob limit —
+// instead of an unbounded readFileSync that would buffer a multi-GiB file whole.
+export const MAX_BRAIN_FS_PUT_BYTES = MAX_SOURCE_BYTES;
+
+// #364 (§11-A2/§12-B2): the LEAF-SAFE confined writer for `fs get` output. This
+// module OWNS the write discipline — O_NOFOLLOW refuses a planted symlink at the
+// destination leaf (a hostile symlink can never divert the fetched bytes to an
+// out-of-band path), O_CREAT|O_TRUNC creates or overwrites a regular file. When
+// `--out` is OMITTED the destination is the default `./<filename>` confined to
+// the current directory: the filename is an assertSafeSegment (no '/' or '..'),
+// so its resolved parent must equal the cwd. An explicit `--out` is the granted
+// case — any directory the operator names — but still leaf-symlink-safe.
+const OUTPUT_WRITE_FLAGS =
+  fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0);
+
+function writeOutputLeafSafe(outPath: string, granted: boolean, bytes: Buffer): void {
+  if (!granted && dirname(outPath) !== process.cwd()) {
+    throw new RosterError({
+      header: 'Refusing to write the fetched file outside the current directory',
+      body: 'The default output path must resolve to a file in the current directory.',
+      remedy: "Pass an explicit '--out <path>' to write elsewhere.",
+      exitCode: EXIT_ERROR,
+      code: 'BRAIN_FS_OUTPUT_UNSAFE',
+    });
+  }
+  let fd: number;
+  try {
+    fd = openSync(outPath, OUTPUT_WRITE_FLAGS, 0o644);
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException;
+    if (e.code === 'ELOOP') {
+      throw new RosterError({
+        header: 'Refusing to write the fetched file through a symlink',
+        body: 'The output path is a symbolic link; a symlink at the destination is never followed.',
+        remedy: 'Remove the link or choose a different --out path, then retry.',
+        exitCode: EXIT_ERROR,
+        code: 'BRAIN_FS_OUTPUT_UNSAFE',
+      });
+    }
+    throw err;
+  }
+  try {
+    writeSync(fd, bytes);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 // The `brain fs` verbs: S3 holds the bytes, the brain.files ledger records every
 // event. Files hang off the brain's existing kind/slug entity taxonomy, so a
@@ -157,7 +211,26 @@ export async function putFile(
   assertSafeSegment('filename', filename);
 
   const localPath = resolve(spec.file);
-  const bytes = readFileSync(localPath);
+  const read = readCappedFileSync(localPath, MAX_BRAIN_FS_PUT_BYTES);
+  if (read.state === 'unreadable') {
+    throw new RosterError({
+      header: `Cannot read ${spec.kind}/${spec.slug}/${filename}`,
+      body: `The file '${spec.file}' could not be read: ${read.error}.`,
+      remedy: 'Check the path and permissions, then retry.',
+      exitCode: EXIT_ERROR,
+      code: 'BRAIN_FS_INPUT_UNREADABLE',
+    });
+  }
+  if (read.state === 'over-cap') {
+    throw new RosterError({
+      header: `File too large for ${spec.kind}/${spec.slug}/${filename}`,
+      body: `The input exceeds the ${MAX_BRAIN_FS_PUT_BYTES}-byte (64 MiB) limit for a single brain file.`,
+      remedy: 'Split or compress the file, then retry.',
+      exitCode: EXIT_ERROR,
+      code: 'BRAIN_FS_INPUT_TOO_LARGE',
+    });
+  }
+  const bytes = read.bytes;
   const key = deriveKey(target.prefix, { kind: spec.kind, slug: spec.slug, filename });
   const uri = sourceUri(target.bucket, key);
   const contentHash = sha256(bytes);
@@ -310,7 +383,7 @@ export async function getFile(
     }
 
     const outPath = resolve(spec.out ?? `./${spec.filename}`);
-    writeFileSync(outPath, obj.body);
+    writeOutputLeafSafe(outPath, spec.out !== undefined, obj.body);
     const hashMatches = row.rows[0]!.content_hash === sha256(obj.body);
     return { outPath, hashMatches, bytes: obj.body.length };
   });

@@ -458,7 +458,8 @@ const READ_ALLOWLIST: AuditAllowlist = {
     openSync: { n: 1, tag: 'confined-primitive-owner', why: 'THE capped reader (cap+1 abandonment)' },
   },
   'src/lib/brain/fs.ts': {
-    readFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'brain fs put --file — §11-A2 hardening target (raw → capped)' },
+    readCappedFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'brain fs put --file, 64 MiB cap (§11-A2 hardening — raw readFileSync → bounded reader)' },
+    openSync: { n: 1, tag: 'confined-primitive-owner', why: 'brain fs get: leaf-safe write-open (O_NOFOLLOW) — the fd is written, not read; descriptor acquisition audited here like ledger.ts write-opens' },
   },
   'src/lib/brain/import.ts': {
     readFileSync: { n: 2, tag: 'argv-granted-external-read', why: 'brain import: operator-named backup dir (manifest + tables)' },
@@ -576,7 +577,7 @@ const WRITE_ALLOWLIST: AuditAllowlist = {
     writeFileSync: { n: 3, tag: 'argv-granted-output', why: 'manifest + tables + dump into the granted --out dir' },
   },
   'src/lib/brain/fs.ts': {
-    writeFileSync: { n: 1, tag: 'argv-granted-output', why: 'brain fs get output — §11-A2 hardening target (leaf-safe confined write)' },
+    writeSync: { n: 1, tag: 'confined-primitive-owner', why: 'brain fs get output — THE leaf-safe confined writer (O_NOFOLLOW open + fd write + default-path cwd confinement; §11-A2/§12-B2)' },
   },
   'src/lib/brain/lesson-materialize.ts': {
     mkdirSync: { n: 1, tag: 'confined-primitive-owner', why: 'dream-phase lock dir create (verified confinement posture)' },
