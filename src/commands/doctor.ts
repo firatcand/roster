@@ -428,18 +428,10 @@ export function appendKeysToEnvFile(cwd: string, keys: string[]): { added: strin
   if (body.length > 0 && !body.endsWith('\n')) body += '\n';
   body += newLines.join('\n') + '\n';
 
-  atomicWriteFile(envPath, body, cwd);
-  if (!isWindows()) {
-    try {
-      // Unconditional: the atomic rename replaces the file at the tmp's mode, so
-      // 0o600 must be re-asserted every time — never only for a new file — or an
-      // existing secret .env would be silently loosened to 0o644.
-      chmodSync(envPath, 0o600);
-    } catch {
-      // chmod failure is non-fatal — file was written; check 11 will surface the
-      // wrong-perm finding on the next pass.
-    }
-  }
+  // The 0o600 mode is applied to the temporary file BEFORE the rename (NB1), so
+  // the published .env is atomically visible at 0o600 with no world-readable
+  // window — and an existing secret .env is never even briefly loosened.
+  atomicWriteFile(envPath, body, cwd, isWindows() ? 0o644 : 0o600);
   return { added, skipped };
 }
 

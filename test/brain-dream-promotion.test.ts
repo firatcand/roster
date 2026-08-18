@@ -374,6 +374,8 @@ test('a promotion is re-proved against current policy and real time', options, a
   }
 });
 
+// NB4: T-DECIDE is DB-gated (ROSTER_BRAIN_ADMIN_URL) — credentialed CI lane
+// required to count as proof; it skips visibly without it.
 // #364 T-DECIDE (§11-A7) — decision evidence is never execution authority: ONLY
 // the exact host-recorded decision authorizes promotion. This is the consumer
 // side of AC-6.7. The five attack vectors and their #358 error-taxonomy

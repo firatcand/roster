@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import { sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import YAML from 'yaml';
@@ -24,7 +24,10 @@ function assertWritableInWorkspace(absPath: string, boundary: string): void {
   });
 }
 
-export function atomicWriteFile(absPath: string, content: string, boundary: string): void {
+// `mode` is applied to the TEMPORARY file BEFORE the rename, so the published
+// path is atomically visible at the final permissions with no window at a
+// looser mode (#364 r1 NB1: a secret .env must never be briefly world-readable).
+export function atomicWriteFile(absPath: string, content: string, boundary: string, mode = 0o644): void {
   assertWritableInWorkspace(absPath, boundary);
   const dir = absPath.slice(0, absPath.lastIndexOf(sep));
   try {
@@ -39,7 +42,10 @@ export function atomicWriteFile(absPath: string, content: string, boundary: stri
   assertWritableInWorkspace(absPath, boundary);
   const tmp = `${absPath}.tmp-${randomBytes(6).toString('hex')}`;
   try {
-    writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o644 });
+    writeFileSync(tmp, content, { encoding: 'utf8', mode });
+    // writeFileSync's mode is subject to umask on create; chmod the tmp before
+    // the rename so the mode is EXACT at publication (not umask-reduced).
+    if (mode !== 0o644) chmodSync(tmp, mode);
     renameSync(tmp, absPath);
   } catch (err) {
     try {

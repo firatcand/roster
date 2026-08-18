@@ -113,6 +113,8 @@ test('runtime cannot read/write brain_meta.schema_migrations (case 7)', opts, as
   }
 });
 
+// NB4: these #364 refusals are DB-gated (ROSTER_BRAIN_ADMIN_URL) — credentialed
+// CI lane required to count as proof; they skip visibly without it.
 // #364 §3.3 — named runtime refusals, one test per acceptance noun (labels,
 // identity) so the review gate can point at exactly the clause it discharges.
 test('runtime cannot forge a scope label on a source version (source_version_labels)', opts, async () => {

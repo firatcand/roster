@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants as fsConstants, openSync, writeSync } from 'node:fs';
+import { closeSync, constants as fsConstants, lstatSync, openSync, writeSync } from 'node:fs';
 import { basename, dirname, extname, resolve } from 'node:path';
 import type pg from 'pg';
 import { RosterError, EXIT_ERROR } from '../errors.ts';
@@ -28,8 +28,23 @@ export const MAX_BRAIN_FS_PUT_BYTES = MAX_SOURCE_BYTES;
 // the current directory: the filename is an assertSafeSegment (no '/' or '..'),
 // so its resolved parent must equal the cwd. An explicit `--out` is the granted
 // case — any directory the operator names — but still leaf-symlink-safe.
+// NB2: O_NOFOLLOW is the kernel-atomic leaf-symlink refusal, but it is not
+// defined on every platform (notably Windows). Rather than SILENTLY drop the
+// protection when the constant is absent, `HAS_O_NOFOLLOW` records its absence
+// so a best-effort pre-open lstat guard runs instead — documented, not hidden.
+const HAS_O_NOFOLLOW = (fsConstants.O_NOFOLLOW ?? 0) !== 0;
 const OUTPUT_WRITE_FLAGS =
   fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0);
+
+function outputUnsafe(header: string, body: string): RosterError {
+  return new RosterError({
+    header,
+    body,
+    remedy: 'Remove the link or choose a different --out path, then retry.',
+    exitCode: EXIT_ERROR,
+    code: 'BRAIN_FS_OUTPUT_UNSAFE',
+  });
+}
 
 function writeOutputLeafSafe(outPath: string, granted: boolean, bytes: Buffer): void {
   if (!granted && dirname(outPath) !== process.cwd()) {
@@ -41,19 +56,32 @@ function writeOutputLeafSafe(outPath: string, granted: boolean, bytes: Buffer): 
       code: 'BRAIN_FS_OUTPUT_UNSAFE',
     });
   }
+  // On a platform without O_NOFOLLOW the open cannot refuse a symlink leaf, so a
+  // best-effort lstat check does it explicitly (TOCTOU-racy, but never silently
+  // following a link). Where O_NOFOLLOW exists, the open itself is authoritative.
+  if (!HAS_O_NOFOLLOW) {
+    try {
+      if (lstatSync(outPath).isSymbolicLink()) {
+        throw outputUnsafe(
+          'Refusing to write the fetched file through a symlink',
+          'The output path is a symbolic link; a symlink at the destination is never followed.',
+        );
+      }
+    } catch (err) {
+      if (err instanceof RosterError) throw err;
+      // ENOENT is expected (fresh file); any other stat error surfaces as-is.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+  }
   let fd: number;
   try {
     fd = openSync(outPath, OUTPUT_WRITE_FLAGS, 0o644);
   } catch (err) {
-    const e = err as NodeJS.ErrnoException;
-    if (e.code === 'ELOOP') {
-      throw new RosterError({
-        header: 'Refusing to write the fetched file through a symlink',
-        body: 'The output path is a symbolic link; a symlink at the destination is never followed.',
-        remedy: 'Remove the link or choose a different --out path, then retry.',
-        exitCode: EXIT_ERROR,
-        code: 'BRAIN_FS_OUTPUT_UNSAFE',
-      });
+    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+      throw outputUnsafe(
+        'Refusing to write the fetched file through a symlink',
+        'The output path is a symbolic link; a symlink at the destination is never followed.',
+      );
     }
     throw err;
   }

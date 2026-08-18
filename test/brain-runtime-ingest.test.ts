@@ -295,6 +295,8 @@ test('brain ingest refuses a runtime-credential admin URL before any object writ
 });
 
 // ---------------------------------------------------------------------------
+// NB4: T-ORD-1/2 are DB-gated (ROSTER_BRAIN_ADMIN_URL) — credentialed CI lane
+// required to count as proof; they skip visibly without it.
 // #364 T-ORD (plan §3.2/§11-A4): mismatch ordering proven with an ALL-STATEMENT
 // classifying spy — `brain_meta.workspace_identity` reads are the handshake,
 // EVERY other statement is content — plus the store-call log, so the acceptance

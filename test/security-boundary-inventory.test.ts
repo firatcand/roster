@@ -698,7 +698,7 @@ const READ_ALLOWLIST: AuditAllowlist = {
 // T-INV-1W (§11-A2/§12-B2/§13-C1): the classified complete write inventory.
 const WRITE_ALLOWLIST: AuditAllowlist = {
   'src/commands/doctor.ts': {
-    chmodSync: { n: 3, tag: 'v1-legacy', why: 'v1 doctor --fix .env permission repair (incl. the 0o600 re-assert after the atomic .env write)' },
+    chmodSync: { n: 2, tag: 'v1-legacy', why: 'v1 doctor --fix .env/agent-env permission repair (the .env write itself now publishes 0o600 via atomicWriteFile, NB1)' },
     symlinkSync: { n: 1, tag: 'v1-legacy', why: 'v1 doctor --fix hook link' },
     unlinkSync: { n: 1, tag: 'v1-legacy', why: 'v1 doctor --fix hook link replacement' },
   },
@@ -804,6 +804,7 @@ const WRITE_ALLOWLIST: AuditAllowlist = {
     writeFileSync: { n: 1, tag: 'v1-legacy', why: 'baseline tmp write' },
   },
   'src/lib/schedule-yaml.ts': {
+    chmodSync: { n: 1, tag: 'confined-primitive-owner', why: 'atomicWriteFile: exact tmp mode BEFORE the rename (NB1 — no looser-mode publish window)' },
     mkdirSync: { n: 1, tag: 'confined-primitive-owner', why: 'atomicWriteFile parent create (confined caller contract)' },
     renameSync: { n: 1, tag: 'confined-primitive-owner', why: 'atomicWriteFile swap' },
     unlinkSync: { n: 1, tag: 'confined-primitive-owner', why: 'atomicWriteFile tmp cleanup' },

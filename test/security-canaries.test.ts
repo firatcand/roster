@@ -39,11 +39,19 @@ test('canary vocabulary is falsifiable: every shaped canary is redaction-recogni
 });
 
 // ---------------------------------------------------------------------------
-// Shared secret-shape scanner for shipped bytes (T-CAN-3 / T-CAN-4). Exact
-// 64/40-hex digests are exempted BEFORE scanning (the privacy-lint
-// digestPointers pattern); every other rule fires raw.
+// Shared secret-shape scanner for shipped bytes (T-CAN-3 / T-CAN-4). The digest
+// exemption is LOCATION-AWARE (r1 NB3): a 40/64-hex run is masked ONLY when it
+// sits in a digest-POINTER position — an explicit `sha256:` algo prefix, the
+// value of a `*hash`/`digest`/`checksum` key, or a github(usercontent) commit
+// path. A BARE hex run outside any such position stays visible to the
+// `bare-long-hex` rule, so a real 64-hex secret parked as a plain value is not
+// hidden by a blanket strip-all-hex.
+const DIGEST_POINTER_RE =
+  /(sha256:|(?:content_hash|tree_hash|fixture_hash|hash|digest|checksum|sha256|sha1|sha|revision|commit)\s*["']?\s*[:=]\s*["']?|github(?:usercontent)?\.com\/[^\s"']*\/(?:commit\/|blob\/|tree\/|raw\/)?)([0-9a-fA-F]{40,64})/g;
 
-const DIGEST_TOKEN_RE = /\b(?:sha256:)?[0-9a-f]{64}\b|\b[0-9a-f]{40}\b/g;
+function maskDigestPointers(text: string): string {
+  return text.replace(DIGEST_POINTER_RE, (_match, prefix: string) => `${prefix}DIGEST-EXEMPT`);
+}
 const SHIPPED_SHAPE_RULES: readonly Readonly<{ rule: string; re: RegExp }>[] = [
   { rule: 'github-token', re: /gh[posur]_[A-Za-z0-9]{20,}/ },
   { rule: 'aws-access-key', re: /(AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[0-9A-Z]{16}/ },
@@ -66,6 +74,18 @@ function isDocumentedPlaceholder(file: string, rule: string, match: string): boo
   return /\/\/[A-Za-z0-9_]+:\.\.\.@/.test(match);
 }
 
+function scanShippedBytesText(label: string, text: string): string[] {
+  const findings: string[] = [];
+  const stripped = maskDigestPointers(text);
+  for (const { rule, re } of SHIPPED_SHAPE_RULES) {
+    const match = stripped.match(re);
+    if (match === null) continue;
+    if (isDocumentedPlaceholder(label, rule, match[0])) continue;
+    findings.push(`${label} :: ${rule} :: ${match[0].slice(0, 60)}`);
+  }
+  return findings;
+}
+
 function scanShippedBytes(files: readonly string[], labelRoot: string): string[] {
   const findings: string[] = [];
   for (const file of files) {
@@ -75,16 +95,33 @@ function scanShippedBytes(files: readonly string[], labelRoot: string): string[]
     } catch {
       continue;
     }
-    const stripped = text.replace(DIGEST_TOKEN_RE, 'DIGEST-EXEMPT');
-    for (const { rule, re } of SHIPPED_SHAPE_RULES) {
-      const match = stripped.match(re);
-      if (match === null) continue;
-      if (isDocumentedPlaceholder(file, rule, match[0])) continue;
-      findings.push(`${relative(labelRoot, file)} :: ${rule} :: ${match[0].slice(0, 60)}`);
-    }
+    findings.push(...scanShippedBytesText(relative(labelRoot, file), text));
   }
   return findings;
 }
+
+test('the digest exemption is location-aware: a bare 64-hex secret is NOT masked, a pointer digest IS (r1 NB3)', () => {
+  const hex64 = 'a'.repeat(64);
+  // Pointer positions ARE masked (legitimate digests).
+  for (const pointer of [
+    `sha256:${hex64}`,
+    `content_hash: "${hex64}"`,
+    `fixture_hash: "${hex64}"`,
+    `"digest":"${hex64}"`,
+    `githubusercontent.com/firatcand/roster/${'b'.repeat(40)}`,
+  ]) {
+    assert.ok(!maskDigestPointers(pointer).includes(hex64.slice(0, 40)), `pointer must be masked: ${pointer.slice(0, 30)}`);
+  }
+  // A BARE hex run outside a pointer position is NOT masked — it stays visible
+  // to bare-long-hex, so a real secret cannot hide as a plain value.
+  const bare = `token = ${hex64}`;
+  assert.ok(maskDigestPointers(bare).includes(hex64), 'a bare hex value must remain visible to the scanner');
+  assert.deepEqual(
+    scanShippedBytesText('injected.txt', `SECRET=${hex64}`),
+    ['injected.txt :: bare-long-hex :: ' + hex64.slice(0, 60)],
+    'a bare 64-hex outside a pointer must be flagged',
+  );
+});
 
 test('T-CAN-4 — migrations, templates, skills, and agents ship secret-shape-free (acceptance 6)', () => {
   const files = ['data', 'templates', 'skills', 'agents'].flatMap((top) => listRegularFiles(join(ROOT, top)));
@@ -111,15 +148,33 @@ test('T-CAN-3 — npm pack tarball CONTENTS are secret-shape-free (acceptance 6;
     const extracted = join(scratch, 'x');
     mkdirSync(extracted);
     extractTarball(tarball, extracted);
-    const files = listRegularFiles(join(extracted, 'package'));
+    const packageDir = join(extracted, 'package');
+    const files = listRegularFiles(packageDir);
     assert.ok(files.length > 60, `expected the full packed file set, saw ${files.length}`);
     const findings = scanShippedBytes(files, extracted);
     assert.deepEqual(findings, [], `secret-shaped bytes inside the published tarball:\n${findings.join('\n')}`);
-    // The planted-ambient procedure (§11 NB2): the canary vocabulary itself
-    // must never be packable — no canary byte-sequence exists anywhere in the
-    // tarball.
-    const canaryHits = sweepTreeForCanaries([join(extracted, 'package')], [...ALL_SHAPED, unshapedCanary('pack')]);
+    // The real tarball carries no canary.
+    const packCanary = unshapedCanary('pack');
+    const canaryHits = sweepTreeForCanaries([packageDir], [...ALL_SHAPED, packCanary]);
     assert.deepEqual(canaryHits, [], 'canary values inside the tarball');
+
+    // POSITIVE CONTROL (r1 NB3): actually PLANT the canary into the extracted
+    // tree and prove the sweep DETECTS it — so the absence assertion above is
+    // not vacuous. Planted into the extracted copy (never the repo), removed
+    // with the scratch dir.
+    const plantedPath = join(packageDir, 'planted-canary-probe.txt');
+    writeFileSync(plantedPath, `leak ${packCanary} and ${SHAPED_CANARIES.awsAccessKeyId}\n`);
+    const plantedHits = sweepTreeForCanaries([packageDir], [packCanary, SHAPED_CANARIES.awsAccessKeyId]);
+    assert.ok(
+      plantedHits.some((h) => h.canary === packCanary) && plantedHits.some((h) => h.where.includes('planted-canary-probe')),
+      'the pack-contents sweep must detect a planted canary (proves the absence assertion is live)',
+    );
+    // And the shape scanner catches the planted shaped credential too.
+    assert.ok(
+      scanShippedBytesText('planted-canary-probe.txt', readFileSync(plantedPath, 'utf8'))
+        .some((f) => f.includes('aws-access-key')),
+      'the shape scanner must catch a planted AWS-shaped credential',
+    );
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -287,6 +342,9 @@ test('T-CAN-1 — planted canaries never leave their contract channels across CL
 });
 
 // ---------------------------------------------------------------------------
+// NB4: the DB-gated T-CAN-2 below requires a credentialed PostgreSQL
+// (ROSTER_BRAIN_ADMIN_URL) and MUST run in the credentialed CI lane to count as
+// proof; it skips visibly without it.
 // T-CAN-2 (DB-gated) — Brain channels: the embedding provider payload and the
 // context bundle. §11-A6: RUN reindexChunkEmbeddings with a CAPTURE adapter and
 // include the POSITIVE control (the adapter received the non-secret content)
