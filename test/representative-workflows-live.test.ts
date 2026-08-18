@@ -675,12 +675,22 @@ function codexProfileArgs(workspaceRoot: string, socketFile: string): readonly s
   // (--ignore-user-config drops the user's config.toml; auth still resolves
   // from CODEX_HOME/auth.json). The profile extends the built-in :workspace
   // baseline, scopes writes to this workspace root, and carries the exact
-  // unix-socket allow rule and nothing else network-shaped.
+  // unix-socket allow rule. On the installed 0.147.0 the unix_sockets table
+  // is INERT unless network.enabled=true, and enabled=true alone opens FULL
+  // egress — the verified minimal enforcing spelling is enabled=true +
+  // mode="limited" under the network_proxy feature, which the per-session
+  // probes prove: allowed socket connects, direct TCP/unix EPERM-denied
+  // against live listeners, external egress proxy-denied (CONNECT 403).
+  // Disclosed in DEVIATIONS: these enabling keys are required for the exact
+  // socket rule to take effect at all.
   return Object.freeze([
     '--ignore-user-config',
+    '--enable', 'network_proxy',
     '-c', 'default_permissions="wf360"',
     '-c', 'permissions.wf360.extends=":workspace"',
     '-c', `permissions.wf360.workspace_roots={"${workspaceRoot}"=true}`,
+    '-c', 'permissions.wf360.network.enabled=true',
+    '-c', 'permissions.wf360.network.mode="limited"',
     '-c', `permissions.wf360.network.unix_sockets={"${socketFile}"="allow"}`,
     '-c', 'approval_policy="never"',
   ]);
@@ -1014,7 +1024,7 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
       envelope_detail:
         entry.host === 'claude'
           ? `claude -p --setting-sources project --no-session-persistence --allowedTools ${CLAUDE_ALLOWED_TOOLS.join(' ')} — the boundary is this command allowlist (no OS network sandbox); PostgreSQL enforces role authority over the scram-only socket; operator notes pin the derived filters and evidence identifiers so the durable end-state is oracle-comparable.`
-          : `codex exec --ignore-user-config with named permission profile wf360 (extends ":workspace", workspace_roots={<WORKSPACE>}, network.unix_sockets={<SOCKET>="allow"} and nothing else network-shaped, replacing the legacy sandbox keys); approval_policy=never; --ephemeral; operator notes pin the derived filters and evidence identifiers so the durable end-state is oracle-comparable.`,
+          : `codex exec --ignore-user-config with named permission profile wf360 (extends ":workspace", workspace_roots={<WORKSPACE>}, network.unix_sockets={<SOCKET>="allow"}; the enabling keys network.enabled=true + network.mode="limited" under the network_proxy feature are REQUIRED on 0.147.x for the socket rule to take effect — enforcement proven per session by the probes), replacing the legacy sandbox keys; approval_policy=never; --ephemeral; operator notes pin the derived filters and evidence identifiers so the durable end-state is oracle-comparable.`,
       activation_sha256: activationSha,
       workspace_manifest_sha256: `sha256:${workspaceManifest.sha256}`,
       env_allowlist_sha256: envAllowlistSha256(entry.host),
