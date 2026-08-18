@@ -743,8 +743,10 @@ export type PreparedWorkflowScenario = Readonly<{
 }>;
 
 function runtimeUrlOf(adminUrl: string, roleName: string, password: string): string {
+  // The query is preserved so the §15-D1 socket form
+  // (?host=<encoded-socket-dir>) carries into the runtime credential.
   const parsed = new URL(adminUrl);
-  return `${parsed.protocol}//${roleName}:${password}@${parsed.host}${parsed.pathname}`;
+  return `${parsed.protocol}//${roleName}:${password}@${parsed.host}${parsed.pathname}${parsed.search}`;
 }
 
 async function dropDerivedRoleQuiet(roleName: string): Promise<void> {
@@ -777,11 +779,18 @@ export async function prepareWorkflowScenario(options: Readonly<{
   // The scenario anchor is injectable so the attestation freshness verifier
   // can re-derive the exact prep state a live run recorded (§15-D2(ii)).
   anchorMs?: number;
+  // The live envelope prepares against a socket-only cluster instead of the
+  // TCP scratch admin URL; the override supplies that database.
+  dbOverride?: FreshDb;
+  // The live envelope also needs the workspace root to EXIST before the
+  // cluster starts (the socket directory lives inside it, §16-E1(ii)), so it
+  // materializes the fixture itself and hands it in.
+  prebuiltFixture?: Readonly<{ root: string; cleanup: () => void }>;
 }>): Promise<PreparedWorkflowScenario> {
   const { workflow, envelope } = options;
-  const fixture = buildContextGoldWorkspace({ registry: 'brain' });
+  const fixture = options.prebuiltFixture ?? buildContextGoldWorkspace({ registry: 'brain' });
   const root = fixture.root;
-  const db = await createFreshDb();
+  const db = options.dbOverride ?? (await createFreshDb());
   const registry = parseWorkspaceRegistry(readFileSync(join(root, 'roster.yaml'), 'utf8'));
   const workspaceId = registry.workspace_id;
   const runtimeRoleName = deriveWorkspaceRuntimeRoleName(workspaceId);

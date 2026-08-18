@@ -325,8 +325,21 @@ export function traceSha256(actions: readonly SemanticTraceAction[]): string {
   return `sha256:${sha256(canonicalJson(actions))}`;
 }
 
-// The category sequence a turn's trace must produce, derived from the ORACLE's
-// command_sequence restricted to roster/provider actions.
+// The idempotency/conflict PROBES belong to the hermetic harness (byte-exact
+// replays of files it wrote itself); a live host records once. `brain doctor`
+// is an admin-side harness verification outside the closed live command set.
+export const HARNESS_ONLY_TRACE_CATEGORIES: ReadonlySet<string> = new Set([
+  'record-run-replay',
+  'record-run-conflict',
+  'candidates-create-replay',
+  'candidates-promote-replay',
+  'context-repeat',
+  'brain-doctor',
+]);
+
+// The category sequence a live turn's trace must produce, derived from the
+// ORACLE's command_sequence restricted to roster/provider actions minus the
+// harness-only probe steps.
 export function expectedTraceCategories(
   workflow: WorkflowKey,
   scenario: 'standard' | 'recovery',
@@ -339,9 +352,7 @@ export function expectedTraceCategories(
   return sequence
     .filter((entry) => entry.turn === turn)
     .map((entry) => (entry.category === 'context-post' ? 'context' : entry.category))
-    // brain doctor is an admin-side harness verification, not part of the
-    // live sessions' closed runtime command set.
-    .filter((category) => category !== 'brain-doctor');
+    .filter((category) => !HARNESS_ONLY_TRACE_CATEGORIES.has(category));
 }
 
 // ---------------------------------------------------------------------------
