@@ -58,7 +58,21 @@ function writeOutputLeafSafe(outPath: string, granted: boolean, bytes: Buffer): 
     throw err;
   }
   try {
-    writeSync(fd, bytes);
+    // writeSync may write fewer bytes than requested; loop to completion so a
+    // short write never silently truncates the fetched object.
+    let written = 0;
+    while (written < bytes.length) {
+      written += writeSync(fd, bytes, written, bytes.length - written);
+    }
+    if (written !== bytes.length) {
+      throw new RosterError({
+        header: 'Incomplete write of the fetched file',
+        body: `Wrote ${written} of ${bytes.length} bytes.`,
+        remedy: 'Check available disk space and retry.',
+        exitCode: EXIT_ERROR,
+        code: 'BRAIN_FS_OUTPUT_INCOMPLETE',
+      });
+    }
   } finally {
     closeSync(fd);
   }

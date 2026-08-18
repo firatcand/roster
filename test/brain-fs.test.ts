@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBrainPool, withBrainClient } from '../src/lib/brain/connect.ts';
@@ -271,6 +271,71 @@ test('fs get: round-trips bytes to a local path and verifies the hash', opts, as
     await rt.end();
     rmSync(file, { force: true });
     rmSync(outDir, { recursive: true, force: true });
+    await teardown();
+  }
+});
+
+// #364 r1 blocker 5 — the write loops to completion (a short write never
+// silently truncates): the fetched file's on-disk size equals the object length.
+test('fs get: writes the complete object (byte count equals the object length)', opts, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const store = new MemoryFileStore();
+  // A body large enough that a single writeSync could, in principle, short-write.
+  const body = 'x'.repeat(5_000_000) + '\n';
+  const file = tmpFile('big.md', body);
+  const outDir = mkdtempSync(join(tmpdir(), 'brain-fs-complete-'));
+  const outPath = join(outDir, 'fetched.md');
+  try {
+    await putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'big', file });
+    const res = await getFile(rt, store, { kind: 'concept', slug: 'big', filename: 'big.md', out: outPath });
+    assert.equal(res.hashMatches, true);
+    assert.equal(res.bytes, Buffer.byteLength(body), 'the reported byte count equals the object length');
+    assert.equal(statSync(outPath).size, Buffer.byteLength(body), 'the on-disk file holds every byte');
+  } finally {
+    await rt.end();
+    rmSync(file, { force: true });
+    rmSync(outDir, { recursive: true, force: true });
+    await teardown();
+  }
+});
+
+// #364 r1 blocker 5 — the omitted-`--out` default (`./<filename>`) is confined
+// to the current directory and stays leaf-symlink-safe.
+test('fs get: the default output lands in the current directory and refuses a symlinked default leaf', { ...opts, skip: opts.skip || (process.platform === 'win32' ? 'POSIX only (symlinks/cwd)' : false) }, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const store = new MemoryFileStore();
+  const file = tmpFile('note.md', '# default out\ncwd-confined body\n');
+  const cwdDir = mkdtempSync(join(tmpdir(), 'brain-fs-cwd-'));
+  const decoyDir = mkdtempSync(join(tmpdir(), 'brain-fs-cwd-decoy-'));
+  const originalCwd = process.cwd();
+  try {
+    await putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'note', file });
+    process.chdir(cwdDir);
+    // process.cwd() resolves symlinks (macOS /tmp -> /private/tmp); compare
+    // against the realpath the process actually reports.
+    const cwd = process.cwd();
+
+    // (a) omitted --out lands at ./<filename> in the current directory.
+    const res = await getFile(rt, store, { kind: 'concept', slug: 'note', filename: 'note.md' });
+    assert.equal(res.outPath, join(cwd, 'note.md'), 'the default output resolves under the cwd');
+    assert.equal(readFileSync(join(cwd, 'note.md'), 'utf8'), '# default out\ncwd-confined body\n');
+    rmSync(join(cwd, 'note.md'));
+
+    // (b) a symlink planted at the default leaf is refused (O_NOFOLLOW).
+    symlinkSync(join(decoyDir, 'stolen.md'), join(cwd, 'note.md'));
+    await assert.rejects(
+      getFile(rt, store, { kind: 'concept', slug: 'note', filename: 'note.md' }),
+      (error: unknown) => error instanceof RosterError && error.code === 'BRAIN_FS_OUTPUT_UNSAFE',
+    );
+    assert.equal(existsSync(join(decoyDir, 'stolen.md')), false, 'the default write must not divert through the symlink');
+  } finally {
+    process.chdir(originalCwd);
+    await rt.end();
+    rmSync(file, { force: true });
+    rmSync(cwdDir, { recursive: true, force: true });
+    rmSync(decoyDir, { recursive: true, force: true });
     await teardown();
   }
 });
