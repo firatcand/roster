@@ -102,17 +102,20 @@ Stable-key replacements are proven bijective in-test (totality + inverse
 uniqueness). Regeneration: `pnpm eval:workflows --update-oracle` (a reviewed
 diff).
 
-Ceilings are inequalities, not byte blessings. Provisional constants:
-per-model-visible-output ≤ 96,000 chars / per-turn ≤ 256,000 chars (sized
-from #371's measured B6 bundle, ≈11,908 tokens ⇒ ≈47.6 KiB stdout). The
-harness measures actual maxima per run; the measured numbers at this fixture
-iteration are recorded below when the oracles are frozen, and the constants
-are tightened to measured+25% at that point.
+Ceilings are inequalities, not byte blessings. The §12-A5 provisional
+constants (per-output ≤ 96,000 chars / per-turn ≤ 256,000, sized from #371's
+measured B6 bundle ≈47.6 KiB) were tightened to measured+25% at oracle freeze
+(fixture iteration 1, dated report 2026-08-18):
 
-<!-- MEASURED-CEILINGS: recorded at oracle freeze -->
-Measured at this fixture iteration: see `test/support/representative-workflow-harness.ts`
-ceiling constants (each carries its derivation comment) and the dated manifest
-in `docs/evals/representative-workflows/`.
+- Measured maximum model-visible output: **44,336 chars** (the workflow-A
+  post-promotion 16,000-token-budget `roster context --json` bundle) →
+  ceiling **55,420**.
+- Measured maximum turn aggregate: **57,945 chars** (the workflow-A approve
+  turn) → ceiling **72,432**.
+
+The harness re-measures every run (T14); the constants in
+`test/support/representative-workflow-harness.ts` carry the derivation
+comment.
 
 ## Context quality ownership
 

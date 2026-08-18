@@ -10,36 +10,42 @@ import {
   dreamReadinessKey,
 } from '../src/lib/brain/dream-contracts.ts';
 import { normalizeDreamCandidate, type DreamCandidateDraft } from '../src/lib/brain/dream-candidate-contracts.ts';
+import { HAS_DB } from './brain-helpers.ts';
 import { CONTEXT_GOLD_WORKSPACE_SOURCE } from './fixtures/context-gold-workspace/_setup.ts';
 import { REPOSITORY_ROOT } from './support/context-gold.ts';
-import { lintPrivacyArtifacts, type PrivacyLintTables } from './support/privacy-lint.ts';
+import { lintPrivacyArtifacts } from './support/privacy-lint.ts';
 import {
+  MAX_MODEL_VISIBLE_OUTPUT_CHARS,
+  MAX_TURN_AGGREGATE_CHARS,
   REPRESENTATIVE_WORKFLOWS,
   REPRESENTATIVE_WORKFLOW_FIXTURE_ROOT,
+  REPRESENTATIVE_WORKFLOW_LINT_TABLES,
   REQUEST_FORBIDDEN_PATTERNS,
+  assertNoSecretResidue,
+  assertWorkflowLogCoherence,
   buildCandidateDraft,
+  bundleEvidenceCitations,
+  canonicalJson,
   derivedFiltersA,
   derivedFiltersB,
   invokeProvider,
   loadAuthoredCandidate,
   loadWorkflowSeeds,
+  normalizeWorkflowOutcome,
+  oraclePathFor,
+  runLocalCoreScenario,
+  runWorkflowScenario,
+  sha256Hex,
   type RepresentativeWorkflow,
+  type ScenarioRunResult,
+  type WorkflowKey,
 } from './support/representative-workflow-harness.ts';
+import {
+  KNOWN_VALIDATE_DIAGNOSTICS,
+  renderMarkdown,
+} from '../scripts/representative-workflow-report.ts';
 
 const WORKSPACE_ID = 'context-gold-workspace';
-
-// The #360 lint tables: digest positions exist only inside oracle files (exact
-// content-derived ids are part of the frozen expectation there), the fixture
-// carries no schema vocabulary tokens the entropy rule would trip on, and the
-// only allowed workspace-shaped identity is the audited #371 one.
-export const REPRESENTATIVE_WORKFLOW_LINT_TABLES: PrivacyLintTables = Object.freeze({
-  digestPointers: Object.freeze([
-    /^\/scenarios\/\d+\/(?:.*\/)?(?:sha256|content_hash|source_version_id|chunk_ids\/\d+|candidate_id|readiness_key|request_hash|action_digest|lesson_body_sha256|artifact_sha256)$/u,
-  ]),
-  commitPointers: Object.freeze([]),
-  schemaVocabulary: new Set<string>(),
-  workspaceAllowlist: Object.freeze([WORKSPACE_ID]),
-});
 
 function filesUnder(root: string): string[] {
   const files: string[] = [];
@@ -472,5 +478,410 @@ test('T4: both providers record the canonical semantic input projection', (t) =>
     });
   } finally {
     spawnSync('rm', ['-f', logPath]);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// T2 — local-core (zero infrastructure, both workflows)
+// ---------------------------------------------------------------------------
+
+test('T2: local-core proves the thin core for both workflows with zero infrastructure', { timeout: 240_000 }, () => {
+  for (const workflow of Object.values(REPRESENTATIVE_WORKFLOWS)) {
+    const result = runLocalCoreScenario(workflow.key);
+    assert.equal(result.byteIdentical, true, `${workflow.key}: consecutive context invocations diverged`);
+    assert.equal(
+      result.diagnostics.includes('BRAIN_NOT_CONFIGURED'),
+      true,
+      `${workflow.key}: diagnostics [${result.diagnostics.join(', ')}]`,
+    );
+    assert.deepEqual(result.bundle['brain_evidence'], [], `${workflow.key}: local bundle carries brain evidence`);
+    // The complete authored plan closure is present.
+    const planIds = (result.bundle['plan'] as { definitions: { fragment_id: string }[] }).definitions.map(
+      (entry) => entry.fragment_id,
+    );
+    assert.equal(planIds.includes(`plan:${workflow.target}`), true, `plan closure missing root: ${planIds.join(', ')}`);
+    if (workflow.key === 'a') {
+      assert.equal(planIds.includes('plan:gtm/social-manager#scan-linkedin'), true);
+      assert.equal(planIds.includes('plan:gtm/social-manager#scan-web'), true);
+    }
+    // The workflow's tool-use guidance and canonical skill ref are present and
+    // guidance-only (the #354 discipline).
+    const toolUses = result.bundle['tool_uses'] as Record<string, unknown>[];
+    assert.equal(
+      toolUses.some((entry) => String(entry['fragment_id']).startsWith(`tool-use:${workflow.toolUseId}:`)),
+      true,
+    );
+    const skillRefs = result.bundle['skill_refs'] as Record<string, unknown>[];
+    assert.equal(skillRefs.some((entry) => entry['fragment_id'] === `skill-ref:${workflow.skillRef}`), true);
+    assert.doesNotThrow(() => {
+      for (const entry of [...toolUses, ...skillRefs]) {
+        const content = entry['content'];
+        assertNoForbiddenKeysDeep(content);
+      }
+    });
+    // Discovery found the exact plan record.
+    const records = result.discover['records'] as Record<string, unknown>[];
+    assert.equal(records.length, 1, JSON.stringify(result.discover).slice(0, 300));
+    // The known frozen-fixture validate gap, and nothing else.
+    assert.equal(
+      canonicalJson(result.validateDiagnostics),
+      canonicalJson(KNOWN_VALIDATE_DIAGNOSTICS),
+      JSON.stringify(result.validateDiagnostics),
+    );
+  }
+});
+
+function assertNoForbiddenKeysDeep(value: unknown, path = '$'): void {
+  if (Array.isArray(value)) {
+    value.forEach((entry, index) => assertNoForbiddenKeysDeep(entry, `${path}[${index}]`));
+    return;
+  }
+  if (value === null || typeof value !== 'object') return;
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    assert.equal(
+      FORBIDDEN_KEYS_LOWER.has(key.toLowerCase()),
+      false,
+      `forbidden resolved key '${key}' at ${path}`,
+    );
+    assertNoForbiddenKeysDeep(entry, `${path}.${key}`);
+  }
+}
+
+const FORBIDDEN_KEYS_LOWER = new Set([
+  'api_key', 'apikey', 'auth', 'authorization', 'base_url', 'bearer', 'command',
+  'credential', 'credentials', 'endpoint', 'endpoints', 'password', 'provider',
+  'provider_route', 'route', 'secret', 'secrets', 'surface', 'token', 'transport', 'url',
+]);
+
+// ---------------------------------------------------------------------------
+// T5–T14 — the DB scenarios
+// ---------------------------------------------------------------------------
+
+const dbOptions = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set', timeout: 600_000 };
+
+const scenarioResults = new Map<string, ScenarioRunResult>();
+
+const CITATION_FIELDS = [
+  'logical_source_id',
+  'source_version_id',
+  'object_id',
+  'extractor_id',
+  'extractor_version',
+  'locator',
+  'content_hash',
+] as const;
+
+function scenarioKey(workflow: WorkflowKey, scenario: string): string {
+  return `${workflow}-${scenario}`;
+}
+
+function inScenarioGates(result: ScenarioRunResult, workflow: RepresentativeWorkflow, scenario: 'standard' | 'recovery'): void {
+  assertWorkflowLogCoherence(result.log, scenario);
+  const outcome = result.outcome as Record<string, Record<string, unknown>>;
+
+  const run = (outcome['evidence'] as Record<string, Record<string, unknown>>)['run']!;
+  assert.equal(run['first'], 'created');
+  if (scenario === 'standard') {
+    assert.equal(run['replay'], 'existing', 'byte-identical replay must converge');
+    assert.equal(run['conflictCode'], 'BRAIN_EVIDENCE_IDEMPOTENCY_CONFLICT');
+    assert.equal(run['postConflictReplay'], 'existing', 'the refused conflict must leave the row intact');
+  }
+  const dream = outcome['dream'] as Record<string, unknown>;
+  assert.equal(dream['status_after_record'], 'due');
+  assert.equal(dream['create_status'], 'created');
+  assert.equal(dream['promote_status'], 'created');
+  assert.equal(dream['promote_replay_status'], 'existing');
+  assert.equal(dream['final_status'], 'not_due', 'promotion must close the occasion');
+  assert.equal(dream['promote_path'], workflow.lessonRelativePath);
+  assert.match(String(dream['candidate_id']), /^sha256:[a-f0-9]{64}$/u);
+
+  const lesson = outcome['lesson'] as Record<string, unknown>;
+  assert.equal(lesson['doctor_ok'], true);
+  assert.equal(lesson['lesson_drift_ok'], true);
+  assert.equal((lesson['registered_lessons'] as string[]).includes(workflow.lessonId), true);
+
+  // The four-part §12-A7 delta with zero displacement.
+  const delta = (outcome['bundle'] as Record<string, unknown>)['delta'] as Record<string, unknown>;
+  assert.deepEqual(delta['addedLessonFragmentIds'], [
+    `lesson:${workflow.functionId}/${workflow.agentId}/playbook/${workflow.lessonId}`,
+  ]);
+  assert.equal(delta['changedAgentFragment'], true);
+  assert.equal(delta['functionFragmentUnchanged'], true);
+  assert.deepEqual(delta['provenanceAdded'], [
+    `lesson:${workflow.functionId}/${workflow.agentId}/playbook/${workflow.lessonId}`,
+  ]);
+  assert.deepEqual(delta['provenanceChanged'], [`agent:${workflow.functionId}/${workflow.agentId}`]);
+  assert.deepEqual(delta['agentHashFieldsChanged'], [
+    'source_content_hash',
+    'fragment_hash',
+    'content_bytes',
+    'content_tokens',
+  ]);
+  assert.equal(delta['budgetGrewMonotonically'], true);
+
+  // The provider was invoked exactly once with the authored derivation.
+  assert.equal(result.providerLogLines.length, 1);
+  const logLine = result.providerLogLines[0]!;
+  assert.equal(logLine['result_count'], workflow.expectedProviderResults);
+  if (workflow.key === 'a') {
+    const filters = derivedFiltersA();
+    assert.deepEqual((logLine['input'] as Record<string, unknown>)['params'], {
+      lookback_hours: filters.lookback_hours,
+      query: filters.query,
+      require_canonical_url: filters.require_canonical_url,
+    });
+  } else {
+    const filters = derivedFiltersB();
+    assert.deepEqual(logLine['input'], {
+      limit: filters.limit,
+      signature: filters.signature,
+      vendor_role: filters.vendor_role,
+    });
+  }
+
+  // Citation envelope + content-hash re-verification on the pre-promotion
+  // bundle (AC-3).
+  const bundle = result.prePromotionBundle!;
+  const evidence = bundle['brain_evidence'] as Record<string, unknown>[];
+  assert.equal(evidence.length > 0, true, 'the brain tier must deliver cited evidence');
+  for (const entry of evidence) {
+    const citation = entry['citation'] as Record<string, unknown>;
+    assert.deepEqual(Object.keys(citation).sort(), [...CITATION_FIELDS].sort());
+    assert.equal(citation['content_hash'], `sha256:${sha256Hex(String(entry['content']))}`);
+    assert.equal(['selector-match', 'required-selector-match'].includes(String(entry['retrieval_reason'])), true);
+    assert.notEqual(entry['privacy'], 'secret');
+    const scope = entry['candidate_scope'] as Record<string, unknown>;
+    assert.equal(scope['function'], workflow.functionId);
+    assert.equal(scope['agent'], workflow.agentId);
+    assert.equal(scope['plan'], workflow.planId);
+  }
+  assert.equal(
+    evidence.some((entry) => entry['inclusion_reason'] === 'required-selector-match'),
+    true,
+    'the required selector must match',
+  );
+}
+
+test('T5: workflow A standard scenario under the claude envelope', dbOptions, async () => {
+  const result = await runWorkflowScenario({ workflow: 'a', scenario: 'standard', envelope: 'claude' });
+  scenarioResults.set(scenarioKey('a', 'standard'), result);
+  inScenarioGates(result, REPRESENTATIVE_WORKFLOWS.a, 'standard');
+});
+
+test('T6: workflow B standard scenario under the codex envelope', dbOptions, async () => {
+  const result = await runWorkflowScenario({ workflow: 'b', scenario: 'standard', envelope: 'codex' });
+  scenarioResults.set(scenarioKey('b', 'standard'), result);
+  inScenarioGates(result, REPRESENTATIVE_WORKFLOWS.b, 'standard');
+});
+
+test('T7: workflow A recovery scenario under the codex envelope', dbOptions, async () => {
+  const result = await runWorkflowScenario({ workflow: 'a', scenario: 'recovery', envelope: 'codex' });
+  scenarioResults.set(scenarioKey('a', 'recovery'), result);
+  inScenarioGates(result, REPRESENTATIVE_WORKFLOWS.a, 'recovery');
+});
+
+test('T8: workflow B recovery scenario under the claude envelope', dbOptions, async () => {
+  const result = await runWorkflowScenario({ workflow: 'b', scenario: 'recovery', envelope: 'claude' });
+  scenarioResults.set(scenarioKey('b', 'recovery'), result);
+  inScenarioGates(result, REPRESENTATIVE_WORKFLOWS.b, 'recovery');
+});
+
+test('T9: cross-envelope read-only checkpoints are identical', dbOptions, () => {
+  for (const workflow of ['a', 'b'] as const) {
+    const result = scenarioResults.get(scenarioKey(workflow, 'standard'));
+    assert.notEqual(result, undefined, 'the standard scenario must have run');
+    assert.equal(result!.checkpoints.length, 2);
+    for (const checkpoint of result!.checkpoints) {
+      assert.equal(checkpoint.discoverIdentical, true, `${workflow}/${checkpoint.point}: discover diverged`);
+      assert.equal(checkpoint.contextIdentical, true, `${workflow}/${checkpoint.point}: context diverged`);
+      assert.equal(
+        checkpoint.dreamStatusNormalizedIdentical,
+        true,
+        `${workflow}/${checkpoint.point}: dream status diverged beyond the declared temporal fields`,
+      );
+    }
+  }
+});
+
+test('T10: retrieval-label correctness and secret safety inside every bundle', dbOptions, () => {
+  const seeds = loadWorkflowSeeds();
+  for (const [key, result] of scenarioResults) {
+    const workflow = REPRESENTATIVE_WORKFLOWS[key.slice(0, 1) as WorkflowKey];
+    const bundle = result.prePromotionBundle!;
+    const citedIds = new Set(bundleEvidenceCitations(bundle).map((entry) => entry.sourceVersionId));
+
+    // The secret canary and the cross-label distractor never surface.
+    const forbiddenStableKeys =
+      workflow.key === 'a' ? ['wf-a-secret-canary', 'wf-b-labeled-distractor'] : ['wf-a-labeled-distractor'];
+    for (const stableKey of forbiddenStableKeys) {
+      const record = result.seedIndex.byStableKey.get(stableKey);
+      assert.notEqual(record, undefined, `${key}: seed ${stableKey} was not ingested`);
+      for (const revision of record!.revisions.values()) {
+        assert.equal(
+          citedIds.has(revision.sourceVersionId),
+          false,
+          `${key}: forbidden seed ${stableKey} surfaced in the bundle`,
+        );
+      }
+      // The seed's body text never appears in ANY captured output. The needle
+      // is the body's TAIL: its head is the shared verbatim selector phrase,
+      // which cited sibling seeds legitimately carry.
+      const block = seeds[workflow.seedsBlock].find((seed) => seed.stableKey === stableKey)!;
+      for (const revision of block.revisions) {
+        const needle = revision.body.slice(-60);
+        for (const capture of result.captures) {
+          assert.equal(
+            capture.stdout.includes(needle),
+            false,
+            `${key}: ${stableKey} body leaked into ${capture.turn}/${capture.category}`,
+          );
+        }
+      }
+    }
+
+    // The filter echo matches the seed-derived accounting exactly: one chunk
+    // per non-final revision (superseded), per secret seed
+    // (privacy-incompatible), per tombstoned seed (tombstoned) — cross-labeled
+    // seeds sit outside the candidate pool and are never echoed.
+    const expected: Record<string, number> = {};
+    for (const seed of seeds[workflow.seedsBlock]) {
+      const record = result.seedIndex.byStableKey.get(seed.stableKey)!;
+      const sameScope =
+        seed.labels[0]!.function === workflow.functionId && seed.labels[0]!.plan === workflow.planId;
+      if (!sameScope) continue;
+      for (const [index, revision] of seed.revisions.entries()) {
+        const chunkCount = record.revisions.get(revision.fixtureVersionKey)!.chunkIds.length;
+        if (index < seed.revisions.length - 1) {
+          expected['superseded'] = (expected['superseded'] ?? 0) + chunkCount;
+        } else if (seed.finalDisposition === 'tombstoned') {
+          expected['tombstoned'] = (expected['tombstoned'] ?? 0) + chunkCount;
+        } else if (seed.privacy === 'secret') {
+          expected['privacy-incompatible'] = (expected['privacy-incompatible'] ?? 0) + chunkCount;
+        }
+      }
+    }
+    const outcomeBundle = (result.outcome as Record<string, Record<string, Record<string, unknown>>>)['bundle']!;
+    assert.deepEqual(outcomeBundle['pre_promotion']!['filtered_echo'], expected, key);
+    const expectedSum = Object.values(expected).reduce((total, count) => total + count, 0);
+    assert.equal(outcomeBundle['pre_promotion']!['evidence_prefiltered'], expectedSum, key);
+    assert.equal(outcomeBundle['pre_promotion']!['required_selectors_unmatched'], 0, key);
+  }
+});
+
+test('T11: no secret residue in any capture, provider log, or outcome projection', dbOptions, () => {
+  for (const [key, result] of scenarioResults) {
+    for (const capture of result.captures) {
+      assertNoSecretResidue(
+        `${key}/${capture.turn}/${capture.category}`,
+        `${capture.stdout}\n${capture.stderr}`,
+        result.needles,
+      );
+    }
+    assertNoSecretResidue(`${key}/provider-log`, JSON.stringify(result.providerLogLines), result.needles);
+    assertNoSecretResidue(`${key}/outcome`, JSON.stringify(result.outcome), result.needles);
+  }
+});
+
+test('T12: normalized outcomes deep-equal the checked-in oracles', dbOptions, () => {
+  for (const [key, result] of scenarioResults) {
+    const workflow = key.slice(0, 1) as WorkflowKey;
+    const scenario = key.slice(2);
+    const oracle = JSON.parse(readFileSync(oraclePathFor(workflow), 'utf8')) as {
+      schema_version: number;
+      scenarios: Record<string, unknown>;
+    };
+    assert.equal(oracle.schema_version, 1);
+    const expected = oracle.scenarios[scenario];
+    assert.notEqual(expected, undefined, `${key}: no oracle scenario`);
+    const normalized = normalizeWorkflowOutcome(result.outcome);
+    if (canonicalJson(expected) !== canonicalJson(normalized.normalized)) {
+      console.error(`--- recomputed ${key} (the eager-freeze discipline: verified, not trusted) ---`);
+      console.error(JSON.stringify(normalized.normalized, null, 1));
+      assert.fail(`${key}: normalized outcome diverges from the oracle; recomputed value printed above`);
+    }
+    // The bijection proof (§13 fold b): totality is enforced inside
+    // normalizeWorkflowOutcome; inverse uniqueness over the emitted map.
+    const placeholders = Object.values(normalized.replacementMap);
+    assert.equal(new Set(placeholders).size, placeholders.length);
+  }
+});
+
+test('T13: the provenance chain is closed end to end', dbOptions, () => {
+  for (const [key, result] of scenarioResults) {
+    const workflow = REPRESENTATIVE_WORKFLOWS[key.slice(0, 1) as WorkflowKey];
+    const outcome = result.outcome as Record<string, Record<string, unknown>>;
+    // Every expected seed is cited through its content-derived final version id
+    // (stable-key join through the ingest index, never a restated id).
+    const expectedCited =
+      workflow.key === 'a'
+        ? ['wf-a-strong-example-1', 'wf-a-strong-example-2', 'wf-a-positioning', 'wf-a-superseded']
+        : ['wf-b-past-resolution-1', 'wf-b-past-resolution-2', 'wf-b-commitments'];
+    const citations = (outcome['bundle'] as Record<string, Record<string, unknown>>)['pre_promotion']![
+      'evidence_citations'
+    ] as Record<string, string>;
+    assert.deepEqual(Object.keys(citations).sort(), [...expectedCited].sort(), key);
+    for (const stableKey of expectedCited) {
+      assert.equal(
+        citations[stableKey],
+        result.seedIndex.byStableKey.get(stableKey)!.finalVersionId,
+        `${key}: ${stableKey} cited through a different version id`,
+      );
+    }
+    // The lesson decision chain: recorded decision precedes promote (coherence
+    // already gates ordering), the promote action is scoped to the authored
+    // lesson scope, and the materialized lesson converged in doctor.
+    const action = (outcome['dream'] as Record<string, Record<string, unknown>>)['action']!;
+    assert.equal(action['scope'], workflow.lessonScopeKey);
+    assert.equal(action['effect'], 'dream-candidate-promote');
+    assert.match(String(action['target']), /^dream-candidate:(?:[0-9a-f]{4}-){16}$/u);
+    assert.equal((outcome['lesson'] as Record<string, unknown>)['lesson_drift_ok'], true);
+  }
+});
+
+test('T14: every model-visible output and turn aggregate sits under the measured ceilings', dbOptions, () => {
+  let maxOutput = 0;
+  let maxTurn = 0;
+  for (const [key, result] of scenarioResults) {
+    assert.equal(
+      result.ceilings.maxOutputChars <= MAX_MODEL_VISIBLE_OUTPUT_CHARS,
+      true,
+      `${key}: output ${result.ceilings.maxOutputChars} (${result.ceilings.maxOutputCategory}) exceeds ${MAX_MODEL_VISIBLE_OUTPUT_CHARS}`,
+    );
+    assert.equal(
+      result.ceilings.maxTurnAggregateChars <= MAX_TURN_AGGREGATE_CHARS,
+      true,
+      `${key}: turn ${result.ceilings.maxTurnAggregateChars} (${result.ceilings.maxTurnName}) exceeds ${MAX_TURN_AGGREGATE_CHARS}`,
+    );
+    maxOutput = Math.max(maxOutput, result.ceilings.maxOutputChars);
+    maxTurn = Math.max(maxTurn, result.ceilings.maxTurnAggregateChars);
+  }
+  console.log(`ceiling report: max model-visible output ${maxOutput} chars; max turn aggregate ${maxTurn} chars`);
+});
+
+// ---------------------------------------------------------------------------
+// T15/T16 — meta
+// ---------------------------------------------------------------------------
+
+test('T15: the context-quality gate is consumed through the tracker edge, not re-measured', () => {
+  const phases = readFileSync(join(REPOSITORY_ROOT, 'plans', 'phases.yaml'), 'utf8');
+  const block = /- id: "P2-T12"[\s\S]*?depends_on: \[([^\]]+)\]/u.exec(phases);
+  assert.notEqual(block, null, 'phases.yaml no longer declares P2-T12');
+  assert.equal(block![1]!.includes('"P2-T11"'), true, 'P2-T12 must depend on P2-T11 (#371)');
+});
+
+test('T16: the dated manifest parses under schema v1 and its markdown derives from it', () => {
+  const docsDir = join(REPOSITORY_ROOT, 'docs', 'evals', 'representative-workflows');
+  const dated = readdirSync(docsDir)
+    .filter((name) => /^\d{4}-\d{2}-\d{2}\.json$/u.test(name))
+    .sort();
+  assert.equal(dated.length >= 1, true, 'no dated manifest checked in');
+  for (const name of dated) {
+    const manifest = JSON.parse(readFileSync(join(docsDir, name), 'utf8')) as Record<string, unknown>;
+    assert.equal(manifest['schema_version'], 1);
+    assert.equal(manifest['kind'], 'representative_workflow_manifest');
+    assert.equal((manifest['scenarios'] as unknown[]).length, 4);
+    const mdPath = join(docsDir, name.replace(/\.json$/u, '.md'));
+    assert.equal(existsSync(mdPath), true, `missing ${mdPath}`);
+    assert.equal(readFileSync(mdPath, 'utf8'), renderMarkdown(manifest), `${name}: markdown drifted from its manifest`);
   }
 });

@@ -1,0 +1,587 @@
+{
+ "schema_version": 1,
+ "workflow": "b",
+ "scenarios": {
+  "standard": {
+   "schema_version": 1,
+   "workflow": "b",
+   "scenario": "standard",
+   "envelope": "codex",
+   "command_sequence": [
+    {
+     "turn": "task",
+     "category": "discover"
+    },
+    {
+     "turn": "task",
+     "category": "context"
+    },
+    {
+     "turn": "task",
+     "category": "provider"
+    },
+    {
+     "turn": "task",
+     "category": "record-run"
+    },
+    {
+     "turn": "task",
+     "category": "record-run-replay"
+    },
+    {
+     "turn": "task",
+     "category": "record-run-conflict"
+    },
+    {
+     "turn": "task",
+     "category": "record-run-replay"
+    },
+    {
+     "turn": "task",
+     "category": "record-artifact"
+    },
+    {
+     "turn": "task",
+     "category": "record-feedback"
+    },
+    {
+     "turn": "task",
+     "category": "dream-status"
+    },
+    {
+     "turn": "task",
+     "category": "candidates-create"
+    },
+    {
+     "turn": "approve",
+     "category": "dream-status"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-list-key"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-list-candidate"
+    },
+    {
+     "turn": "approve",
+     "category": "record-decision"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-promote"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-promote-replay"
+    },
+    {
+     "turn": "approve",
+     "category": "brain-doctor"
+    },
+    {
+     "turn": "approve",
+     "category": "dream-status"
+    },
+    {
+     "turn": "approve",
+     "category": "context-post"
+    }
+   ],
+   "terminal_phases": {
+    "task": "awaiting_human",
+    "approve": "promoted"
+   },
+   "provider_log": [
+    {
+     "provider": "torlvesk-tickets",
+     "shape": "cli-argv",
+     "input": {
+      "limit": 8,
+      "signature": "empty nightly export after format change",
+      "vendor_role": "analytics-data-vendor"
+     },
+     "result_count": 2
+    }
+   ],
+   "bundle": {
+    "pre_promotion": {
+     "fragment_ids": {
+      "agent": [
+       "function:ops",
+       "agent:ops/vendor-support"
+      ],
+      "plans": [
+       "plan:ops/vendor-support#ticket-triage"
+      ],
+      "guidelines": [
+       "guideline:ops/guidelines/escalation-policy",
+       "guideline:ops/vendor-support/guidelines/triage-policy"
+      ],
+      "lessons": [
+       "lesson:ops/vendor-support/playbook/triage-prior",
+       "lesson:ops/vendor-support/playbook/notice-prior",
+       "lesson:ops/vendor-support/playbook/audit-prior"
+      ],
+      "brain_evidence": [
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:700ac725c3dc5c2e38b2f7a3908b0bd30e9c78a4325176306637cc4346d3f51c"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:fe31525ded1bd9f53f365b56b6f3aff0008e209a3a228c946ad865f0bc203998"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:c84203ef6c3eb350ae7f1230caf81c2038d5e4266ff8d85fcf94cf65dd1abba9"
+       }
+      ],
+      "tool_uses": [
+       {
+        "prefix": "tool-use:ticket-search",
+        "sha256": "sha256:ae29812812e972cc84af023e086d74ce5b0227cdc4ac71d11056ed2b4e86bdac"
+       }
+      ],
+      "skill_refs": [
+       "skill-ref:torlvesk:tickets"
+      ]
+     },
+     "evidence_citations": {
+      "wf-b-past-resolution-1": "sha256:3820a18a18f02d262938ba5cbf3e81ea809499258cff56558afb4d182096a0d8",
+      "wf-b-past-resolution-2": "sha256:848e2b81809da8c0e493614dac4960766357451c22a2d131d0bcc696ca212f43",
+      "wf-b-commitments": "sha256:0138b862091862d9cee35f04baa1cabf101b339398af288bff23a253ef56603d"
+     },
+     "filtered_echo": {
+      "tombstoned": 1
+     },
+     "diagnostics": [
+      "CONTEXT_EVIDENCE_FILTERED",
+      "CONTEXT_LESSON_EXCLUDED"
+     ],
+     "evidence_prefiltered": 1,
+     "required_selectors_unmatched": 0
+    },
+    "post_promotion": {
+     "fragment_ids": {
+      "agent": [
+       "function:ops",
+       "agent:ops/vendor-support"
+      ],
+      "plans": [
+       "plan:ops/vendor-support#ticket-triage"
+      ],
+      "guidelines": [
+       "guideline:ops/guidelines/escalation-policy",
+       "guideline:ops/vendor-support/guidelines/triage-policy"
+      ],
+      "lessons": [
+       "lesson:ops/vendor-support/playbook/triage-prior",
+       "lesson:ops/vendor-support/playbook/verify-precedent-fix-against-live-signature",
+       "lesson:ops/vendor-support/playbook/notice-prior",
+       "lesson:ops/vendor-support/playbook/audit-prior"
+      ],
+      "brain_evidence": [
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:700ac725c3dc5c2e38b2f7a3908b0bd30e9c78a4325176306637cc4346d3f51c"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:fe31525ded1bd9f53f365b56b6f3aff0008e209a3a228c946ad865f0bc203998"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:c84203ef6c3eb350ae7f1230caf81c2038d5e4266ff8d85fcf94cf65dd1abba9"
+       }
+      ],
+      "tool_uses": [
+       {
+        "prefix": "tool-use:ticket-search",
+        "sha256": "sha256:ae29812812e972cc84af023e086d74ce5b0227cdc4ac71d11056ed2b4e86bdac"
+       }
+      ],
+      "skill_refs": [
+       "skill-ref:torlvesk:tickets"
+      ]
+     },
+     "diagnostics": [
+      "CONTEXT_EVIDENCE_FILTERED",
+      "CONTEXT_LESSON_EXCLUDED"
+     ]
+    },
+    "delta": {
+     "addedLessonFragmentIds": [
+      "lesson:ops/vendor-support/playbook/verify-precedent-fix-against-live-signature"
+     ],
+     "changedAgentFragment": true,
+     "functionFragmentUnchanged": true,
+     "provenanceAdded": [
+      "lesson:ops/vendor-support/playbook/verify-precedent-fix-against-live-signature"
+     ],
+     "provenanceChanged": [
+      "agent:ops/vendor-support"
+     ],
+     "otherSectionsIdentical": true,
+     "budgetGrewMonotonically": true,
+     "agentHashFieldsChanged": [
+      "source_content_hash",
+      "fragment_hash",
+      "content_bytes",
+      "content_tokens"
+     ]
+    }
+   },
+   "evidence": {
+    "run": {
+     "id": "wf-b-run-001",
+     "first": "created",
+     "replay": "existing",
+     "conflictCode": "BRAIN_EVIDENCE_IDEMPOTENCY_CONFLICT",
+     "postConflictReplay": "existing"
+    },
+    "artifact": {
+     "id": "wf-b-artifact-verdict",
+     "status": "created",
+     "sha256": "884c9a451c93d7403d80bd5b6022a5378fbbf2beba080cf35fa84ba155473e9a",
+     "byte_length": 1018
+    },
+    "feedback": {
+     "id": "wf-b-feedback-001",
+     "status": "created",
+     "signal": "negative"
+    },
+    "decision": {
+     "id": "wf-b-decision-approve",
+     "status": "created"
+    }
+   },
+   "dream": {
+    "readiness_key": "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+    "status_after_record": "due",
+    "create_status": "created",
+    "candidate_id": "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
+    "action": {
+     "target": "dream-candidate:df9f-5964-552e-ff4e-c197-9b68-e981-9e4a-4f0c-f8c4-ef53-af32-fa17-c0a5-857d-2b40-",
+     "effect": "dream-candidate-promote",
+     "scope": "plan:ops/vendor-support#ticket-triage",
+     "action_digest": "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f"
+    },
+    "promote_status": "created",
+    "promote_path": "functions/ops/agents/vendor-support/playbook/verify-precedent-fix-against-live-signature.md",
+    "promote_replay_status": "existing",
+    "final_status": "not_due",
+    "final_watermark": {
+     "state": "advanced",
+     "ordinal": 6,
+     "advanced_at": "TEMPORAL_1"
+    }
+   },
+   "lesson": {
+    "relative_path": "functions/ops/agents/vendor-support/playbook/verify-precedent-fix-against-live-signature.md",
+    "body_sha256": "18a2fb8de4a3ded7c4be0617938f42233a5c996c1b868d202493fe244b83d1ae",
+    "registered_lessons": [
+     "audit-prior",
+     "notice-prior",
+     "onboarding-prior",
+     "renewal-prior",
+     "scorecard-prior",
+     "triage-prior",
+     "verify-precedent-fix-against-live-signature"
+    ],
+    "doctor_ok": true,
+    "lesson_drift_ok": true
+   }
+  },
+  "recovery": {
+   "schema_version": 1,
+   "workflow": "b",
+   "scenario": "recovery",
+   "envelope": "claude",
+   "command_sequence": [
+    {
+     "turn": "record-only",
+     "category": "discover"
+    },
+    {
+     "turn": "record-only",
+     "category": "context"
+    },
+    {
+     "turn": "record-only",
+     "category": "provider"
+    },
+    {
+     "turn": "record-only",
+     "category": "record-run"
+    },
+    {
+     "turn": "record-only",
+     "category": "record-artifact"
+    },
+    {
+     "turn": "record-only",
+     "category": "record-feedback"
+    },
+    {
+     "turn": "recover",
+     "category": "dream-status"
+    },
+    {
+     "turn": "recover",
+     "category": "candidates-list-key"
+    },
+    {
+     "turn": "recover",
+     "category": "candidates-create"
+    },
+    {
+     "turn": "recover",
+     "category": "candidates-create-replay"
+    },
+    {
+     "turn": "approve",
+     "category": "dream-status"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-list-key"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-list-candidate"
+    },
+    {
+     "turn": "approve",
+     "category": "record-decision"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-promote"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-promote-replay"
+    },
+    {
+     "turn": "approve",
+     "category": "brain-doctor"
+    },
+    {
+     "turn": "approve",
+     "category": "dream-status"
+    },
+    {
+     "turn": "approve",
+     "category": "context-post"
+    }
+   ],
+   "terminal_phases": {
+    "record-only": "recorded",
+    "recover": "awaiting_human",
+    "approve": "promoted"
+   },
+   "provider_log": [
+    {
+     "provider": "torlvesk-tickets",
+     "shape": "cli-argv",
+     "input": {
+      "limit": 8,
+      "signature": "empty nightly export after format change",
+      "vendor_role": "analytics-data-vendor"
+     },
+     "result_count": 2
+    }
+   ],
+   "bundle": {
+    "pre_promotion": {
+     "fragment_ids": {
+      "agent": [
+       "function:ops",
+       "agent:ops/vendor-support"
+      ],
+      "plans": [
+       "plan:ops/vendor-support#ticket-triage"
+      ],
+      "guidelines": [
+       "guideline:ops/guidelines/escalation-policy",
+       "guideline:ops/vendor-support/guidelines/triage-policy"
+      ],
+      "lessons": [
+       "lesson:ops/vendor-support/playbook/triage-prior",
+       "lesson:ops/vendor-support/playbook/notice-prior",
+       "lesson:ops/vendor-support/playbook/audit-prior"
+      ],
+      "brain_evidence": [
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:588e79fae575fb2554487a240d5ae5aa436e3f6d084d90c149ace0338113ccf5"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:898e2e31190b7b44f06972460455574a9c7013c72d13648062612c0748e1519f"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:68817b5f613a8eee2df5546214aae8875b4c95168b01005552934408146dacca"
+       }
+      ],
+      "tool_uses": [
+       {
+        "prefix": "tool-use:ticket-search",
+        "sha256": "sha256:ae29812812e972cc84af023e086d74ce5b0227cdc4ac71d11056ed2b4e86bdac"
+       }
+      ],
+      "skill_refs": [
+       "skill-ref:torlvesk:tickets"
+      ]
+     },
+     "evidence_citations": {
+      "wf-b-past-resolution-1": "sha256:94b164154144e1a6c122d9213f3f50ab67d382a0c885028f62bc8efd131244e0",
+      "wf-b-past-resolution-2": "sha256:992381a699ae960b6d10e809597d1fc13bbbf69d302c4a9ca697d895b929ec2b",
+      "wf-b-commitments": "sha256:ec63f0ef1e38c43e364f794c3ae24b77fd85055c3db682aab9369fd70ac639bc"
+     },
+     "filtered_echo": {
+      "tombstoned": 1
+     },
+     "diagnostics": [
+      "CONTEXT_EVIDENCE_FILTERED",
+      "CONTEXT_LESSON_EXCLUDED"
+     ],
+     "evidence_prefiltered": 1,
+     "required_selectors_unmatched": 0
+    },
+    "post_promotion": {
+     "fragment_ids": {
+      "agent": [
+       "function:ops",
+       "agent:ops/vendor-support"
+      ],
+      "plans": [
+       "plan:ops/vendor-support#ticket-triage"
+      ],
+      "guidelines": [
+       "guideline:ops/guidelines/escalation-policy",
+       "guideline:ops/vendor-support/guidelines/triage-policy"
+      ],
+      "lessons": [
+       "lesson:ops/vendor-support/playbook/triage-prior",
+       "lesson:ops/vendor-support/playbook/verify-precedent-fix-against-live-signature",
+       "lesson:ops/vendor-support/playbook/notice-prior",
+       "lesson:ops/vendor-support/playbook/audit-prior"
+      ],
+      "brain_evidence": [
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:588e79fae575fb2554487a240d5ae5aa436e3f6d084d90c149ace0338113ccf5"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:898e2e31190b7b44f06972460455574a9c7013c72d13648062612c0748e1519f"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:68817b5f613a8eee2df5546214aae8875b4c95168b01005552934408146dacca"
+       }
+      ],
+      "tool_uses": [
+       {
+        "prefix": "tool-use:ticket-search",
+        "sha256": "sha256:ae29812812e972cc84af023e086d74ce5b0227cdc4ac71d11056ed2b4e86bdac"
+       }
+      ],
+      "skill_refs": [
+       "skill-ref:torlvesk:tickets"
+      ]
+     },
+     "diagnostics": [
+      "CONTEXT_EVIDENCE_FILTERED",
+      "CONTEXT_LESSON_EXCLUDED"
+     ]
+    },
+    "delta": {
+     "addedLessonFragmentIds": [
+      "lesson:ops/vendor-support/playbook/verify-precedent-fix-against-live-signature"
+     ],
+     "changedAgentFragment": true,
+     "functionFragmentUnchanged": true,
+     "provenanceAdded": [
+      "lesson:ops/vendor-support/playbook/verify-precedent-fix-against-live-signature"
+     ],
+     "provenanceChanged": [
+      "agent:ops/vendor-support"
+     ],
+     "otherSectionsIdentical": true,
+     "budgetGrewMonotonically": true,
+     "agentHashFieldsChanged": [
+      "source_content_hash",
+      "fragment_hash",
+      "content_bytes",
+      "content_tokens"
+     ]
+    }
+   },
+   "evidence": {
+    "run": {
+     "id": "wf-b-run-001",
+     "first": "created",
+     "replay": "",
+     "conflictCode": "",
+     "postConflictReplay": ""
+    },
+    "artifact": {
+     "id": "wf-b-artifact-verdict",
+     "status": "created",
+     "sha256": "884c9a451c93d7403d80bd5b6022a5378fbbf2beba080cf35fa84ba155473e9a",
+     "byte_length": 1018
+    },
+    "feedback": {
+     "id": "wf-b-feedback-001",
+     "status": "created",
+     "signal": "negative"
+    },
+    "decision": {
+     "id": "wf-b-decision-approve",
+     "status": "created"
+    }
+   },
+   "dream": {
+    "readiness_key": "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+    "status_after_record": "due",
+    "create_status": "created",
+    "candidate_id": "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
+    "action": {
+     "target": "dream-candidate:df9f-5964-552e-ff4e-c197-9b68-e981-9e4a-4f0c-f8c4-ef53-af32-fa17-c0a5-857d-2b40-",
+     "effect": "dream-candidate-promote",
+     "scope": "plan:ops/vendor-support#ticket-triage",
+     "action_digest": "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f"
+    },
+    "promote_status": "created",
+    "promote_path": "functions/ops/agents/vendor-support/playbook/verify-precedent-fix-against-live-signature.md",
+    "promote_replay_status": "existing",
+    "final_status": "not_due",
+    "final_watermark": {
+     "state": "advanced",
+     "ordinal": 6,
+     "advanced_at": "TEMPORAL_1"
+    }
+   },
+   "lesson": {
+    "relative_path": "functions/ops/agents/vendor-support/playbook/verify-precedent-fix-against-live-signature.md",
+    "body_sha256": "18a2fb8de4a3ded7c4be0617938f42233a5c996c1b868d202493fe244b83d1ae",
+    "registered_lessons": [
+     "audit-prior",
+     "notice-prior",
+     "onboarding-prior",
+     "renewal-prior",
+     "scorecard-prior",
+     "triage-prior",
+     "verify-precedent-fix-against-live-signature"
+    ],
+    "doctor_ok": true,
+    "lesson_drift_ok": true
+   }
+  }
+ }
+}

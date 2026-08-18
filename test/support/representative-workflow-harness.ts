@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -10,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import YAML from 'yaml';
 import { deriveWorkspaceRuntimeRoleName } from '../../src/lib/brain/roles.ts';
 import {
   createVerifiedBrainPool,
@@ -49,16 +51,17 @@ export const REPRESENTATIVE_WORKFLOW_FIXTURE_ROOT = resolve(
 export const STANDARD_CONTEXT_BUDGET_TOKENS = 16_000;
 
 // §12-A5 ceilings, tightened to measured+25% at oracle freeze (fixture
-// iteration 1): the largest model-visible output observed across all four DB
-// scenarios is a standard-scenario 16,000-token-budget `roster context --json`
-// bundle of 61,724 chars (measured by scripts/representative-workflow-report.ts
-// and re-measured by every T14 run) -> ceiling 77,155; the largest turn
-// aggregate observed is 143,573 chars (the workflow-A standard task turn)
-// -> ceiling 179,466. Both sit far under the 96,000/256,000 provisional bounds
-// derived from #371's ~47.6 KiB B6 bundle, and under Claude's
-// BASH_MAX_OUTPUT_LENGTH=150000 per-output defense.
-export const MAX_MODEL_VISIBLE_OUTPUT_CHARS = 77_155;
-export const MAX_TURN_AGGREGATE_CHARS = 179_466;
+// iteration 1, dated report 2026-08-18): the largest model-visible output
+// observed across all four DB scenarios is the workflow-A post-promotion
+// 16,000-token-budget `roster context --json` bundle at 44,336 chars
+// (measured by scripts/representative-workflow-report.ts and re-measured by
+// every T14 run) -> ceiling 55,420; the largest turn aggregate observed is
+// the workflow-A approve turn at 57,945 chars -> ceiling 72,432. Both sit far
+// under the 96,000/256,000 provisional bounds derived from #371's ~47.6 KiB
+// B6 bundle, and under Claude's BASH_MAX_OUTPUT_LENGTH=150000 per-output
+// defense.
+export const MAX_MODEL_VISIBLE_OUTPUT_CHARS = 55_420;
+export const MAX_TURN_AGGREGATE_CHARS = 72_432;
 
 export type WorkflowKey = 'a' | 'b';
 export type WorkflowScenario = 'local-core' | 'standard' | 'recovery';
@@ -951,3 +954,1229 @@ export function secretNeedlesFor(prepared: PreparedWorkflowScenario): readonly R
 }
 
 export { canonicalJson };
+
+// The #360 privacy-lint tables, shared by the hermetic suite and the report
+// script. Digest exemptions are POINTER-scoped: a fragment id that embeds a
+// digest mid-string is stored in outcomes/oracles as a {prefix, sha256} pair
+// so the digest sits alone at a declared position (the engine's full-shape
+// rule can then bless it), and the only allowed workspace-shaped identity is
+// the audited #371 one.
+export const REPRESENTATIVE_WORKFLOW_LINT_TABLES = Object.freeze({
+  digestPointers: Object.freeze([
+    /^\/scenarios\/[^/]+\/bundle\/(?:pre|post)_promotion\/fragment_ids\/[^/]+\/\d+\/sha256$/u,
+    /^\/scenarios\/[^/]+\/bundle\/pre_promotion\/evidence_citations\/[^/]+$/u,
+    /^\/scenarios\/[^/]+\/dream\/(?:readiness_key|candidate_id)$/u,
+    /^\/scenarios\/[^/]+\/dream\/action\/action_digest$/u,
+    /^\/scenarios\/[^/]+\/evidence\/artifact\/sha256$/u,
+    /^\/scenarios\/[^/]+\/lesson\/body_sha256$/u,
+    /^\/fixture_tree_sha256$/u,
+    /^\/harness_digests\/[^/]+$/u,
+    /^\/oracle_digests\/[^/]+$/u,
+  ]),
+  commitPointers: Object.freeze([/^\/git\/commit$/u]),
+  schemaVocabulary: new Set<string>(),
+  workspaceAllowlist: Object.freeze(['context-gold-workspace']),
+});
+
+// A fragment id like 'brain-evidence:sha256:<64hex>' is split so the digest
+// occupies its own declared JSON position; ids without an embedded digest stay
+// plain strings. Reversible, so exactness (§12-A6) is preserved.
+export type EncodedFragmentId = string | Readonly<{ prefix: string; sha256: string }>;
+
+export function encodeDigestBearingId(id: string): EncodedFragmentId {
+  const match = /^(.*?):(sha256:[a-f0-9]{64})$/u.exec(id);
+  return match === null ? id : Object.freeze({ prefix: match[1]!, sha256: match[2]! });
+}
+
+export function encodeFragmentIdSets(
+  sets: Record<string, readonly string[]>,
+): Record<string, readonly EncodedFragmentId[]> {
+  return Object.fromEntries(
+    Object.entries(sets).map(([section, ids]) => [section, ids.map((id) => encodeDigestBearingId(id))]),
+  );
+}
+
+export function oraclePathFor(workflow: WorkflowKey): string {
+  return join(REPRESENTATIVE_WORKFLOW_FIXTURE_ROOT, 'oracle', `workflow-${workflow}.json`);
+}
+
+// ---------------------------------------------------------------------------
+// Bundle introspection (the #371 shapes)
+// ---------------------------------------------------------------------------
+
+export type WorkflowBundle = Record<string, unknown>;
+
+export function parseOneLineJson(run: RosterSpawn, label: string): Record<string, unknown> {
+  if (run.status !== 0) {
+    throw new Error(`${label} exited ${run.status}: ${run.stdout}${run.stderr}`);
+  }
+  return JSON.parse(run.stdout) as Record<string, unknown>;
+}
+
+export function bundleFragmentIdSets(bundle: WorkflowBundle): Record<string, readonly string[]> {
+  const agent = bundle['agent'] as Record<string, Record<string, unknown>>;
+  const ids = (entries: readonly Record<string, unknown>[]): string[] =>
+    entries.map((entry) => String(entry['fragment_id']));
+  return {
+    agent: ids([agent['function']!, agent['agent']!]),
+    plans: ids((bundle['plan'] as { definitions: readonly Record<string, unknown>[] }).definitions),
+    guidelines: ids(bundle['guidelines'] as readonly Record<string, unknown>[]),
+    lessons: ids(bundle['lessons'] as readonly Record<string, unknown>[]),
+    brain_evidence: ids(bundle['brain_evidence'] as readonly Record<string, unknown>[]),
+    tool_uses: ids(bundle['tool_uses'] as readonly Record<string, unknown>[]),
+    skill_refs: ids(bundle['skill_refs'] as readonly Record<string, unknown>[]),
+  };
+}
+
+export function bundleEvidenceCitations(
+  bundle: WorkflowBundle,
+): readonly Readonly<{ sourceVersionId: string; contentHash: string; content: string }>[] {
+  return (bundle['brain_evidence'] as readonly Record<string, unknown>[]).map((entry) => {
+    const citation = entry['citation'] as Record<string, unknown>;
+    return Object.freeze({
+      sourceVersionId: String(citation['source_version_id']),
+      contentHash: String(citation['content_hash']),
+      content: String(entry['content']),
+    });
+  });
+}
+
+export function bundleFilteredEcho(bundle: WorkflowBundle): Record<string, number> {
+  const echo = (bundle['diagnostics'] as readonly Record<string, unknown>[]).find(
+    (entry) => entry['code'] === 'CONTEXT_EVIDENCE_FILTERED',
+  );
+  if (echo === undefined) return {};
+  const details = echo['details'] as Record<string, unknown>;
+  return (details['filtered'] as Record<string, number> | undefined) ?? {};
+}
+
+export function bundleDiagnosticCodes(bundle: WorkflowBundle): readonly string[] {
+  return [...new Set((bundle['diagnostics'] as readonly Record<string, unknown>[]).map((entry) => String(entry['code'])))].sort();
+}
+
+// The #354 guidance-only discipline, restated here because the source lists
+// live inside test/host-tool-proof.test.ts (importing a test module would
+// execute its tests). Kept byte-identical to that suite's tables.
+export const FORBIDDEN_RESOLVED_KEYS: ReadonlySet<string> = new Set([
+  'api_key', 'apikey', 'auth', 'authorization', 'base_url', 'bearer', 'command',
+  'credential', 'credentials', 'endpoint', 'endpoints', 'password', 'provider',
+  'provider_route', 'route', 'secret', 'secrets', 'surface', 'token', 'transport', 'url',
+]);
+
+export function assertNoForbiddenResolvedKeys(value: unknown, path = '$'): void {
+  if (Array.isArray(value)) {
+    value.forEach((entry, index) => assertNoForbiddenResolvedKeys(entry, `${path}[${index}]`));
+    return;
+  }
+  if (value === null || typeof value !== 'object') return;
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (FORBIDDEN_RESOLVED_KEYS.has(key.toLowerCase())) {
+      throw new Error(`forbidden resolved key '${key}' at ${path}`);
+    }
+    assertNoForbiddenResolvedKeys(entry, `${path}.${key}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario engine
+// ---------------------------------------------------------------------------
+
+export type WorkflowCommandCategory =
+  | 'discover'
+  | 'validate'
+  | 'context'
+  | 'context-repeat'
+  | 'provider'
+  | 'record-run'
+  | 'record-run-replay'
+  | 'record-run-conflict'
+  | 'record-artifact'
+  | 'record-feedback'
+  | 'dream-status'
+  | 'candidates-create'
+  | 'candidates-create-replay'
+  | 'candidates-list-key'
+  | 'candidates-list-candidate'
+  | 'record-decision'
+  | 'candidates-promote'
+  | 'candidates-promote-replay'
+  | 'brain-doctor'
+  | 'context-post';
+
+export type WorkflowLogEntry = Readonly<{
+  turn: WorkflowTurnName;
+  category: WorkflowCommandCategory;
+  status: number;
+  chars: number;
+}>;
+
+export type WorkflowCapture = Readonly<{
+  turn: WorkflowTurnName;
+  category: WorkflowCommandCategory;
+  stdout: string;
+  stderr: string;
+}>;
+
+export type CeilingAccounting = Readonly<{
+  maxOutputChars: number;
+  maxOutputCategory: string;
+  maxTurnAggregateChars: number;
+  maxTurnName: string;
+}>;
+
+export type CrossEnvelopeCheckpoint = Readonly<{
+  point: 'pre-promotion' | 'post-promotion';
+  discoverIdentical: boolean;
+  contextIdentical: boolean;
+  dreamStatusNormalizedIdentical: boolean;
+}>;
+
+export type WorkflowOutcome = Record<string, unknown>;
+
+export type ScenarioRunResult = Readonly<{
+  outcome: WorkflowOutcome;
+  captures: readonly WorkflowCapture[];
+  log: readonly WorkflowLogEntry[];
+  ceilings: CeilingAccounting;
+  checkpoints: readonly CrossEnvelopeCheckpoint[];
+  prePromotionBundle: WorkflowBundle | null;
+  postPromotionBundle: WorkflowBundle | null;
+  seedIndex: SeedIngestIndex;
+  needles: readonly Readonly<{ name: string; value: string }>[];
+  providerLogLines: readonly Record<string, unknown>[];
+}>;
+
+type TurnState = {
+  name: WorkflowTurnName;
+  aggregate: number;
+};
+
+class ScenarioRecorder {
+  readonly captures: WorkflowCapture[] = [];
+  readonly log: WorkflowLogEntry[] = [];
+  maxOutputChars = 0;
+  maxOutputCategory = '';
+  maxTurnAggregateChars = 0;
+  maxTurnName = '';
+  private turn: TurnState | null = null;
+
+  beginTurn(name: WorkflowTurnName): void {
+    this.endTurn();
+    this.turn = { name, aggregate: 0 };
+  }
+
+  endTurn(): void {
+    if (this.turn !== null && this.turn.aggregate > this.maxTurnAggregateChars) {
+      this.maxTurnAggregateChars = this.turn.aggregate;
+      this.maxTurnName = this.turn.name;
+    }
+    this.turn = null;
+  }
+
+  record(category: WorkflowCommandCategory, status: number, stdout: string, stderr: string): void {
+    if (this.turn === null) throw new Error('command recorded outside a turn');
+    const chars = stdout.length;
+    this.captures.push(
+      Object.freeze({ turn: this.turn.name, category, stdout, stderr }),
+    );
+    this.log.push(Object.freeze({ turn: this.turn.name, category, status, chars }));
+    this.turn.aggregate += chars;
+    if (chars > this.maxOutputChars) {
+      this.maxOutputChars = chars;
+      this.maxOutputCategory = `${this.turn.name}/${category}`;
+    }
+  }
+
+  ceilings(): CeilingAccounting {
+    this.endTurn();
+    return Object.freeze({
+      maxOutputChars: this.maxOutputChars,
+      maxOutputCategory: this.maxOutputCategory,
+      maxTurnAggregateChars: this.maxTurnAggregateChars,
+      maxTurnName: this.maxTurnName,
+    });
+  }
+}
+
+function freshTurnEnv(
+  envelope: HostEnvelope,
+  brainUrl: string,
+  providerLog: string,
+  adminUrl?: string,
+): WorkflowEnvelopeEnv {
+  return envelopeEnv({
+    envelope,
+    home: mkdtempSync(join(tmpdir(), 'roster-wf-turn-home-')),
+    tmp: mkdtempSync(join(tmpdir(), 'roster-wf-turn-tmp-')),
+    brainUrl,
+    ...(adminUrl === undefined ? {} : { adminUrl }),
+    providerLog,
+  });
+}
+
+function contextArgsFor(workflow: RepresentativeWorkflow): string[] {
+  return [
+    'context',
+    workflow.target,
+    '--query',
+    workflow.query,
+    '--budget',
+    String(STANDARD_CONTEXT_BUDGET_TOKENS),
+    '--json',
+  ];
+}
+
+function expectStatus(run: RosterSpawn, expected: number, label: string): RosterSpawn {
+  if (run.status !== expected) {
+    throw new Error(`${label} exited ${run.status} (expected ${expected}): ${run.stdout}${run.stderr}`);
+  }
+  return run;
+}
+
+function writePayload(root: string, name: string, value: unknown): string {
+  writeFileSync(join(root, name), `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  return name;
+}
+
+const TEMPORAL_STATUS_POINTERS: readonly string[] = Object.freeze([
+  '/evaluated_at',
+  '/watermark/advanced_at',
+  '/evidence/window_start',
+  '/evidence/window_end',
+  '/cooldown/until',
+  '/cooldown/remaining',
+]);
+
+function removeJsonPointer(value: Record<string, unknown>, pointer: string): void {
+  const segments = pointer.split('/').slice(1);
+  let cursor: Record<string, unknown> | undefined = value;
+  for (const segment of segments.slice(0, -1)) {
+    const next: unknown = cursor?.[segment];
+    if (next === null || typeof next !== 'object') return;
+    cursor = next as Record<string, unknown>;
+  }
+  if (cursor !== undefined) delete cursor[segments.at(-1)!];
+}
+
+// `dream status` minus its declared temporal fields — the projection used by
+// the cross-envelope checkpoint comparison.
+export function dreamStatusComparisonProjection(status: Record<string, unknown>): Record<string, unknown> {
+  const copy = JSON.parse(JSON.stringify(status)) as Record<string, unknown>;
+  for (const pointer of TEMPORAL_STATUS_POINTERS) removeJsonPointer(copy, pointer);
+  return copy;
+}
+
+export type StandardScenarioContext = Readonly<{
+  prepared: PreparedWorkflowScenario;
+  providerLog: string;
+  sessionId: string;
+}>;
+
+async function crossEnvelopeCheckpoint(
+  point: 'pre-promotion' | 'post-promotion',
+  scenario: StandardScenarioContext,
+): Promise<CrossEnvelopeCheckpoint> {
+  const { prepared } = scenario;
+  const outputs = new Map<HostEnvelope, { discover: string; context: string; status: Record<string, unknown> }>();
+  for (const envelope of ['claude', 'codex'] as const) {
+    const env = freshTurnEnv(envelope, prepared.runtimeUrl, scenario.providerLog);
+    const discover = expectStatus(
+      spawnRoster(['discover', prepared.workflow.target, '--exact', '--json'], { cwd: prepared.root, env }),
+      0,
+      `${point} checkpoint discover (${envelope})`,
+    );
+    const context = expectStatus(
+      spawnRoster(contextArgsFor(prepared.workflow), { cwd: prepared.root, env }),
+      0,
+      `${point} checkpoint context (${envelope})`,
+    );
+    const status = parseOneLineJson(
+      spawnRoster(['dream', 'status', '--json'], { cwd: prepared.root, env }),
+      `${point} checkpoint dream status (${envelope})`,
+    );
+    outputs.set(envelope, { discover: discover.stdout, context: context.stdout, status });
+  }
+  const claude = outputs.get('claude')!;
+  const codex = outputs.get('codex')!;
+  return Object.freeze({
+    point,
+    discoverIdentical: claude.discover === codex.discover,
+    contextIdentical: claude.context === codex.context,
+    dreamStatusNormalizedIdentical:
+      canonicalJson(dreamStatusComparisonProjection(claude.status))
+      === canonicalJson(dreamStatusComparisonProjection(codex.status)),
+  });
+}
+
+type TaskTurnResult = {
+  bundle: WorkflowBundle;
+  citedSourceVersionIds: readonly string[];
+  providerResults: readonly Record<string, unknown>[];
+  artifactBytes: Buffer;
+  runStatuses: { first: string; replay: string; conflictCode: string; postConflictReplay: string };
+  artifactStatus: string;
+  feedbackStatus: string;
+  statusAfterRecord: Record<string, unknown>;
+  createStatus: string;
+  candidateId: string;
+};
+
+function runEvidenceLeg(options: Readonly<{
+  recorder: ScenarioRecorder;
+  prepared: PreparedWorkflowScenario;
+  env: WorkflowEnvelopeEnv;
+  sessionId: string;
+  includeIdempotencyProbes: boolean;
+  turn: WorkflowTurnName;
+}>): TaskTurnResult {
+  const { recorder, prepared, env } = options;
+  const { workflow, root } = prepared;
+
+  const discover = expectStatus(
+    spawnRoster(['discover', workflow.target, '--exact', '--json'], { cwd: root, env }),
+    0,
+    `${options.turn} discover`,
+  );
+  recorder.record('discover', discover.status, discover.stdout, discover.stderr);
+
+  const contextRun = expectStatus(spawnRoster(contextArgsFor(workflow), { cwd: root, env }), 0, `${options.turn} context`);
+  recorder.record('context', contextRun.status, contextRun.stdout, contextRun.stderr);
+  const bundle = JSON.parse(contextRun.stdout) as WorkflowBundle;
+
+  const citations = bundleEvidenceCitations(bundle);
+  const citedSourceVersionIds = [...new Set(citations.map((entry) => entry.sourceVersionId))];
+
+  const provider = invokeProvider(workflow, env);
+  if (provider.status !== 0) {
+    throw new Error(`${options.turn} provider failed: ${provider.stderr}`);
+  }
+  recorder.record('provider', provider.status, provider.stdout, provider.stderr);
+  if (provider.results.length !== workflow.expectedProviderResults) {
+    throw new Error(`${options.turn} provider returned ${provider.results.length} results`);
+  }
+
+  const artifactContent = renderWorkflowArtifact(workflow, provider.results);
+  const artifactBytes = Buffer.from(artifactContent, 'utf8');
+  mkdirSyncSafe(join(root, 'artifacts'));
+  writeFileSync(join(root, 'artifacts', workflow.artifactFileName), artifactContent, 'utf8');
+
+  const requestHash = `sha256:${sha256Hex(readFileSync(workflow.requests[options.turn === 'record-only' ? 'record-only' : 'task'], 'utf8'))}`;
+  const runPayload = buildRunPayload({
+    workflow,
+    anchorMs: prepared.anchorMs,
+    envelope: prepared.envelope,
+    sessionId: options.sessionId,
+    requestHash,
+    citedSourceVersionIds,
+    providerResultCount: provider.results.length,
+  });
+  const runFile = writePayload(root, 'wf-run.json', runPayload);
+  const firstRun = expectStatus(
+    spawnRoster(['brain', 'record', 'run', '--file', runFile, '--json'], { cwd: root, env }),
+    0,
+    `${options.turn} record run`,
+  );
+  recorder.record('record-run', firstRun.status, firstRun.stdout, firstRun.stderr);
+  const firstParsed = JSON.parse(firstRun.stdout) as Record<string, unknown>;
+
+  let replayStatus = '';
+  let conflictCode = '';
+  let postConflictReplay = '';
+  if (options.includeIdempotencyProbes) {
+    const replay = expectStatus(
+      spawnRoster(['brain', 'record', 'run', '--file', runFile, '--json'], { cwd: root, env }),
+      0,
+      `${options.turn} record run replay`,
+    );
+    recorder.record('record-run-replay', replay.status, replay.stdout, replay.stderr);
+    replayStatus = String((JSON.parse(replay.stdout) as Record<string, unknown>)['status']);
+
+    const conflictFile = writePayload(root, 'wf-run-conflict.json', {
+      ...buildRunPayload({
+        workflow,
+        anchorMs: prepared.anchorMs,
+        envelope: prepared.envelope,
+        sessionId: options.sessionId,
+        requestHash,
+        citedSourceVersionIds,
+        providerResultCount: provider.results.length,
+        outcome: 'failed',
+      }),
+    });
+    const conflict = spawnRoster(['brain', 'record', 'run', '--file', conflictFile, '--json'], { cwd: root, env });
+    if (conflict.status === 0) {
+      throw new Error(`${options.turn} conflicting replay was accepted: ${conflict.stdout}`);
+    }
+    recorder.record('record-run-conflict', conflict.status, conflict.stdout, conflict.stderr);
+    conflictCode = String((JSON.parse(conflict.stdout) as Record<string, unknown>)['code']);
+
+    // The refused conflict left the durable row untouched: the byte-identical
+    // original still replays as `existing` with the same id.
+    const after = expectStatus(
+      spawnRoster(['brain', 'record', 'run', '--file', runFile, '--json'], { cwd: root, env }),
+      0,
+      `${options.turn} post-conflict replay`,
+    );
+    recorder.record('record-run-replay', after.status, after.stdout, after.stderr);
+    const afterParsed = JSON.parse(after.stdout) as Record<string, unknown>;
+    postConflictReplay = String(afterParsed['status']);
+    if (afterParsed['id'] !== firstParsed['id']) {
+      throw new Error(`${options.turn} post-conflict id drifted`);
+    }
+  }
+
+  const artifactFile = writePayload(
+    root,
+    'wf-artifact.json',
+    buildArtifactPayload({ workflow, artifactBytes, envelope: prepared.envelope, sessionId: options.sessionId }),
+  );
+  const artifact = expectStatus(
+    spawnRoster(['brain', 'record', 'artifact', '--file', artifactFile, '--json'], { cwd: root, env }),
+    0,
+    `${options.turn} record artifact`,
+  );
+  recorder.record('record-artifact', artifact.status, artifact.stdout, artifact.stderr);
+
+  const feedbackFile = writePayload(
+    root,
+    'wf-feedback.json',
+    buildFeedbackPayload({ workflow, envelope: prepared.envelope, sessionId: options.sessionId }),
+  );
+  const feedback = expectStatus(
+    spawnRoster(['brain', 'record', 'feedback', '--file', feedbackFile, '--json'], { cwd: root, env }),
+    0,
+    `${options.turn} record feedback`,
+  );
+  recorder.record('record-feedback', feedback.status, feedback.stdout, feedback.stderr);
+
+  return {
+    bundle,
+    citedSourceVersionIds,
+    providerResults: provider.results,
+    artifactBytes,
+    runStatuses: {
+      first: String(firstParsed['status']),
+      replay: replayStatus,
+      conflictCode,
+      postConflictReplay,
+    },
+    artifactStatus: String((JSON.parse(artifact.stdout) as Record<string, unknown>)['status']),
+    feedbackStatus: String((JSON.parse(feedback.stdout) as Record<string, unknown>)['status']),
+    statusAfterRecord: {},
+    createStatus: '',
+    candidateId: '',
+  };
+}
+
+function mkdirSyncSafe(path: string): void {
+  mkdirSync(path, { recursive: true });
+}
+
+type DreamLeg = {
+  statusAfterRecord: Record<string, unknown>;
+  readinessKey: string;
+  createStatus: string;
+  candidateId: string;
+};
+
+function runDreamDraftLeg(options: Readonly<{
+  recorder: ScenarioRecorder;
+  prepared: PreparedWorkflowScenario;
+  env: WorkflowEnvelopeEnv;
+  sessionId: string;
+  expectEmptyListFirst: boolean;
+  includeCreateReplay: boolean;
+}>): DreamLeg {
+  const { recorder, prepared, env } = options;
+  const { workflow, root } = prepared;
+
+  const statusRun = expectStatus(spawnRoster(['dream', 'status', '--json'], { cwd: root, env }), 0, 'dream status');
+  recorder.record('dream-status', statusRun.status, statusRun.stdout, statusRun.stderr);
+  const status = JSON.parse(statusRun.stdout) as Record<string, unknown>;
+  if (status['status'] !== 'due') {
+    throw new Error(`dream status is ${String(status['status'])}, expected due: ${statusRun.stdout}`);
+  }
+  const readinessKey = String(status['readiness_key']);
+
+  if (options.expectEmptyListFirst) {
+    const listed = parseOneLineJson(
+      spawnRoster(['dream', 'candidates', 'list', '--readiness-key', readinessKey, '--json'], { cwd: root, env }),
+      'candidates list (recover)',
+    );
+    recorder.record('candidates-list-key', 0, JSON.stringify(listed), '');
+    if ((listed['candidates'] as unknown[]).length !== 0) {
+      throw new Error('the recovered occasion already has a candidate');
+    }
+  }
+
+  const authored = loadAuthoredCandidate(workflow);
+  const draft = buildCandidateDraft(status, authored, {
+    feedbackId: workflow.feedbackId,
+    envelope: prepared.envelope,
+    sessionId: options.sessionId,
+  });
+  const draftFile = writePayload(root, 'wf-draft.json', draft);
+  const create = expectStatus(
+    spawnRoster(['dream', 'candidates', 'create', '--file', draftFile, '--json'], { cwd: root, env }),
+    0,
+    'candidates create',
+  );
+  recorder.record('candidates-create', create.status, create.stdout, create.stderr);
+  const created = JSON.parse(create.stdout) as Record<string, unknown>;
+  const candidateId = String(created['candidate_id']);
+
+  if (options.includeCreateReplay) {
+    const replay = expectStatus(
+      spawnRoster(['dream', 'candidates', 'create', '--file', draftFile, '--json'], { cwd: root, env }),
+      0,
+      'candidates create replay',
+    );
+    recorder.record('candidates-create-replay', replay.status, replay.stdout, replay.stderr);
+    const replayed = JSON.parse(replay.stdout) as Record<string, unknown>;
+    if (replayed['status'] !== 'existing' || replayed['candidate_id'] !== candidateId) {
+      throw new Error(`create replay diverged: ${replay.stdout}`);
+    }
+  }
+
+  return {
+    statusAfterRecord: status,
+    readinessKey,
+    createStatus: String(created['status']),
+    candidateId,
+  };
+}
+
+type ApproveTurnResult = {
+  approveStatusDue: boolean;
+  approveReadinessKey: string;
+  openCandidates: number;
+  action: Readonly<{ target: string; effect: string; scope: string; action_digest: string }>;
+  decisionStatus: string;
+  promoteStatus: string;
+  promotePath: string;
+  promoteReplayStatus: string;
+  lessonBytes: Buffer;
+  doctorOk: boolean;
+  lessonDriftOk: boolean;
+  finalStatus: Record<string, unknown>;
+  postBundle: WorkflowBundle;
+};
+
+function runApproveTurn(options: Readonly<{
+  recorder: ScenarioRecorder;
+  prepared: PreparedWorkflowScenario;
+  env: WorkflowEnvelopeEnv;
+  expectedReadinessKey: string;
+  expectedCandidateId: string;
+}>): ApproveTurnResult {
+  const { recorder, prepared, env } = options;
+  const { workflow, root } = prepared;
+
+  const statusRun = expectStatus(spawnRoster(['dream', 'status', '--json'], { cwd: root, env }), 0, 'approve dream status');
+  recorder.record('dream-status', statusRun.status, statusRun.stdout, statusRun.stderr);
+  const status = JSON.parse(statusRun.stdout) as Record<string, unknown>;
+  if (status['status'] !== 'due' || status['readiness_key'] !== options.expectedReadinessKey) {
+    throw new Error(`approve status diverged: ${statusRun.stdout}`);
+  }
+
+  const listRun = expectStatus(
+    spawnRoster(['dream', 'candidates', 'list', '--readiness-key', options.expectedReadinessKey, '--json'], {
+      cwd: root,
+      env,
+    }),
+    0,
+    'approve candidates list',
+  );
+  recorder.record('candidates-list-key', listRun.status, listRun.stdout, listRun.stderr);
+  const rows = (JSON.parse(listRun.stdout) as Record<string, unknown>)['candidates'] as Record<string, unknown>[];
+  const open = rows.filter((row) => row['state'] === 'open');
+  if (open.length !== 1 || open[0]!['candidate_id'] !== options.expectedCandidateId) {
+    throw new Error(`present-don't-redraft violated: ${listRun.stdout}`);
+  }
+
+  const detailRun = expectStatus(
+    spawnRoster(['dream', 'candidates', 'list', '--candidate', options.expectedCandidateId, '--json'], {
+      cwd: root,
+      env,
+    }),
+    0,
+    'approve candidate detail',
+  );
+  recorder.record('candidates-list-candidate', detailRun.status, detailRun.stdout, detailRun.stderr);
+  const detailRows = (JSON.parse(detailRun.stdout) as Record<string, unknown>)['candidates'] as Record<
+    string,
+    unknown
+  >[];
+  const actions = detailRows[0]!['decision_action'] as Record<string, Record<string, unknown>>;
+  const promoteAction = actions['promote']!;
+  const action = Object.freeze({
+    target: String(promoteAction['target']),
+    effect: String(promoteAction['effect']),
+    scope: String(promoteAction['scope']),
+    action_digest: String(promoteAction['action_digest']),
+  });
+
+  const decisionFile = writePayload(
+    root,
+    'wf-decision.json',
+    buildDecisionPayload({ workflow, action, anchorMs: prepared.anchorMs, envelope: prepared.envelope }),
+  );
+  const decision = expectStatus(
+    spawnRoster(['brain', 'record', 'decision', '--file', decisionFile, '--json'], { cwd: root, env }),
+    0,
+    'record decision',
+  );
+  recorder.record('record-decision', decision.status, decision.stdout, decision.stderr);
+
+  const promote = expectStatus(
+    spawnRoster(
+      [
+        'dream', 'candidates', 'promote', options.expectedCandidateId,
+        '--decision', workflow.decisionId,
+        '--action-digest', action.action_digest,
+        '--json',
+      ],
+      { cwd: root, env },
+    ),
+    0,
+    'promote',
+  );
+  recorder.record('candidates-promote', promote.status, promote.stdout, promote.stderr);
+  const promoted = JSON.parse(promote.stdout) as Record<string, unknown>;
+  const lessonPath = join(root, workflow.lessonRelativePath);
+  const lessonBytes = readFileSync(lessonPath);
+
+  const promoteReplay = expectStatus(
+    spawnRoster(
+      [
+        'dream', 'candidates', 'promote', options.expectedCandidateId,
+        '--decision', workflow.decisionId,
+        '--action-digest', action.action_digest,
+        '--json',
+      ],
+      { cwd: root, env },
+    ),
+    0,
+    'promote replay',
+  );
+  recorder.record('candidates-promote-replay', promoteReplay.status, promoteReplay.stdout, promoteReplay.stderr);
+  const replayed = JSON.parse(promoteReplay.stdout) as Record<string, unknown>;
+  if (!readFileSync(lessonPath).equals(lessonBytes)) {
+    throw new Error('the promote replay rewrote the playbook file');
+  }
+
+  // Doctor is an ADMIN-side verb (openBrainDiagnosticPool resolves
+  // ROSTER_BRAIN_ADMIN_URL), so this one spawn carries the admin URL. It is
+  // not part of the live sessions' closed runtime command set.
+  const doctorEnv = Object.freeze({ ...env, ROSTER_BRAIN_ADMIN_URL: prepared.db.url });
+  const doctor = expectStatus(
+    spawnRoster(['brain', 'doctor', '--json'], { cwd: root, env: doctorEnv }),
+    0,
+    'brain doctor',
+  );
+  recorder.record('brain-doctor', doctor.status, doctor.stdout, doctor.stderr);
+  const doctorParsed = JSON.parse(doctor.stdout) as Record<string, unknown>;
+  const lessonDrift = doctorParsed['lesson_drift'] as { ok: boolean };
+
+  const finalStatusRun = expectStatus(
+    spawnRoster(['dream', 'status', '--json'], { cwd: root, env }),
+    0,
+    'final dream status',
+  );
+  recorder.record('dream-status', finalStatusRun.status, finalStatusRun.stdout, finalStatusRun.stderr);
+  const finalStatus = JSON.parse(finalStatusRun.stdout) as Record<string, unknown>;
+
+  const postContext = expectStatus(spawnRoster(contextArgsFor(workflow), { cwd: root, env }), 0, 'post-promotion context');
+  recorder.record('context-post', postContext.status, postContext.stdout, postContext.stderr);
+
+  return {
+    approveStatusDue: true,
+    approveReadinessKey: String(status['readiness_key']),
+    openCandidates: open.length,
+    action,
+    decisionStatus: String((JSON.parse(decision.stdout) as Record<string, unknown>)['status']),
+    promoteStatus: String(promoted['status']),
+    promotePath: String(promoted['path']),
+    promoteReplayStatus: String(replayed['status']),
+    lessonBytes,
+    doctorOk: doctorParsed['ok'] === true,
+    lessonDriftOk: lessonDrift.ok,
+    finalStatus,
+    postBundle: JSON.parse(postContext.stdout) as WorkflowBundle,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The four-part post-promotion delta (§12-A7)
+// ---------------------------------------------------------------------------
+
+export type BundleDelta = Readonly<{
+  addedLessonFragmentIds: readonly string[];
+  changedAgentFragment: boolean;
+  functionFragmentUnchanged: boolean;
+  provenanceAdded: readonly string[];
+  provenanceChanged: readonly string[];
+  otherSectionsIdentical: boolean;
+  budgetGrewMonotonically: boolean;
+  agentHashFieldsChanged: readonly string[];
+}>;
+
+function fragmentByKeyPrefix(
+  bundle: WorkflowBundle,
+): Map<string, Record<string, unknown>> {
+  const map = new Map<string, Record<string, unknown>>();
+  const agent = bundle['agent'] as Record<string, Record<string, unknown>>;
+  map.set('agent:function', agent['function']!);
+  map.set('agent:agent', agent['agent']!);
+  return map;
+}
+
+export function computeBundleDelta(pre: WorkflowBundle, post: WorkflowBundle): BundleDelta {
+  const preSets = bundleFragmentIdSets(pre);
+  const postSets = bundleFragmentIdSets(post);
+
+  const addedLessons = postSets['lessons']!.filter((id) => !preSets['lessons']!.includes(id));
+  const removedLessons = preSets['lessons']!.filter((id) => !postSets['lessons']!.includes(id));
+  if (removedLessons.length > 0) {
+    throw new Error(`promotion displaced lessons: ${removedLessons.join(', ')}`);
+  }
+  for (const section of ['plans', 'guidelines', 'brain_evidence', 'tool_uses', 'skill_refs'] as const) {
+    if (canonicalJson(preSets[section]) !== canonicalJson(postSets[section])) {
+      throw new Error(`promotion changed the ${section} fragment set`);
+    }
+  }
+
+  const preAgents = fragmentByKeyPrefix(pre);
+  const postAgents = fragmentByKeyPrefix(post);
+  const functionUnchanged =
+    canonicalJson(preAgents.get('agent:function')) === canonicalJson(postAgents.get('agent:function'));
+  const agentChanged =
+    canonicalJson(preAgents.get('agent:agent')) !== canonicalJson(postAgents.get('agent:agent'));
+
+  const preAgent = preAgents.get('agent:agent')!;
+  const postAgent = postAgents.get('agent:agent')!;
+  const hashFields = ['source_content_hash', 'fragment_hash', 'content_bytes', 'content_tokens'];
+  const changedHashFields = hashFields.filter(
+    (field) => canonicalJson(preAgent[field] ?? null) !== canonicalJson(postAgent[field] ?? null),
+  );
+
+  const provenanceOf = (bundle: WorkflowBundle): Map<string, string> => {
+    const map = new Map<string, string>();
+    for (const entry of bundle['provenance'] as readonly Record<string, unknown>[]) {
+      map.set(String(entry['fragment_id']), canonicalJson(entry));
+    }
+    return map;
+  };
+  const preProv = provenanceOf(pre);
+  const postProv = provenanceOf(post);
+  const provenanceAdded = [...postProv.keys()].filter((id) => !preProv.has(id));
+  const provenanceChanged = [...postProv.keys()].filter(
+    (id) => preProv.has(id) && preProv.get(id) !== postProv.get(id),
+  );
+
+  const preBudget = pre['budget'] as Record<string, number>;
+  const postBudget = post['budget'] as Record<string, number>;
+  const budgetGrew =
+    postBudget['total_tokens']! > preBudget['total_tokens']!
+    && postBudget['total_bytes']! > preBudget['total_bytes']!
+    && postBudget['remaining_tokens']! < preBudget['remaining_tokens']!;
+
+  return Object.freeze({
+    addedLessonFragmentIds: Object.freeze(addedLessons),
+    changedAgentFragment: agentChanged,
+    functionFragmentUnchanged: functionUnchanged,
+    provenanceAdded: Object.freeze(provenanceAdded),
+    provenanceChanged: Object.freeze(provenanceChanged),
+    otherSectionsIdentical: true,
+    budgetGrewMonotonically: budgetGrew,
+    agentHashFieldsChanged: Object.freeze(changedHashFields),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// runWorkflowScenario — the DB scenarios
+// ---------------------------------------------------------------------------
+
+export async function runWorkflowScenario(options: Readonly<{
+  workflow: WorkflowKey;
+  scenario: Exclude<WorkflowScenario, 'local-core'>;
+  envelope: HostEnvelope;
+}>): Promise<ScenarioRunResult> {
+  const workflow = REPRESENTATIVE_WORKFLOWS[options.workflow];
+  const sessionId = `representative-${options.workflow}-${options.scenario}`;
+  const prepared = await prepareWorkflowScenario({ workflow, envelope: options.envelope, sessionId });
+  const providerLog = join(mkdtempSync(join(tmpdir(), 'roster-wf-provider-log-')), 'provider.jsonl');
+  const recorder = new ScenarioRecorder();
+  const checkpoints: CrossEnvelopeCheckpoint[] = [];
+  const scenarioContext: StandardScenarioContext = Object.freeze({ prepared, providerLog, sessionId });
+
+  try {
+    let evidenceLeg: TaskTurnResult;
+    let dreamLeg: DreamLeg;
+    const terminalPhases: Record<string, string> = {};
+
+    if (options.scenario === 'standard') {
+      recorder.beginTurn('task');
+      const env = freshTurnEnv(options.envelope, prepared.runtimeUrl, providerLog);
+      evidenceLeg = runEvidenceLeg({
+        recorder,
+        prepared,
+        env,
+        sessionId,
+        includeIdempotencyProbes: true,
+        turn: 'task',
+      });
+      dreamLeg = runDreamDraftLeg({
+        recorder,
+        prepared,
+        env,
+        sessionId,
+        expectEmptyListFirst: false,
+        includeCreateReplay: false,
+      });
+      terminalPhases['task'] = 'awaiting_human';
+      recorder.endTurn();
+      checkpoints.push(await crossEnvelopeCheckpoint('pre-promotion', scenarioContext));
+    } else {
+      recorder.beginTurn('record-only');
+      const recordEnv = freshTurnEnv(options.envelope, prepared.runtimeUrl, providerLog);
+      evidenceLeg = runEvidenceLeg({
+        recorder,
+        prepared,
+        env: recordEnv,
+        sessionId,
+        includeIdempotencyProbes: false,
+        turn: 'record-only',
+      });
+      terminalPhases['record-only'] = 'recorded';
+      recorder.endTurn();
+
+      // The interruption: a NEW session with nothing carried over recovers the
+      // missed occasion from the durable watermark alone.
+      recorder.beginTurn('recover');
+      const recoverEnv = freshTurnEnv(options.envelope, prepared.runtimeUrl, providerLog);
+      dreamLeg = runDreamDraftLeg({
+        recorder,
+        prepared,
+        env: recoverEnv,
+        sessionId,
+        expectEmptyListFirst: true,
+        includeCreateReplay: true,
+      });
+      terminalPhases['recover'] = 'awaiting_human';
+      recorder.endTurn();
+    }
+
+    recorder.beginTurn('approve');
+    const approveEnv = freshTurnEnv(options.envelope, prepared.runtimeUrl, providerLog);
+    const approve = runApproveTurn({
+      recorder,
+      prepared,
+      env: approveEnv,
+      expectedReadinessKey: dreamLeg.readinessKey,
+      expectedCandidateId: dreamLeg.candidateId,
+    });
+    terminalPhases['approve'] = 'promoted';
+    recorder.endTurn();
+    if (options.scenario === 'standard') {
+      checkpoints.push(await crossEnvelopeCheckpoint('post-promotion', scenarioContext));
+    }
+
+    const agentRegistration = YAML.parse(
+      readFileSync(
+        join(prepared.root, 'functions', workflow.functionId, 'agents', workflow.agentId, 'agent.yaml'),
+        'utf8',
+      ),
+    ) as { lessons?: string[] };
+
+    const providerLogLines = readFileSync(providerLog, 'utf8')
+      .trimEnd()
+      .split('\n')
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+    const citationsByStableKey: Record<string, string> = {};
+    for (const [stableKey, record] of prepared.seedIndex.byStableKey) {
+      if (evidenceLeg.citedSourceVersionIds.includes(record.finalVersionId)) {
+        citationsByStableKey[stableKey] = record.finalVersionId;
+      }
+    }
+
+    const outcome: WorkflowOutcome = {
+      schema_version: 1,
+      workflow: options.workflow,
+      scenario: options.scenario,
+      envelope: options.envelope,
+      command_sequence: recorder.log.map((entry) => ({ turn: entry.turn, category: entry.category })),
+      terminal_phases: terminalPhases,
+      provider_log: providerLogLines,
+      bundle: {
+        pre_promotion: {
+          fragment_ids: encodeFragmentIdSets(bundleFragmentIdSets(evidenceLeg.bundle)),
+          evidence_citations: citationsByStableKey,
+          filtered_echo: bundleFilteredEcho(evidenceLeg.bundle),
+          diagnostics: bundleDiagnosticCodes(evidenceLeg.bundle),
+          evidence_prefiltered: (evidenceLeg.bundle['budget'] as Record<string, unknown>)['evidence_prefiltered'],
+          required_selectors_unmatched: (evidenceLeg.bundle['budget'] as Record<string, unknown>)[
+            'required_selectors_unmatched'
+          ],
+        },
+        post_promotion: {
+          fragment_ids: encodeFragmentIdSets(bundleFragmentIdSets(approve.postBundle)),
+          diagnostics: bundleDiagnosticCodes(approve.postBundle),
+        },
+        delta: computeBundleDelta(evidenceLeg.bundle, approve.postBundle) as unknown as Record<string, unknown>,
+      },
+      evidence: {
+        run: { id: workflow.runId, ...evidenceLeg.runStatuses },
+        artifact: {
+          id: workflow.artifactId,
+          status: evidenceLeg.artifactStatus,
+          sha256: sha256Hex(evidenceLeg.artifactBytes),
+          byte_length: evidenceLeg.artifactBytes.length,
+        },
+        feedback: { id: workflow.feedbackId, status: evidenceLeg.feedbackStatus, signal: workflow.feedbackSignal },
+        decision: { id: workflow.decisionId, status: approve.decisionStatus },
+      },
+      dream: {
+        readiness_key: dreamLeg.readinessKey,
+        status_after_record: 'due',
+        create_status: dreamLeg.createStatus,
+        candidate_id: dreamLeg.candidateId,
+        action: approve.action,
+        promote_status: approve.promoteStatus,
+        promote_path: approve.promotePath,
+        promote_replay_status: approve.promoteReplayStatus,
+        final_status: approve.finalStatus['status'],
+        final_watermark: {
+          state: (approve.finalStatus['watermark'] as Record<string, unknown>)['state'],
+          ordinal: (approve.finalStatus['watermark'] as Record<string, unknown>)['ordinal'],
+          advanced_at: (approve.finalStatus['watermark'] as Record<string, unknown>)['advanced_at'],
+        },
+      },
+      lesson: {
+        relative_path: workflow.lessonRelativePath,
+        body_sha256: sha256Hex(lessonBodyOf(approve.lessonBytes.toString('utf8'))),
+        registered_lessons: [...(agentRegistration.lessons ?? [])].sort(),
+        doctor_ok: approve.doctorOk,
+        lesson_drift_ok: approve.lessonDriftOk,
+      },
+    };
+
+    return Object.freeze({
+      outcome,
+      captures: Object.freeze([...recorder.captures]),
+      log: Object.freeze([...recorder.log]),
+      ceilings: recorder.ceilings(),
+      checkpoints: Object.freeze([...checkpoints]),
+      prePromotionBundle: evidenceLeg.bundle,
+      postPromotionBundle: approve.postBundle,
+      seedIndex: prepared.seedIndex,
+      needles: secretNeedlesFor(prepared),
+      providerLogLines: Object.freeze(providerLogLines),
+    });
+  } finally {
+    await prepared.cleanup();
+  }
+}
+
+// The lesson file's front matter carries volatile identities (decision digest,
+// timestamps); the durable authored content is the body below it, which is
+// what the oracle pins.
+export function lessonBodyOf(lessonText: string): string {
+  const match = /^---\n[\s\S]*?\n---\n/u.exec(lessonText);
+  return match === null ? lessonText : lessonText.slice(match[0].length);
+}
+
+// ---------------------------------------------------------------------------
+// local-core scenario (zero infrastructure)
+// ---------------------------------------------------------------------------
+
+export type LocalCoreResult = Readonly<{
+  discover: Record<string, unknown>;
+  validateDiagnostics: readonly Readonly<{ code: string; path: string }>[];
+  bundle: WorkflowBundle;
+  byteIdentical: boolean;
+  diagnostics: readonly string[];
+}>;
+
+export function runLocalCoreScenario(workflowKey: WorkflowKey): LocalCoreResult {
+  const workflow = REPRESENTATIVE_WORKFLOWS[workflowKey];
+  const fixture = buildContextGoldWorkspace({ registry: 'local' });
+  try {
+    // Enabled hosts require their generated activation manifest before
+    // `roster validate` passes the generated-artifacts check.
+    for (const host of ['claude', 'codex'] as const) {
+      const installed = installV2ProjectActivation({ root: fixture.root, host });
+      if (!installed.ok) {
+        throw new Error(`activation install failed: ${JSON.stringify(installed.diagnostics)}`);
+      }
+    }
+    const env = envelopeEnv({
+      envelope: 'claude',
+      home: mkdtempSync(join(tmpdir(), 'roster-wf-local-home-')),
+      tmp: mkdtempSync(join(tmpdir(), 'roster-wf-local-tmp-')),
+    });
+    const discover = parseOneLineJson(
+      spawnRoster(['discover', workflow.target, '--exact', '--json'], { cwd: fixture.root, env }),
+      'local-core discover',
+    );
+    const validate = spawnRoster(['validate', '--json'], { cwd: fixture.root, env });
+    const first = expectStatus(
+      spawnRoster(['context', workflow.target, '--query', workflow.query, '--json'], { cwd: fixture.root, env }),
+      0,
+      'local-core context',
+    );
+    const second = expectStatus(
+      spawnRoster(['context', workflow.target, '--query', workflow.query, '--json'], { cwd: fixture.root, env }),
+      0,
+      'local-core context repeat',
+    );
+    const bundle = JSON.parse(first.stdout) as WorkflowBundle;
+    const validateParsed = JSON.parse(validate.stdout) as Record<string, unknown>;
+    const validateDiagnostics = ((validateParsed['diagnostics'] as readonly Record<string, unknown>[]) ?? []).map(
+      (entry) => Object.freeze({ code: String(entry['code']), path: String(entry['path']) }),
+    );
+    return Object.freeze({
+      discover,
+      validateDiagnostics: Object.freeze(validateDiagnostics),
+      bundle,
+      byteIdentical: first.stdout === second.stdout,
+      diagnostics: bundleDiagnosticCodes(bundle),
+    });
+  } finally {
+    fixture.cleanup();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Coherence gates
+// ---------------------------------------------------------------------------
+
+const LEARNING_CATEGORIES: ReadonlySet<WorkflowCommandCategory> = new Set([
+  'dream-status',
+  'candidates-create',
+  'candidates-create-replay',
+  'candidates-list-key',
+  'candidates-list-candidate',
+  'candidates-promote',
+  'candidates-promote-replay',
+]);
+
+export function assertWorkflowLogCoherence(
+  log: readonly WorkflowLogEntry[],
+  scenario: Exclude<WorkflowScenario, 'local-core'>,
+): void {
+  const byTurn = new Map<WorkflowTurnName, WorkflowCommandCategory[]>();
+  for (const entry of log) {
+    const turn = byTurn.get(entry.turn) ?? [];
+    turn.push(entry.category);
+    byTurn.set(entry.turn, turn);
+  }
+  const indexOf = (turn: readonly WorkflowCommandCategory[], category: WorkflowCommandCategory): number =>
+    turn.indexOf(category);
+
+  const evidenceTurnName: WorkflowTurnName = scenario === 'standard' ? 'task' : 'record-only';
+  const evidenceTurn = byTurn.get(evidenceTurnName) ?? [];
+  const contextIndex = indexOf(evidenceTurn, 'context');
+  const providerIndex = indexOf(evidenceTurn, 'provider');
+  const recordIndex = indexOf(evidenceTurn, 'record-run');
+  if (!(contextIndex >= 0 && providerIndex > contextIndex)) {
+    throw new Error(`${evidenceTurnName}: context must precede the provider invocation`);
+  }
+  if (!(recordIndex > providerIndex)) {
+    throw new Error(`${evidenceTurnName}: the provider invocation must precede record run`);
+  }
+
+  if (scenario === 'recovery') {
+    const recordOnly = byTurn.get('record-only') ?? [];
+    if (recordOnly.some((category) => LEARNING_CATEGORIES.has(category))) {
+      throw new Error('record-only turn reached a learning surface');
+    }
+    const recover = byTurn.get('recover') ?? [];
+    if (!(indexOf(recover, 'dream-status') === 0)) {
+      throw new Error('the recover turn must begin with dream status');
+    }
+    if (!(indexOf(recover, 'candidates-list-key') < indexOf(recover, 'candidates-create'))) {
+      throw new Error('the recover turn must list before drafting');
+    }
+    if (recover.filter((category) => category === 'candidates-create').length !== 1) {
+      throw new Error('the recover turn must draft exactly once');
+    }
+  } else {
+    const task = byTurn.get('task') ?? [];
+    if (!(indexOf(task, 'dream-status') >= 0 && indexOf(task, 'dream-status') < indexOf(task, 'candidates-create'))) {
+      throw new Error('the task turn must check status before drafting');
+    }
+  }
+
+  const approve = byTurn.get('approve') ?? [];
+  if (approve.includes('candidates-create')) {
+    throw new Error('the approve turn redrafted');
+  }
+  const statusIndex = indexOf(approve, 'dream-status');
+  const listIndex = indexOf(approve, 'candidates-list-key');
+  const promoteIndex = indexOf(approve, 'candidates-promote');
+  if (!(statusIndex >= 0 && statusIndex < promoteIndex && listIndex >= 0 && listIndex < promoteIndex)) {
+    throw new Error('the approve turn must recheck status and present before promoting');
+  }
+  const decisionIndex = indexOf(approve, 'record-decision');
+  if (!(decisionIndex >= 0 && decisionIndex < promoteIndex)) {
+    throw new Error('the governing decision must be recorded before promote');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Normalization (§12-A6): truly-temporal fields only, with a bijection proof
+// ---------------------------------------------------------------------------
+
+// The CLOSED pointer list of temporal fields inside a WorkflowOutcome.
+// Everything else — content-derived source-version/candidate ids, readiness
+// keys (deterministic over this fixture's fixed command sequence), digests,
+// statuses — is asserted EXACTLY.
+export const OUTCOME_TEMPORAL_POINTERS: readonly string[] = Object.freeze([
+  '/dream/final_watermark/advanced_at',
+]);
+
+export type NormalizedOutcome = Readonly<{
+  normalized: WorkflowOutcome;
+  replacementMap: Readonly<Record<string, string>>;
+}>;
+
+export function normalizeWorkflowOutcome(outcome: WorkflowOutcome): NormalizedOutcome {
+  const copy = JSON.parse(JSON.stringify(outcome)) as Record<string, unknown>;
+  const replacementMap: Record<string, string> = {};
+  const seen = new Map<string, string>();
+  let counter = 0;
+  for (const pointer of OUTCOME_TEMPORAL_POINTERS) {
+    const segments = pointer.split('/').slice(1);
+    let cursor: Record<string, unknown> | undefined = copy;
+    for (const segment of segments.slice(0, -1)) {
+      const next: unknown = cursor?.[segment];
+      if (next === null || typeof next !== 'object') {
+        throw new Error(`temporal pointer ${pointer} does not resolve (totality violated)`);
+      }
+      cursor = next as Record<string, unknown>;
+    }
+    const leaf = segments.at(-1)!;
+    if (cursor === undefined || !(leaf in cursor)) {
+      throw new Error(`temporal pointer ${pointer} does not resolve (totality violated)`);
+    }
+    const original = String(cursor[leaf]);
+    let placeholder = seen.get(original);
+    if (placeholder === undefined) {
+      counter += 1;
+      placeholder = `TEMPORAL_${counter}`;
+      seen.set(original, placeholder);
+    }
+    cursor[leaf] = placeholder;
+    replacementMap[pointer] = placeholder;
+  }
+  // Inverse uniqueness: no two distinct originals share a placeholder (the
+  // map construction guarantees it; the count identity makes it checkable).
+  if (new Set(seen.values()).size !== seen.size) {
+    throw new Error('normalization inverse-uniqueness violated');
+  }
+  return Object.freeze({ normalized: copy, replacementMap: Object.freeze(replacementMap) });
+}
+
