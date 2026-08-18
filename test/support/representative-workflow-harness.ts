@@ -774,6 +774,9 @@ export async function prepareWorkflowScenario(options: Readonly<{
   workflow: RepresentativeWorkflow;
   envelope: HostEnvelope;
   sessionId: string;
+  // The scenario anchor is injectable so the attestation freshness verifier
+  // can re-derive the exact prep state a live run recorded (§15-D2(ii)).
+  anchorMs?: number;
 }>): Promise<PreparedWorkflowScenario> {
   const { workflow, envelope } = options;
   const fixture = buildContextGoldWorkspace({ registry: 'brain' });
@@ -865,7 +868,7 @@ export async function prepareWorkflowScenario(options: Readonly<{
     byStableKey.set(seed.stableKey, { finalVersionId, revisions });
   }
 
-  const anchorMs = Date.now();
+  const anchorMs = options.anchorMs ?? Date.now();
   // Prior evidence arrives over the SAME CLI surface a host would use.
   for (let index = 0; index < workflow.priorRunIds.length; index++) {
     const payload = buildPriorRunPayload(workflow, index, anchorMs, envelope, options.sessionId);

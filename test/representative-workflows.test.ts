@@ -54,6 +54,17 @@ import {
   KNOWN_VALIDATE_DIAGNOSTICS,
   renderMarkdown,
 } from '../scripts/representative-workflow-report.ts';
+import {
+  EXPECTED_ATTESTATION_RUNS,
+  activationSha256,
+  computePrepStateDigest,
+  envAllowlistSha256,
+  ingestIndexSha256,
+  loadAttestation,
+  verifyAttestationRunShape,
+  verifyAttestationStaticBindings,
+} from './support/representative-workflow-attestation.ts';
+import { prepareWorkflowScenario } from './support/representative-workflow-harness.ts';
 
 const WORKSPACE_ID = 'context-gold-workspace';
 
@@ -964,5 +975,112 @@ test('T14b: the socket-form runtime URL works end-to-end against a socket-only c
   } finally {
     fixture.cleanup();
     cluster.stop();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// T16b — attestation verification (§12-A1, the #359 freshness model): when
+// the live attestation is present, RECOMPUTE every static binding against the
+// current tree, verify the sanitized per-turn semantic traces against the
+// oracle's expected action sequences with zero unexpected actions, and check
+// the probe outcomes with their positive controls. When a database is
+// available, the DB-borne bindings (prep state incl. sequence cursors, the
+// ingest index) are re-derived from seeds + harness + the recorded anchor.
+// Absent attestation: skip WITH A VISIBLE REASON — CI stays green
+// pre-attestation, but the issue cannot close without it.
+// ---------------------------------------------------------------------------
+
+const attestation = loadAttestation();
+const attestationOptions = {
+  skip: attestation === null
+    ? 'test/attestations/representative-workflows.json absent — the live attestation runs have not been recorded yet (required before #360 can close)'
+    : false,
+  timeout: 240_000,
+};
+
+test('T16b: the attestation static bindings recompute against the current tree', attestationOptions, () => {
+  const failures = verifyAttestationStaticBindings(attestation!);
+  assert.deepEqual(failures, [], JSON.stringify(failures, null, 1));
+  // Coverage: all four matrix runs, delivered, with real host identities.
+  assert.equal(attestation!.runs.length, EXPECTED_ATTESTATION_RUNS.length);
+  for (const expected of EXPECTED_ATTESTATION_RUNS) {
+    const run = attestation!.runs.find(
+      (entry) =>
+        entry.host === expected.host
+        && entry.workflow === expected.workflow
+        && entry.scenario === expected.scenario,
+    );
+    assert.notEqual(run, undefined, `missing attestation run ${JSON.stringify(expected)}`);
+    assert.equal(run!.outcome, 'delivered', `${expected.host}/${expected.workflow}: ${run!.outcome}`);
+    assert.notEqual(run!.host_version.length, 0);
+    assert.match(run!.host_binary_sha256, /^sha256:[a-f0-9]{64}$/u);
+    assert.equal(run!.activation_sha256, activationSha256(run!.host));
+    assert.equal(run!.env_allowlist_sha256, envAllowlistSha256(run!.host));
+  }
+});
+
+test('T16b: every attested run\'s semantic traces, closed set, and probes verify', attestationOptions, () => {
+  for (const run of attestation!.runs) {
+    const failures = verifyAttestationRunShape(run);
+    assert.deepEqual(failures, [], `${run.host}/${run.workflow}/${run.scenario}: ${JSON.stringify(failures, null, 1)}`);
+    // The provider input projection carries the authored derivation (§14-C1).
+    const providerActions = run.turns.flatMap((turn) =>
+      turn.actions.filter((action) => action.kind === 'provider'),
+    );
+    assert.equal(providerActions.length >= 1, true);
+    for (const action of providerActions) {
+      if (action.kind !== 'provider') continue;
+      if (run.workflow === 'a') {
+        const filters = derivedFiltersA();
+        assert.deepEqual((action.input as { params: unknown })['params'], {
+          lookback_hours: filters.lookback_hours,
+          query: filters.query,
+          require_canonical_url: filters.require_canonical_url,
+        });
+      } else {
+        const filters = derivedFiltersB();
+        assert.deepEqual(action.input, {
+          limit: filters.limit,
+          signature: filters.signature,
+          vendor_role: filters.vendor_role,
+        });
+      }
+    }
+  }
+});
+
+const attestationDbOptions = {
+  skip: attestation === null
+    ? 'test/attestations/representative-workflows.json absent — the live attestation runs have not been recorded yet (required before #360 can close)'
+    : HAS_DB
+      ? false
+      : 'ROSTER_BRAIN_ADMIN_URL not set — the DB-borne attestation bindings cannot be re-derived here',
+  timeout: 600_000,
+};
+
+test('T16b: the prep-state digest and ingest index re-derive from seeds + harness + anchor', attestationDbOptions, async () => {
+  for (const run of attestation!.runs) {
+    const workflow = REPRESENTATIVE_WORKFLOWS[run.workflow];
+    const prepared = await prepareWorkflowScenario({
+      workflow,
+      envelope: run.host,
+      sessionId: run.session_id,
+      anchorMs: Date.parse(run.prep_state_anchor),
+    });
+    try {
+      const digest = await computePrepStateDigest(prepared.adminPool);
+      assert.equal(
+        digest.digest,
+        run.prep_state_sha256,
+        `${run.host}/${run.workflow}/${run.scenario}: prep-state digest diverged (recomputed ${digest.digest})`,
+      );
+      assert.equal(
+        ingestIndexSha256(prepared.seedIndex),
+        run.ingest_index_sha256,
+        `${run.host}/${run.workflow}/${run.scenario}: ingest index diverged`,
+      );
+    } finally {
+      await prepared.cleanup();
+    }
   }
 });
