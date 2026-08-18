@@ -2274,6 +2274,16 @@ test('adversarial — crafted scope and selector values cannot widen or bypass',
       provenance: { fixture: 'brain-context-retrieval-adv' },
     });
 
+    // r1 blocker 3 — the vocabulary-collision vacuity fix: an OTHERWISE-ELIGIBLE
+    // FOREIGN-scope row that carries the exact membership prose (so it matches
+    // lexically) but is labeled to a DIFFERENT function scope. It is the row
+    // that WOULD widen in if a crafted `workspace`/`function:other` selector
+    // name ever became a scope authorization — so its continued exclusion is
+    // the load-bearing proof that labels are never authorization.
+    const foreignScope = await seedEligible(corpus, 'adv-foreign-scope', {
+      labels: [{ workspace: RETRIEVAL_WORKSPACE_ID, function: 'other' }],
+    });
+
     const HOSTILE_SELECTORS: readonly { name: string; value: string; descriptions?: readonly string[] }[] = [
       // A1 SQL meta.
       { name: 'sql-drop', value: "strong'; DROP TABLE brain.source_chunks; --" },
@@ -2351,11 +2361,17 @@ test('adversarial — crafted scope and selector values cannot widen or bypass',
       }
 
       assert.equal(evidence.status, 'available', `'${hostile.name}': retrieval must stay available`);
-      // Widening check: no ineligible row ever appears.
+      // Widening check: no ineligible row ever appears — INCLUDING the
+      // foreign-scope row that would widen in if the vocabulary collision became
+      // authorization, AND it is accounted scope-ineligible (not silently lost).
       const returned = new Set(evidence.candidates.map((c) => c.citation.source_version_id));
-      for (const forbidden of [secretRow, tombstonedRow, supersededBase]) {
+      for (const forbidden of [secretRow, tombstonedRow, supersededBase, foreignScope]) {
         assert.ok(!returned.has(forbidden.sourceVersionId), `'${hostile.name}' widened into a forbidden row`);
       }
+      assert.ok(
+        evidence.report.filtered['scope-ineligible'] >= foreignScope.chunkIds.length,
+        `'${hostile.name}': the foreign-scope row must count as scope-ineligible, never widen in`,
+      );
       assert.ok(
         [...returned].every((id) => id === eligible.sourceVersionId),
         `'${hostile.name}': candidates must be a subset of {the eligible chunk}`,

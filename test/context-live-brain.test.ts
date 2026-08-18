@@ -387,3 +387,94 @@ test('an identity mismatch stops retrieval without failing the bundle', options,
     await live.cleanup();
   }
 });
+
+// #364 §11-A5 (r1 blocker 3) — the AUTHORED boundary end-to-end over a LIVE
+// Brain: hostile selector descriptions (SQL/tsquery/jsonpath meta) and
+// vocabulary-collision selector NAMES (`workspace`, `current`, `secret`,
+// `label-key`) are planted in the workspace's own plan YAML and driven through
+// the real `roster context` CLI (parse -> registry -> retrieval). The
+// vocabulary-collision vacuity is CLOSED: a foreign-scope row that carries the
+// required membership phrase — the row that WOULD widen in if a crafted label
+// became authorization — is seeded and asserted to stay excluded.
+function foreignScopeLabels(
+  live: LiveWorkspace,
+): readonly { workspace: string; function: string }[] {
+  // In-workspace, but a DIFFERENT function scope than the plan target (gtm).
+  return [{ workspace: live.workspaceId, function: 'other' }];
+}
+
+function plantCraftedSelectors(root: string): void {
+  const planPath = join(root, 'functions/gtm/agents/social-manager/plans/opportunity-discovery.yaml');
+  const doc = YAML.parse(readFileSync(planPath, 'utf8')) as {
+    brain_selectors: Record<string, { description: string; required: boolean }>;
+  };
+  // Keep the two authored selectors (the eligible row matches strong-examples),
+  // ADD kebab-valid vocabulary-collision names with hostile descriptions.
+  doc.brain_selectors['workspace'] = {
+    description: "'; DROP TABLE brain.source_chunks; -- workspace vocabulary collision",
+    required: false,
+  };
+  doc.brain_selectors['current'] = {
+    description: '! & | <-> :* ((unbalanced tsquery soup "dangling',
+    required: false,
+  };
+  doc.brain_selectors['secret'] = {
+    description: '$ ? (@ == "x") || "b" jsonpath meta',
+    required: false,
+  };
+  doc.brain_selectors['label-key'] = {
+    description: 'x UNION SELECT * FROM brain_meta.workspace_identity',
+    required: false,
+  };
+  writeFileSync(planPath, YAML.stringify(doc));
+}
+
+test('authored crafted selectors cannot widen retrieval or leak over a live Brain (acceptance 4, §11-A5)', options, async () => {
+  const live = await liveWorkspace();
+  try {
+    const eligible = await seedEligible(live);
+
+    // The row that WOULD widen in if a crafted `workspace`/`function:other`
+    // label became authorization: it carries the required membership phrase, so
+    // it matches lexically, and its ONLY barrier to inclusion is scope.
+    const foreign = await ingestCorpusSource(live.corpus, {
+      stableKey: 'live-foreign-scope',
+      body: `${REQUIRED_SELECTOR_PHRASE} Foreign-scope evidence. ${EVIDENCE_TEXT}`,
+      labels: [...foreignScopeLabels(live)],
+    });
+
+    plantCraftedSelectors(live.root);
+
+    const context = contextJson(runContext(live.root, live.brainUrl));
+    const evidence = context['brain_evidence'] as readonly Record<string, unknown>[];
+    const versions = new Set(evidence.map((entry) => (
+      (entry['citation'] as Record<string, unknown>)['source_version_id']
+    )));
+    // The in-scope eligible row is still reached (retrieval did not error out).
+    assert.equal(versions.has(eligible.sourceVersionId), true, 'the eligible in-scope row must still be retrieved');
+    // The foreign-scope row stays excluded — a crafted selector NAME colliding
+    // with `workspace` never became a scope authorization.
+    assert.equal(versions.has(foreign.sourceVersionId), false, 'a crafted selector name must not widen a foreign-scope row in');
+    // The foreign row is counted under scope-ineligibility, not silently dropped.
+    const diagnostics = context['diagnostics'] as readonly Record<string, unknown>[];
+    const echo = diagnostics.find((entry) => entry['code'] === 'CONTEXT_EVIDENCE_FILTERED');
+    assert.notEqual(echo, undefined);
+    const filtered = (echo!['details'] as Record<string, unknown>)['filtered'] as Record<string, number>;
+    assert.ok(
+      (filtered['scope-ineligible'] ?? 0) >= foreign.chunkIds.length,
+      'the foreign-scope row must be accounted scope-ineligible',
+    );
+    // The hostile description is AUTHORED policy: it is carried verbatim inside
+    // the plan definition (trust authored-policy) and MUST NOT appear in the
+    // Brain-evidence section, where it would gain evidence authority. The whole
+    // payload is well-formed JSON (contextJson already parsed it) and no SQL
+    // error surfaced.
+    const evidenceText = JSON.stringify(evidence);
+    assert.ok(!evidenceText.includes('DROP TABLE'), 'a hostile authored description must never cross into Brain evidence');
+    assert.ok(!evidenceText.includes('UNION SELECT'), 'a hostile authored description must never cross into Brain evidence');
+    const planText = JSON.stringify(context['plan']);
+    assert.ok(planText.includes('DROP TABLE'), 'the authored description stays carried verbatim in the plan definition');
+  } finally {
+    await live.cleanup();
+  }
+});

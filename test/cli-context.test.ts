@@ -417,6 +417,100 @@ test('context handles authored plan file bytes carrying NUL/control cleanly (acc
   }
 });
 
+// #364 §11-A5 (r1 blocker 3) — the AUTHORED boundary end-to-end: hostile
+// selector IDs and descriptions planted in the workspace's own plan YAML and
+// driven through the real `roster context` CLI (parse -> registry -> bundle).
+// The DB-gated retrieval leg lives in test/context-live-brain.test.ts; the
+// in-process retrieval layer stays the inner proof.
+function rewriteBrainSelectors(root: string, selectorsYaml: string): void {
+  const planPath = join(root, 'functions/gtm/agents/social-manager/plans/opportunity-discovery.yaml');
+  const text = readFileSync(planPath, 'utf8');
+  assert.ok(text.includes('brain_selectors: {}'), 'fixture plan must carry the empty selector catalog');
+  writeFileSync(planPath, text.replace('brain_selectors: {}', selectorsYaml));
+}
+
+test('authored hostile selector IDs are refused end-to-end without echo (acceptance 4, §11-A5)', () => {
+  const hostileIds = [
+    '$ ? (@ == \"x\")', // jsonpath meta
+    "strong'; DROP TABLE brain.source_chunks; --", // SQL meta
+    'x UNION SELECT * FROM brain_meta.workspace_identity', // SQL meta
+    'label_key', // vocabulary collision, invalid kebab (underscore)
+    '../escape', // traversal shape
+    'strong-examples ', // trailing space
+  ];
+  for (const hostileId of hostileIds) {
+    const fx = fixture();
+    try {
+      initializeAgent(fx.root);
+      authorPlan(fx.root);
+      const quoted = JSON.stringify(hostileId);
+      rewriteBrainSelectors(
+        fx.root,
+        `brain_selectors:\n  ${quoted}:\n    description: hostile id probe\n    required: false`,
+      );
+      const result = runCli(fx.root, ['context', 'gtm/social-manager#opportunity-discovery', '--query', 'task', '--json']);
+      assert.equal(result.status, 1, `hostile id ${quoted} must refuse:\n${result.stdout}`);
+      assert.equal(result.stderr, '');
+      const envelope = json(result);
+      assert.equal(envelope['code'], 'PLAN_SCHEMA_INVALID', `hostile id ${quoted}`);
+      assert.ok(
+        !result.stdout.includes('DROP TABLE') && !result.stdout.includes('UNION SELECT') && !result.stdout.includes('@ =='),
+        `the refusal echoed the hostile id ${quoted}`,
+      );
+    } finally {
+      fx.cleanup();
+    }
+  }
+});
+
+test('authored hostile selector DESCRIPTIONS are carried as literal text through the CLI bundle (acceptance 4, §11-A5)', () => {
+  const fx = fixture();
+  try {
+    initializeAgent(fx.root);
+    authorPlan(fx.root);
+    const hostileDescription =
+      "'; DELETE FROM brain.facts WHERE '1'='1 ! & | <-> :* ((unbalanced $ ? (@ == \"x\") || \"b\"";
+    rewriteBrainSelectors(
+      fx.root,
+      `brain_selectors:\n  injection-probe:\n    description: ${JSON.stringify(hostileDescription)}\n    required: false\n  workspace:\n    description: vocabulary collision stays a selector name\n    required: false`,
+    );
+    const result = runCli(fx.root, ['context', 'gtm/social-manager#opportunity-discovery', '--query', 'task', '--json']);
+    const bundle = expectSuccess(result);
+    // The hostile description is authored policy: it appears VERBATIM inside
+    // the plan definition (literal text, trust authored-policy) and nowhere
+    // else in the payload gains new authority from it.
+    const definitions = (bundle['plan'] as { definitions: { content: { brain_selectors: Record<string, { description: string }> } }[] }).definitions;
+    const root = definitions[0]!.content.brain_selectors;
+    assert.equal(root['injection-probe']!.description, hostileDescription, 'the description must be carried byte-identically');
+    assert.ok(Object.hasOwn(root, 'workspace'), 'a vocabulary-collision selector NAME stays an ordinary catalog key');
+    // Hermetic run: Brain evidence stays empty with the NOT_CONFIGURED warning —
+    // nothing about the hostile text changed the trust or evidence shape.
+    assert.deepEqual(bundle['brain_evidence'], []);
+    const diagnostics = bundle['diagnostics'] as { code: string }[];
+    assert.ok(diagnostics.some((d) => d.code === 'BRAIN_NOT_CONFIGURED'));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('an oversized authored selector description refuses via the bounded read, never a crash (acceptance 4, §11-A5)', () => {
+  const fx = fixture();
+  try {
+    initializeAgent(fx.root);
+    authorPlan(fx.root);
+    rewriteBrainSelectors(
+      fx.root,
+      `brain_selectors:\n  injection-probe:\n    description: "${'A'.repeat(2_000_000)}"\n    required: false`,
+    );
+    const result = runCli(fx.root, ['context', 'gtm/social-manager#opportunity-discovery', '--query', 'task', '--json']);
+    assert.equal(result.status, 1);
+    const envelope = json(result);
+    assert.equal(envelope['code'], 'READ_LIMIT_EXCEEDED');
+  } finally {
+    fx.cleanup();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // #352 — the retrieval flag, the awaited command path, and the stable fatal
 // Brain configuration code. `discover`, `scaffold`, and `validate` are held
