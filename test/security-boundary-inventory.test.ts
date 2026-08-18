@@ -170,11 +170,19 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
                 has_table_privilege($1, c.oid, 'TRIGGER') AS t_trigger
            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname IN ('brain', 'brain_evidence', 'brain_meta')
-            AND c.relkind IN ('r', 'p', 'v', 'm')
+            AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
           ORDER BY rel`,
         [fresh.role],
       );
       assert.ok(dml.length > 20, 'the DML matrix must cover the full relation surface');
+      // r2 blocker 1: foreign tables are IN the sweep (relkind 'f') and their
+      // very existence in a Brain schema is a finding — a foreign table is a
+      // remote-write conduit no grant model here can confine.
+      assert.deepEqual(
+        dml.filter((r) => r.relkind === 'f').map((r) => r.rel),
+        [],
+        'no foreign tables may exist in brain/brain_evidence/brain_meta',
+      );
       const insertable = dml.filter((r) => r.c_insert).map((r) => r.rel);
       assert.deepEqual(
         insertable,
@@ -207,14 +215,22 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
         'the runtime role must inherit from no other role',
       );
 
-      const seqUsage = await rows<{ n: string }>(
-        `SELECT sequence_schema || '.' || sequence_name AS n
+      // r2 blocker 1: the full sequence privilege triple. USAGE covers
+      // nextval/currval, SELECT covers currval reads, UPDATE covers nextval AND
+      // setval — the id-spoofing path — so all three are pinned to zero.
+      const seqPrivs = await rows<{ n: string }>(
+        `SELECT sequence_schema || '.' || sequence_name || ':' || priv AS n
            FROM information_schema.sequences
+          CROSS JOIN (VALUES ('USAGE'), ('SELECT'), ('UPDATE')) AS p(priv)
           WHERE sequence_schema IN ('brain', 'brain_evidence', 'brain_meta')
-            AND has_sequence_privilege($1, sequence_schema || '.' || sequence_name, 'USAGE')`,
+            AND has_sequence_privilege($1, sequence_schema || '.' || sequence_name, priv)`,
         [fresh.role],
       );
-      assert.deepEqual(seqUsage, [], 'zero sequence USAGE — id spoofing stays impossible');
+      assert.deepEqual(
+        seqPrivs.map((r) => r.n),
+        [],
+        'zero sequence USAGE/SELECT/UPDATE — nextval, currval, and setval (id spoofing) all unreachable',
+      );
 
       const executable = await rows<{ sig: string; nspname: string }>(
         `SELECT n.nspname, n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS sig
