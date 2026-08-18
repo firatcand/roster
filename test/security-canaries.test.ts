@@ -296,7 +296,7 @@ test('T-CAN-1 — planted canaries never leave their contract channels across CL
     // valid doctor outcome; the envelope must still be a well-formed object.
     drive('doctor', ['doctor', '--json'], { status: [0, 1], json: 'object' });
     drive('review', ['review', '--json'], { status: 0, json: 'array' });
-    const report = drive('run-report', ['run', 'report', '--run', 'r-canary', '--file', reportPath, '--json'], { status: 0, json: 'object' });
+    drive('run-report', ['run', 'report', '--run', 'r-canary', '--file', reportPath, '--json'], { status: 0, json: 'object' });
     const show = drive('run-show', ['run', 'show', 'r-canary', '--json'], { status: 0, json: 'object' });
     drive('run-list', ['run', 'list', '--json'], { status: 0, json: 'object' });
     // Ambient-credential failure path: a Brain-configured workspace whose URL
