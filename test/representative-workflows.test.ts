@@ -10,7 +10,12 @@ import {
   dreamReadinessKey,
 } from '../src/lib/brain/dream-contracts.ts';
 import { normalizeDreamCandidate, type DreamCandidateDraft } from '../src/lib/brain/dream-candidate-contracts.ts';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { HAS_DB } from './brain-helpers.ts';
+import { deriveWorkspaceRuntimeRoleName } from '../src/lib/brain/roles.ts';
+import { buildContextGoldWorkspace } from './fixtures/context-gold-workspace/_setup.ts';
 import { CONTEXT_GOLD_WORKSPACE_SOURCE } from './fixtures/context-gold-workspace/_setup.ts';
 import { REPOSITORY_ROOT } from './support/context-gold.ts';
 import { lintPrivacyArtifacts } from './support/privacy-lint.ts';
@@ -33,8 +38,13 @@ import {
   loadWorkflowSeeds,
   normalizeWorkflowOutcome,
   oraclePathFor,
+  buildPriorRunPayload,
+  createSocketOnlyCluster,
+  envelopeEnv,
+  findPostgresServerBinDir,
   runLocalCoreScenario,
   runWorkflowScenario,
+  spawnRoster,
   sha256Hex,
   type RepresentativeWorkflow,
   type ScenarioRunResult,
@@ -883,5 +893,76 @@ test('T16: the dated manifest parses under schema v1 and its markdown derives fr
     const mdPath = join(docsDir, name.replace(/\.json$/u, '.md'));
     assert.equal(existsSync(mdPath), true, `missing ${mdPath}`);
     assert.equal(readFileSync(mdPath, 'utf8'), renderMarkdown(manifest), `${name}: markdown drifted from its manifest`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// T14b — socket-form runtime URL integration (§15-D1(i); FIRST on the live
+// axis). Proves postgresql://<role>:<pw>@localhost/<db>?host=<socket-dir>
+// end-to-end through the product's own URL path against a SOCKET-ONLY
+// scratch cluster. A refusal anywhere in a Roster layer is a stop-and-report
+// product gap, never an improvised workaround.
+// ---------------------------------------------------------------------------
+
+const socketBinDir = findPostgresServerBinDir();
+const socketOptions = {
+  skip: !HAS_DB
+    ? 'ROSTER_BRAIN_ADMIN_URL not set'
+    : socketBinDir === null
+      ? 'no local PostgreSQL server binaries (initdb/postgres) — the socket-only cluster cannot start'
+      : false,
+  timeout: 240_000,
+};
+
+test('T14b: the socket-form runtime URL works end-to-end against a socket-only cluster', socketOptions, async () => {
+  const cluster = createSocketOnlyCluster();
+  const fixture = buildContextGoldWorkspace({ registry: 'brain' });
+  try {
+    // The cluster is genuinely socket-only with scram-only local auth.
+    assert.equal(cluster.psql('postgres', 'SHOW listen_addresses'), '');
+    const hba = readFileSync(join(cluster.pgdata, 'pg_hba.conf'), 'utf8');
+    const rules = hba.split('\n').filter((line) => line.trim().length > 0 && !line.startsWith('#'));
+    assert.deepEqual(rules, ['local all all scram-sha-256']);
+
+    cluster.psql('postgres', 'CREATE DATABASE wf_socket_probe');
+    const roleName = deriveWorkspaceRuntimeRoleName('context-gold-workspace');
+    const runtimePassword = `Aa0_${randomBytes(32).toString('base64url')}-A1_`;
+    const env = envelopeEnv({
+      envelope: 'claude',
+      home: mkdtempSync(join(tmpdir(), 'roster-wf-sock-home-')),
+      tmp: mkdtempSync(join(tmpdir(), 'roster-wf-sock-tmp-')),
+      brainUrl: cluster.runtimeUrlFor('wf_socket_probe', roleName, runtimePassword),
+      adminUrl: cluster.adminUrlFor('wf_socket_probe'),
+    });
+
+    const init = spawnRoster(['brain', 'init', '--json'], { cwd: fixture.root, env });
+    assert.equal(init.status, 0, `brain init over the socket URL failed: ${init.stdout}${init.stderr}`);
+
+    // A runtime-role verb over the socket: the exact path connect.ts
+    // resolveRuntimeCredential validates (role name, password shape, URL
+    // parse) before pg-connection-string's query-host override connects.
+    const payload = buildPriorRunPayload(REPRESENTATIVE_WORKFLOWS.a, 0, Date.now(), 'claude', 'wf-socket-probe');
+    writeFileSync(join(fixture.root, 'sock-run.json'), `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    const recorded = spawnRoster(['brain', 'record', 'run', '--file', 'sock-run.json', '--json'], {
+      cwd: fixture.root,
+      env,
+    });
+    assert.equal(recorded.status, 0, `record run over the socket URL failed: ${recorded.stdout}${recorded.stderr}`);
+    assert.equal((JSON.parse(recorded.stdout) as { status: string }).status, 'created');
+
+    const status = spawnRoster(['dream', 'status', '--json'], { cwd: fixture.root, env });
+    assert.equal(status.status, 0, `dream status over the socket URL failed: ${status.stdout}${status.stderr}`);
+    const parsed = JSON.parse(status.stdout) as Record<string, unknown>;
+    assert.equal(parsed['ok'], true);
+    assert.equal(parsed['status'], 'not_due');
+
+    const context = spawnRoster(
+      ['context', REPRESENTATIVE_WORKFLOWS.a.target, '--query', REPRESENTATIVE_WORKFLOWS.a.query, '--json'],
+      { cwd: fixture.root, env },
+    );
+    assert.equal(context.status, 0, `context over the socket URL failed: ${context.stderr}`);
+  } finally {
+    fixture.cleanup();
+    cluster.stop();
   }
 });

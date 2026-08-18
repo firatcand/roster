@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -2180,3 +2181,116 @@ export function normalizeWorkflowOutcome(outcome: WorkflowOutcome): NormalizedOu
   return Object.freeze({ normalized: copy, replacementMap: Object.freeze(replacementMap) });
 }
 
+
+// ---------------------------------------------------------------------------
+// Socket-only PostgreSQL cluster (§15-D1 / §16-E1) — shared by T14b and the
+// live attestation runs. PGDATA and configuration live OUTSIDE any workspace
+// root; only the socket directory is placed where the envelope allows it;
+// pg_hba carries `local … scram-sha-256` rules ONLY (no trust, no peer, no
+// host line), so PostgreSQL itself enforces role authority over the socket.
+// ---------------------------------------------------------------------------
+
+export type SocketOnlyCluster = Readonly<{
+  socketDir: string;
+  pgdata: string;
+  superuser: string;
+  superuserPassword: string;
+  hbaContents: string;
+  binDir: string;
+  adminUrlFor: (database: string) => string;
+  runtimeUrlFor: (database: string, role: string, password: string) => string;
+  psql: (database: string, sql: string) => string;
+  stop: () => void;
+}>;
+
+export function findPostgresServerBinDir(): string | null {
+  const candidates: string[] = [];
+  const found = spawnSync('sh', ['-c', 'command -v initdb'], { encoding: 'utf8' });
+  if ((found.status ?? -1) === 0 && found.stdout.trim().length > 0) {
+    candidates.push(dirname(found.stdout.trim()));
+  }
+  candidates.push(
+    '/opt/homebrew/opt/postgresql@16/bin',
+    '/opt/homebrew/opt/postgresql@17/bin',
+    '/usr/lib/postgresql/16/bin',
+    '/usr/lib/postgresql/15/bin',
+    '/usr/lib/postgresql/14/bin',
+  );
+  for (const candidate of candidates) {
+    if (existsSync(join(candidate, 'initdb')) && existsSync(join(candidate, 'postgres'))) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export function createSocketOnlyCluster(options: Readonly<{ socketDir?: string }> = {}): SocketOnlyCluster {
+  const binDir = findPostgresServerBinDir();
+  if (binDir === null) throw new Error('no PostgreSQL server binaries (initdb/postgres) found');
+  const clusterRoot = mkdtempSync(join(tmpdir(), 'roster-wf-sock-pg-'));
+  const pgdata = join(clusterRoot, 'data');
+  const socketDir = options.socketDir ?? mkdtempSync(join(tmpdir(), 'roster-wf-sock-'));
+  const superuser = 'roster_sock_admin';
+  const superuserPassword = `Aa0_${randomBytes(32).toString('base64url')}-A1_`;
+  const pwfile = join(clusterRoot, 'bootstrap-pw');
+  writeFileSync(pwfile, `${superuserPassword}\n`, { mode: 0o600 });
+  const initdb = spawnSync(
+    join(binDir, 'initdb'),
+    ['-D', pgdata, '-U', superuser, '-A', 'scram-sha-256', `--pwfile=${pwfile}`, '-E', 'UTF8', '--locale=C'],
+    { encoding: 'utf8' },
+  );
+  rmSync(pwfile, { force: true });
+  if (initdb.status !== 0) throw new Error(`initdb failed: ${initdb.stderr}`);
+  // The ONLY authentication path: local socket + scram. No trust, no peer,
+  // no TCP host rule of any kind.
+  const hbaContents = 'local all all scram-sha-256\n';
+  writeFileSync(join(pgdata, 'pg_hba.conf'), hbaContents, 'utf8');
+  const start = spawnSync(
+    join(binDir, 'pg_ctl'),
+    [
+      '-D', pgdata, '-w', '-t', '30',
+      '-o', `-c listen_addresses='' -c unix_socket_directories='${socketDir}'`,
+      '-l', join(pgdata, 'server.log'),
+      'start',
+    ],
+    { encoding: 'utf8' },
+  );
+  if (start.status !== 0) {
+    let log = '';
+    try {
+      log = readFileSync(join(pgdata, 'server.log'), 'utf8').slice(-800);
+    } catch {
+      /* no log */
+    }
+    throw new Error(`socket-only cluster failed to start: ${start.stderr}\n${log}`);
+  }
+  const encodedSocketDir = encodeURIComponent(socketDir);
+  const psql = (database: string, sql: string): string => {
+    const result = spawnSync(join(binDir, 'psql'), ['-h', socketDir, '-U', superuser, '-d', database, '-tAc', sql], {
+      encoding: 'utf8',
+      env: { ...process.env, PGPASSWORD: superuserPassword },
+    });
+    if (result.status !== 0) throw new Error(`psql failed: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  return Object.freeze({
+    socketDir,
+    pgdata,
+    superuser,
+    superuserPassword,
+    hbaContents,
+    binDir,
+    // The §15-D1(i) query-override form Roster's parser accepts:
+    // postgresql://<role>:<password>@localhost/<db>?host=<encoded-socket-dir>
+    adminUrlFor: (database: string) =>
+      `postgresql://${superuser}:${superuserPassword}@localhost/${database}?host=${encodedSocketDir}`,
+    runtimeUrlFor: (database: string, role: string, password: string) =>
+      `postgresql://${role}:${password}@localhost/${database}?host=${encodedSocketDir}`,
+    psql,
+    stop: () => {
+      spawnSync(join(binDir, 'pg_ctl'), ['-D', pgdata, '-m', 'immediate', 'stop'], { encoding: 'utf8' });
+      rmSync(clusterRoot, { recursive: true, force: true });
+      if (options.socketDir === undefined) rmSync(socketDir, { recursive: true, force: true });
+    },
+  });
+}
