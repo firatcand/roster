@@ -2,14 +2,27 @@
 //
 // T-AC3-CHAR (§11-A1) is a CHARACTERIZATION pin, not a compliance claim: it
 // records the CURRENT runtime grant surface exactly, so the closed-write-surface
-// residual is visible and its closure inherits this harness. Closure targets:
-//   - #383-PR-B (parked): RBC brokers + revocation of the direct column-level
-//     INSERT grants below — when it lands, EXPECTED_DIRECT_INSERT_TABLES shrinks
-//     and this pin must be updated deliberately.
-//   - #397: `brain.edges` keeps runtime INSERT until its cited broker lands
-//     (383.plan.md:751).
+// residual is visible and its closure inherits this harness. All privilege
+// checks are EFFECTIVE-privilege checks (has_table_privilege /
+// has_any_column_privilege / has_function_privilege / has_sequence_privilege),
+// which account for grants reachable through PUBLIC and inherited role
+// membership — plus an explicit pg_auth_members pin that the runtime role is a
+// member of no other role — so "nothing else, nowhere else" is proven against
+// every reachable path, not only direct grantee rows.
+//
+// The direct-INSERT residual is pinned in THREE ownership classes (r1 blocker 1):
+//   - #383-PR-B-owned: entities/events/facts — 383.plan.md:724 registers exactly
+//     these in runtime_protected_tables (+ entity_merges, already broker-only).
+//   - #397-owned: edges — 383.plan.md:751.
+//   - UNOWNED: documents/files/mounts — a #364-discovered residual with NO
+//     tracked closure owner. TRACKING ISSUE: to be filed by the orchestrator;
+//     the ship-prep round replaces this placeholder with the issue number.
 // Any NEW table appearing here without a tracked owner is a finding, not drift
 // to be waved through.
+//
+// NOTE (CI): the dbOpts-gated tests in this file require a credentialed
+// PostgreSQL (ROSTER_BRAIN_ADMIN_URL); they skip visibly without it and MUST
+// run in the credentialed CI lane to count as proof.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -58,16 +71,18 @@ const EXPECTED_PROTECTED_REGISTRY = [
 const EXPECTED_BROKER_ONLY_TABLES = ['entity_aliases', 'entity_merges'] as const;
 
 // The AC3 residual: tables still accepting DIRECT runtime column-level INSERT
-// (roles.ts:363-389). This list is the #383-B closure target; `edges` is #397's.
+// (roles.ts:363-389), split by closure owner (r1 blocker 1 — the classes are
+// the deliverable; a shrink must retire the OWNED class that landed, and the
+// UNOWNED class may only shrink via its own filed issue).
+const RESIDUAL_383B_OWNED = ['entities', 'events', 'facts'] as const; // 383.plan.md:724
+const RESIDUAL_397_OWNED = ['edges'] as const; // 383.plan.md:751
+// TRACKING ISSUE: TBD — filed by the orchestrator; ship-prep fills the number.
+const RESIDUAL_UNOWNED = ['documents', 'files', 'mounts'] as const;
 const EXPECTED_DIRECT_INSERT_TABLES = [
-  'documents',
-  'edges',
-  'entities',
-  'events',
-  'facts',
-  'files',
-  'mounts',
-] as const;
+  ...RESIDUAL_383B_OWNED,
+  ...RESIDUAL_397_OWNED,
+  ...RESIDUAL_UNOWNED,
+].sort();
 
 // The complete broker EXECUTE surface in the brain/brain_evidence/brain_meta
 // schemas. `entities_set_canonical` carries default PUBLIC EXECUTE but is a
@@ -92,7 +107,7 @@ const EXPECTED_EVIDENCE_EXECUTABLE = [
   'brain_evidence.verify_dream_subject_governor(p_candidate_id text)',
 ] as const;
 
-test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set (acceptance 3 partial; residuals #383-B/#397)', dbOpts, async () => {
+test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set (acceptance 3 partial; residuals: 383-B{entities,events,facts} / 397{edges} / UNOWNED{documents,files,mounts})', dbOpts, async () => {
   const fresh = await createFreshDb();
   const pool = createBrainPool('admin', fresh.url);
   let password = '';
@@ -127,27 +142,70 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
         'every brain table must be classified: registry-protected, broker-only, or direct-INSERT (a new unclassified table is a finding)',
       );
 
-      const nonSelectCols = await rows<{ table_schema: string; table_name: string; privilege_type: string }>(
-        `SELECT DISTINCT table_schema, table_name, privilege_type
-           FROM information_schema.column_privileges
-          WHERE grantee = $1 AND privilege_type <> 'SELECT'
-          ORDER BY 1, 2, 3`,
+      // EFFECTIVE DML matrix over EVERY relation (tables, partitions, views,
+      // matviews) in the three schemas. has_table_privilege /
+      // has_any_column_privilege resolve through PUBLIC grants and inherited
+      // role membership, so a privilege reachable by ANY path shows up here.
+      const dml = await rows<{
+        rel: string;
+        relkind: string;
+        t_insert: boolean;
+        c_insert: boolean;
+        t_update: boolean;
+        c_update: boolean;
+        t_delete: boolean;
+        t_truncate: boolean;
+        t_references: boolean;
+        t_trigger: boolean;
+      }>(
+        `SELECT n.nspname || '.' || c.relname AS rel,
+                c.relkind::text AS relkind,
+                has_table_privilege($1, c.oid, 'INSERT') AS t_insert,
+                has_any_column_privilege($1, c.oid, 'INSERT') AS c_insert,
+                has_table_privilege($1, c.oid, 'UPDATE') AS t_update,
+                has_any_column_privilege($1, c.oid, 'UPDATE') AS c_update,
+                has_table_privilege($1, c.oid, 'DELETE') AS t_delete,
+                has_table_privilege($1, c.oid, 'TRUNCATE') AS t_truncate,
+                has_table_privilege($1, c.oid, 'REFERENCES') AS t_references,
+                has_table_privilege($1, c.oid, 'TRIGGER') AS t_trigger
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname IN ('brain', 'brain_evidence', 'brain_meta')
+            AND c.relkind IN ('r', 'p', 'v', 'm')
+          ORDER BY rel`,
         [fresh.role],
       );
+      assert.ok(dml.length > 20, 'the DML matrix must cover the full relation surface');
+      const insertable = dml.filter((r) => r.c_insert).map((r) => r.rel);
       assert.deepEqual(
-        nonSelectCols.map((r) => `${r.table_schema}.${r.table_name}:${r.privilege_type}`),
-        EXPECTED_DIRECT_INSERT_TABLES.map((t) => `brain.${t}:INSERT`),
-        'direct runtime DML is exactly column-level INSERT on the residual set — nothing else, nowhere else',
+        insertable,
+        EXPECTED_DIRECT_INSERT_TABLES.map((t) => `brain.${t}`),
+        'EFFECTIVE INSERT reachability (incl. PUBLIC + role inheritance) is exactly the three-class residual: '
+          + `383-B-owned {${RESIDUAL_383B_OWNED.join(',')}}, 397-owned {${RESIDUAL_397_OWNED.join(',')}}, `
+          + `UNOWNED {${RESIDUAL_UNOWNED.join(',')}} (tracking issue TBD — see file header)`,
       );
+      for (const row of dml) {
+        assert.ok(!row.t_insert, `${row.rel}: table-level INSERT must not be reachable (all INSERT is column-scoped)`);
+        assert.ok(!row.t_update && !row.c_update, `${row.rel}: UPDATE must not be reachable by any path`);
+        assert.ok(!row.t_delete, `${row.rel}: DELETE must not be reachable by any path`);
+        assert.ok(!row.t_truncate, `${row.rel}: TRUNCATE must not be reachable by any path`);
+        assert.ok(!row.t_references, `${row.rel}: REFERENCES must not be reachable by any path`);
+        assert.ok(!row.t_trigger, `${row.rel}: TRIGGER must not be reachable by any path`);
+      }
 
-      const nonSelectTables = await rows<{ n: string }>(
-        `SELECT table_schema || '.' || table_name || ':' || privilege_type AS n
-           FROM information_schema.table_privileges
-          WHERE grantee = $1 AND privilege_type <> 'SELECT'
+      // Inheritance pin: the runtime role is a member of NO other role, so the
+      // effective checks above exhaust every reachable privilege path.
+      const memberships = await rows<{ granted: string }>(
+        `SELECT r.rolname AS granted
+           FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
+          WHERE m.member = (SELECT oid FROM pg_roles WHERE rolname = $1)
           ORDER BY 1`,
         [fresh.role],
       );
-      assert.deepEqual(nonSelectTables, [], 'zero table-level non-SELECT privileges (all INSERT is column-scoped)');
+      assert.deepEqual(
+        memberships.map((r) => r.granted),
+        [],
+        'the runtime role must inherit from no other role',
+      );
 
       const seqUsage = await rows<{ n: string }>(
         `SELECT sequence_schema || '.' || sequence_name AS n
@@ -186,17 +244,9 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
         'advance_dream_watermark stays granted to nobody (reached only inside decide_lesson_candidate)',
       );
 
-      const metaNonSelect = await rows<{ n: string }>(
-        `SELECT table_name || ':' || privilege_type AS n FROM (
-           SELECT table_name, privilege_type FROM information_schema.table_privileges
-            WHERE grantee = $1 AND table_schema = 'brain_meta' AND privilege_type <> 'SELECT'
-           UNION ALL
-           SELECT table_name, privilege_type FROM information_schema.column_privileges
-            WHERE grantee = $1 AND table_schema = 'brain_meta' AND privilege_type <> 'SELECT'
-         ) x ORDER BY 1`,
-        [fresh.role],
-      );
-      assert.deepEqual(metaNonSelect, [], 'brain_meta is read-only to the runtime (identity columns SELECT-only)');
+      // brain_meta read-only-ness is subsumed by the effective DML matrix above
+      // (every brain_meta relation asserted non-INSERTable/-UPDATEable/-DELETEable
+      // through every reachable path).
     } finally {
       await admin.end();
     }
