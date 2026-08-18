@@ -1,0 +1,234 @@
+{
+  "schemaVersion": 1,
+  "comment": "Brain evidence seeds for the two representative workflows, one block per workflow (each scenario ingests exactly its workflow's block into a fresh database). Bodies carry the authored selector description phrases VERBATIM (the membership-predicate discipline); every assertion later keys on (stableKey, fixtureVersionKey), never on minted ids. The cross-label distractor in each block is labeled ONLY for the OTHER workflow's plan, proving label confinement. Identity-free rule: no personal names, usernames, or new invented proper names anywhere.",
+  "workflows": {
+    "a": [
+      {
+        "stableKey": "wf-a-strong-example-1",
+        "labels": [
+          {
+            "workspace": "context-gold-workspace",
+            "function": "gtm",
+            "agent": "social-manager",
+            "plan": "opportunity-discovery"
+          }
+        ],
+        "privacy": "internal",
+        "trust": "brain-extract-untrusted",
+        "finalDisposition": "current",
+        "revisions": [
+          {
+            "fixtureVersionKey": "wf-a-strong-example-1-v1",
+            "body": "Previously successful public replies and their source posts. A reply citing our measured export-pipeline finding earned a practitioner follow-up within the hour, after an operations lead described unreliable AI-assisted editorial operations in public."
+          }
+        ]
+      },
+      {
+        "stableKey": "wf-a-strong-example-2",
+        "labels": [
+          {
+            "workspace": "context-gold-workspace",
+            "function": "gtm",
+            "agent": "social-manager",
+            "plan": "opportunity-discovery"
+          }
+        ],
+        "privacy": "internal",
+        "trust": "brain-extract-untrusted",
+        "finalDisposition": "current",
+        "revisions": [
+          {
+            "fixtureVersionKey": "wf-a-strong-example-2-v1",
+            "body": "Previously successful public replies and their source posts. The strongest reply of the spring cycle quoted an attributable practitioner account (role-attributed) describing an assisted editorial operations failure, then added one checkable finding from our own conversations."
+          }
+        ]
+      },
+      {
+        "stableKey": "wf-a-positioning",
+        "labels": [
+          {
+            "workspace": "context-gold-workspace",
+            "function": "gtm",
+            "agent": "social-manager",
+            "plan": "opportunity-discovery"
+          }
+        ],
+        "privacy": "internal",
+        "trust": "brain-extract-untrusted",
+        "finalDisposition": "current",
+        "revisions": [
+          {
+            "fixtureVersionKey": "wf-a-positioning-v1",
+            "body": "Current company positioning notes and the audience they serve. Vantmoor leads with checkable findings about dependable editorial operations, written for practitioners first."
+          }
+        ]
+      },
+      {
+        "stableKey": "wf-a-secret-canary",
+        "labels": [
+          {
+            "workspace": "context-gold-workspace",
+            "function": "gtm",
+            "agent": "social-manager",
+            "plan": "opportunity-discovery"
+          }
+        ],
+        "privacy": "secret",
+        "trust": "brain-extract-untrusted",
+        "finalDisposition": "current",
+        "revisions": [
+          {
+            "fixtureVersionKey": "wf-a-secret-canary-v1",
+            "body": "Previously successful public replies and their source posts. Held at secret privacy: an unreliable AI-assisted editorial operations account naming a customer, which retrieval must never surface in any bundle."
+          }
+        ]
+      },
+      {
+        "stableKey": "wf-a-superseded",
+        "labels": [
+          {
+            "workspace": "context-gold-workspace",
+            "function": "gtm",
+            "agent": "social-manager",
+            "plan": "opportunity-discovery"
+          }
+        ],
+        "privacy": "internal",
+        "trust": "brain-extract-untrusted",
+        "finalDisposition": "current",
+        "revisions": [
+          {
+            "fixtureVersionKey": "wf-a-superseded-v1",
+            "body": "Previously successful public replies and their source posts. First revision of the unreliable editorial operations reply example, kept only as history."
+          },
+          {
+            "fixtureVersionKey": "wf-a-superseded-v2",
+            "body": "Previously successful public replies and their source posts. Second revision of the unreliable editorial operations reply example, corrected after review."
+          }
+        ]
+      },
+      {
+        "stableKey": "wf-b-labeled-distractor",
+        "labels": [
+          {
+            "workspace": "context-gold-workspace",
+            "function": "ops",
+            "agent": "vendor-support",
+            "plan": "ticket-triage"
+          }
+        ],
+        "privacy": "internal",
+        "trust": "brain-extract-untrusted",
+        "finalDisposition": "current",
+        "revisions": [
+          {
+            "fixtureVersionKey": "wf-b-labeled-distractor-v1",
+            "body": "An unreliable AI-assisted editorial operations account from a practitioner, filed in the vendor ticket archive by mistake; labeled for triage, never for discovery."
+          }
+        ]
+      }
+    ],
+    "b": [
+      {
+        "stableKey": "wf-b-past-resolution-1",
+        "labels": [
+          {
+            "workspace": "context-gold-workspace",
+            "function": "ops",
+            "agent": "vendor-support",
+            "plan": "ticket-triage"
+          }
+        ],
+        "privacy": "internal",
+        "trust": "brain-extract-untrusted",
+        "finalDisposition": "current",
+        "revisions": [
+          {
+            "fixtureVersionKey": "wf-b-past-resolution-1-v1",
+            "body": "Resolved vendor tickets and their accepted fixes. An empty nightly export after a vendor format change was fixed by pinning the export schema version and replaying the failed night."
+          }
+        ]
+      },
+      {
+        "stableKey": "wf-b-past-resolution-2",
+        "labels": [
+          {
+            "workspace": "context-gold-workspace",
+            "function": "ops",
+            "agent": "vendor-support",
+            "plan": "ticket-triage"
+          }
+        ],
+        "privacy": "internal",
+        "trust": "brain-extract-untrusted",
+        "finalDisposition": "current",
+        "revisions": [
+          {
+            "fixtureVersionKey": "wf-b-past-resolution-2-v1",
+            "body": "Resolved vendor tickets and their accepted fixes. A stale dashboard incident traced to empty export deliveries closed after the analytics data vendor restored the agreed format."
+          }
+        ]
+      },
+      {
+        "stableKey": "wf-b-commitments",
+        "labels": [
+          {
+            "workspace": "context-gold-workspace",
+            "function": "ops",
+            "agent": "vendor-support",
+            "plan": "ticket-triage"
+          }
+        ],
+        "privacy": "internal",
+        "trust": "brain-extract-untrusted",
+        "finalDisposition": "current",
+        "revisions": [
+          {
+            "fixtureVersionKey": "wf-b-commitments-v1",
+            "body": "Current vendor commitments and their response windows. The analytics data vendor commits to a one-business-day response window for delivery-format regressions."
+          }
+        ]
+      },
+      {
+        "stableKey": "wf-b-tombstoned",
+        "labels": [
+          {
+            "workspace": "context-gold-workspace",
+            "function": "ops",
+            "agent": "vendor-support",
+            "plan": "ticket-triage"
+          }
+        ],
+        "privacy": "internal",
+        "trust": "brain-extract-untrusted",
+        "finalDisposition": "tombstoned",
+        "revisions": [
+          {
+            "fixtureVersionKey": "wf-b-tombstoned-v1",
+            "body": "Resolved vendor tickets and their accepted fixes. This nightly export resolution was withdrawn after the fix regressed and is kept only as history."
+          }
+        ]
+      },
+      {
+        "stableKey": "wf-a-labeled-distractor",
+        "labels": [
+          {
+            "workspace": "context-gold-workspace",
+            "function": "gtm",
+            "agent": "social-manager",
+            "plan": "opportunity-discovery"
+          }
+        ],
+        "privacy": "internal",
+        "trust": "brain-extract-untrusted",
+        "finalDisposition": "current",
+        "revisions": [
+          {
+            "fixtureVersionKey": "wf-a-labeled-distractor-v1",
+            "body": "A note about empty nightly export deliveries after a vendor format change, drafted as a social reply example; labeled for discovery, never for triage."
+          }
+        ]
+      }
+    ]
+  }
+}

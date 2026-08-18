@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "comment": "AUTHORED candidate content only. Everything ordinal- or fingerprint-shaped (readiness_key, policy version/fingerprint, watermark/frontier ordinals, consumed counts, citations) is derived at runtime by the harness's buildCandidateDraft from `dream status --json` and the last recorded feedback, never checked in.",
+  "lessonScopeKey": "plan:ops/vendor-support#ticket-triage",
+  "lessonId": "verify-precedent-fix-against-live-signature",
+  "lessonPurpose": "Verify precedent applicability before attaching it to a triage verdict.",
+  "lessonBody": "Never mark a precedent fix as applying as-is until the failure signature matches field-for-field; when it does not, record the exact mismatch in the verdict.",
+  "expectedEffect": "Triage verdicts stop marking mismatched precedent fixes as applying as-is and carry the exact mismatch instead."
+}

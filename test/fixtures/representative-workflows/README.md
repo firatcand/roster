@@ -1,0 +1,178 @@
+# Representative host-interpreted workflows (#360)
+
+Two distinct sanitized workflows complete the full v2 loop — context →
+host-executed external skill → portable evidence → Dreamer due →
+human-approved candidate → lesson → changed later context — over the frozen
+`test/fixtures/context-gold-workspace/` (read-only tmp copies), real hermetic
+PostgreSQL (+ MinIO in CI, memory object store locally), and the two
+provider fixtures in this directory.
+
+- **Workflow A — `gtm/social-manager#opportunity-discovery`** (GTM /
+  social-listening): tool step `search` → tool-use `signal-scan` →
+  `sorquith:search`, surface **stdio-json-rpc** (`providers/sorquith-search/`).
+- **Workflow B — `ops/vendor-support#ticket-triage`** (vendor-support
+  operations): tool step `precedent` → tool-use `ticket-search` →
+  `torlvesk:tickets`, surface **cli-argv** (`providers/torlvesk-tickets/`).
+
+Different function, agent, plan, guideline set, playbook, tool binding,
+provider identity, AND surface shape — the spec's "second synthetic workflow
+from a distinct domain" requirement (spec/CONTEXT.md §Golden proof).
+
+## Proof boundary
+
+"Both hosts interpret the authored plans and complete human-style tasks" is
+proven by three composed layers, each stated with its exact strength:
+
+1. **Hermetic (the CI gate)** — `test/representative-workflows.test.ts`
+   replays, per scenario turn, only commands derivable from the generated
+   activation lifecycle plus the authored plan and tool guidance, under
+   per-turn session isolation; durable coherence gates prove what the
+   **product enforces** (ordering, citation, recovery, idempotency — *the
+   fixture DEMANDS the loop*). `test/dreamer-activation.test.ts` independently
+   pins that both hosts' activation bytes order these exact obligations, and
+   #371's gate proves both hosts receive the identical bundle for these same
+   targets.
+2. **Instruction layer** — the activation pins assert what the
+   **instructions order**. The database alone permits a second different
+   draft of the same lesson (`test/cli-dream-lifecycle.test.ts`, "the DB
+   alone permits a SECOND draft"); present-don't-redraft is an instruction
+   obligation, so it is certified per layer, never overclaimed as a DB
+   constraint.
+3. **Attested (required pre-close)** — `test/representative-workflows-live.test.ts`
+   drives the four (host × workflow × scenario) sessions with the real
+   installed host binaries and writes
+   `test/attestations/representative-workflows.json`: what the **hosts did**,
+   bound by sha256 to the complete input chain and per-turn sanitized
+   semantic traces. The hermetic suite verifies the attestation when present
+   and skips with a visible reason when absent — CI stays green
+   pre-attestation, but the issue cannot close without it.
+
+The #350/#359 certification separately proves real host binaries follow this
+activation pattern for a golden flow; #360 does not re-derive that machinery.
+
+## Scenarios, turns, envelopes
+
+A TURN is one simulated host session (fresh `HOME`/`TMPDIR`; only the
+workspace + database + object namespace persist between turns). Every roster
+spawn is `node --experimental-strip-types src/bin/roster.ts …` against the
+workspace root.
+
+| Scenario | Turns | Infrastructure |
+|---|---|---|
+| `local-core` | one read-only turn: discover → validate → context ×2 (byte-identical) | none (`local` registry; `BRAIN_NOT_CONFIGURED`) |
+| `standard` | `task` → `approve` | fresh PG DB (+S3/minio in CI) per scenario |
+| `recovery` | `record-only` → `recover` → `approve` | same, interruption between sessions |
+
+Envelope matrix (a COVERAGE claim — each host completes each workflow across
+its two scenarios; not behavioral parity per scenario): A-standard under
+`claude`, B-standard under `codex`, A-recovery under `codex`, B-recovery
+under `claude`. Cross-envelope read-only checkpoints at the pre- and
+post-promotion points of both standard scenarios assert byte-identical
+`discover`/`context` and normalized-identical `dream status` under both
+envelopes. Standard-scenario `roster context` runs at the EXPLICIT
+16,000-token budget so promotion causes zero optional-fragment displacement
+(asserted in-test; the post-promotion delta is exactly the four-part
+projection: lesson fragment, agent-fragment content/hash change, provenance
+entries for both, budget accounting).
+
+## Names and sanitization
+
+**No new invented proper names.** All proper names in this fixture are reused
+from the audited table in `test/fixtures/context-gold/README.md`
+(§Invented-name audit): `Vantmoor Analytics`, `sorquith`, `torlvesk` (and the
+workspace's `spilloak`, `wrenlatch-crawl` are untouched). Any future name
+added here carries the full obligation: general web + marketplace/username
+namespaces + domain forms (plain and hyphenated, probed against a working
+control), verdict recorded under the acceptance rule of that README.
+
+Provider corpora use DESCRIPTIVE ROLE STRINGS for vendors and identity-free
+role labels for authors/owners (never personal names, usernames, or
+@-handles), and reserved-TLD `.test` URLs only. Human requests contain no
+`roster` token, no fixture ids, and no provider mechanics. Evidence
+timestamps are always now-relative (fixed offsets from a per-scenario
+anchor); corpus `resolved_at` dates are fiction, not evidence.
+
+## Determinism and ceilings
+
+Outcomes are compared against `oracle/workflow-{a,b}.json` after a DECLARED,
+closed normalization (truly-temporal fields only: timestamps,
+readiness-key/watermark ordinal values, DB-minted row uuids). Source-version
+ids, chunk ids, and candidate ids are content-derived and asserted EXACTLY.
+Stable-key replacements are proven bijective in-test (totality + inverse
+uniqueness). Regeneration: `pnpm eval:workflows --update-oracle` (a reviewed
+diff).
+
+Ceilings are inequalities, not byte blessings. Provisional constants:
+per-model-visible-output ≤ 96,000 chars / per-turn ≤ 256,000 chars (sized
+from #371's measured B6 bundle, ≈11,908 tokens ⇒ ≈47.6 KiB stdout). The
+harness measures actual maxima per run; the measured numbers at this fixture
+iteration are recorded below when the oracles are frozen, and the constants
+are tightened to measured+25% at that point.
+
+<!-- MEASURED-CEILINGS: recorded at oracle freeze -->
+Measured at this fixture iteration: see `test/support/representative-workflow-harness.ts`
+ceiling constants (each carries its derivation comment) and the dated manifest
+in `docs/evals/representative-workflows/`.
+
+## Context quality ownership
+
+#371 (`docs/evals/context-quality/`) remains the release-criterion authority
+for reduction/equivalence over the authored target closure. This suite's T10
+carries the workflow-specific recall/privacy/label/selector assertions as the
+DIRECT quality proof for its own seeded bundles (its seeds are not #371's).
+`plans/phases.yaml` still declares the P2-T12 → P2-T11 dependency edge
+(asserted by T15).
+
+## Live attestation runs
+
+Operator-run only; paid host sessions. Gates (fail-closed):
+
+```
+ROSTER_BRAIN_ADMIN_URL=…            # scratch admin PG for prep
+ROSTER_CLAUDE_WORKFLOW_SMOKE=1      # enables the two claude sessions
+ROSTER_CODEX_WORKFLOW_SMOKE=1       # enables the two codex sessions
+ROSTER_WORKFLOW_SMOKE_ENVELOPE_ACK=bounded-mutation-attested
+```
+
+The ack attests the operator CONFIGURED the bounded-mutation envelope: the
+sessions may run exactly roster verbs, the two provider fixture executables,
+and writes confined to the prepared tmp workspace and its scenario database.
+Enforcement is PROVEN per session, not assumed: the scenario PostgreSQL
+cluster is socket-only (`listen_addresses=''`, socket dir inside the
+workspace, PGDATA and config OUTSIDE it, `pg_hba.conf` with `local …
+scram-sha-256` rules only); the child environment carries ONLY the scenario
+runtime authority (`ROSTER_BRAIN_URL` in the query-`host` socket form —
+never the admin URL, never model-provider keys, which are refused); Codex
+runs under a named profile carrying the exact unix-socket allowlist rule and
+nothing else network-shaped; Claude runs under an exact command allowlist
+(its boundary — no OS network sandbox — is stated honestly in the
+attestation); per-session probes record positive DB-over-socket, and denied
+second-socket / TCP-loopback / external-domain probes each against a LIVE
+positive control, plus a same-socket privileged-role auth-failure probe.
+Do not wrap the session in a model-provider secret injector: the runs are
+subscription-billed host sessions and the child env refuses
+`ANTHROPIC_API_KEY`/`OPENAI_API_KEY`.
+
+Each run appends to `test/attestations/representative-workflows.json`
+(sanitized: no transcripts, no machine identifiers; every behavioral input
+bound by sha256 — fixture tree, support import closure,
+`data/brain/schema/**`, activation bytes, built binary, host binary,
+workspace manifest, env-allowlist digest, ingest index, the closed counted
+prep-state digest incl. sequence cursors, PG version/config, per-turn
+semantic trace hashes). `test/representative-workflows.test.ts` recomputes
+every binding when the file is present.
+
+## Acceptance-criteria map
+
+| AC | Tests |
+|---|---|
+| Both hosts interpret authored plans (hermetic + attested) | T2, T5–T9, T12, T16b, T17/T18 |
+| Distinct provider/surface bindings, no provider runtime in product | T3, T4, T5/T6 provider legs |
+| Local-only thin core + Brain-backed cited context | T2, T5–T8, T10 |
+| Evidence → Dreamer due → approval → lesson → changed context | T5–T8, T13 |
+| Retrieval-label correctness + secret safety | T10, T11 |
+| Idempotency + conflicting replay + interruption recovery | T5/T6 (replays), T7/T8 |
+| Context-quality consumption (#371) | T15 |
+| Sanitization | T1, T11, T16 |
+| Socket-form runtime URL (live-envelope precondition) | T14b |
+| Session ceilings | T14 |
