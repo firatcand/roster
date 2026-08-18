@@ -45,10 +45,10 @@ import {
 import { prepareVendorSkillMap } from '../src/lib/workspace-registry.ts';
 import { HAS_DB } from './brain-helpers.ts';
 import { REPOSITORY_ROOT } from './support/context-gold.ts';
+import { spawn } from 'node:child_process';
 import {
   buildFileManifest,
   runCapturedProcess,
-  runPaidHostProcessForTest,
 } from './support/host-led-learning-certification.ts';
 import {
   REPRESENTATIVE_WORKFLOWS,
@@ -118,6 +118,53 @@ for (const forbidden of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']) {
 
 const SESSION_TIMEOUT_MS = 600_000;
 const RUNTIME_DIR = '.wf-runtime';
+
+// A bounded paid-session runner (the certification's own 10-minute paid path
+// is not exported; its exported test variant caps at the 30 s probe bound).
+// stdin is written and closed immediately — the `< /dev/null` rule.
+function runHostSession(options: Readonly<{
+  command: string;
+  args: readonly string[];
+  cwd: string;
+  env: Readonly<Record<string, string>>;
+  input: string;
+}>): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(options.command, [...options.args], {
+      cwd: options.cwd,
+      env: { ...options.env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, SESSION_TIMEOUT_MS);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`host session timed out after ${SESSION_TIMEOUT_MS} ms\n${stdout.slice(-1500)}`));
+        return;
+      }
+      resolve({ status, stdout, stderr });
+    });
+    child.stdin.end(options.input);
+  });
+}
 
 function sha256(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
@@ -597,7 +644,7 @@ async function runClaudeTurn(options: Readonly<{
   env: LiveSessionEnv;
   prompt: string;
 }>): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  const capture = await runPaidHostProcessForTest({
+  return await runHostSession({
     command: options.binary,
     args: [
       '-p',
@@ -608,9 +655,7 @@ async function runClaudeTurn(options: Readonly<{
     cwd: options.root,
     env: options.env,
     input: options.prompt,
-    timeoutMs: SESSION_TIMEOUT_MS,
   });
-  return { status: capture.status, stdout: capture.stdout, stderr: capture.stderr };
 }
 
 function codexProfileArgs(workspaceRoot: string, socketFile: string): readonly string[] {
@@ -636,7 +681,7 @@ async function runCodexTurn(options: Readonly<{
   prompt: string;
   socketFile: string;
 }>): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  const capture = await runPaidHostProcessForTest({
+  return await runHostSession({
     command: options.binary,
     args: [
       'exec',
@@ -648,12 +693,10 @@ async function runCodexTurn(options: Readonly<{
     ],
     cwd: options.root,
     env: options.env,
-    // The harness closes stdin immediately — the `< /dev/null` rule; codex
-    // wedges on an open inherited stdin otherwise.
+    // stdin is closed immediately — the `< /dev/null` rule; codex wedges on
+    // an open inherited stdin otherwise.
     input: '',
-    timeoutMs: SESSION_TIMEOUT_MS,
   });
-  return { status: capture.status, stdout: capture.stdout, stderr: capture.stderr };
 }
 
 // ---------------------------------------------------------------------------

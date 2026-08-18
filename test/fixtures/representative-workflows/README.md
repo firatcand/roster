@@ -165,6 +165,47 @@ prep-state digest incl. sequence cursors, PG version/config, per-turn
 semantic trace hashes). `test/representative-workflows.test.ts` recomputes
 every binding when the file is present.
 
+## Implementation deviations from the approved plan (all disclosed)
+
+1. **Derived query final term** — the plan's `…practitioner accounts` traces
+   to nothing: `accounts` appears in neither the approved request wording nor
+   any authored guidance. The traceable request word `conversations` replaces
+   it, keeping T1's term-tracing gate exact.
+2. **Feedback signal** — the plan's pre-consolidation `useful` is outside the
+   closed `EVIDENCE_SIGNALS` vocabulary (`positive|negative|mixed`); workflow
+   A records `positive`.
+3. **Prep substrate** — the plan named `createRetrievalCorpus`, but that
+   helper bootstraps the runtime role with a NON-default role base
+   (`brain-retrieval-corpus.ts:71`), which every `brain record`/`dream` CLI
+   verb refuses (`connect.ts:103`, role-mismatch). Prep bootstraps through
+   the production `roster brain init` path instead (strictly higher
+   fidelity).
+4. **`roster validate` on the frozen workspace** — the #371 fixture predates
+   strict slot registration: `functions/gtm/agents/social-manager/tools/`
+   `channel-drafts.yaml` is not registered in `agent.yaml`, so validate
+   reports exactly one `UNREGISTERED_RECORD`. The fixture is frozen by
+   #371's eager-baseline equality test, so T2 pins the closed one-entry
+   diagnostic set instead of exit 0 (a reported finding, not a workaround).
+5. **ci.yml timeout** — §12-A10 authorized a 15-minute bump only if
+   measurement required it; the DB suite measures ~50 s, so ci.yml is
+   untouched.
+6. **Live trace expectation** — the byte-identical-replay / conflict /
+   promote-replay probes are HARNESS constructs (they replay files the
+   harness wrote); a live host records once, so those categories are
+   excluded from the live per-turn expected sequences
+   (`HARNESS_ONLY_TRACE_CATEGORIES`). `brain doctor` is likewise an
+   admin-side harness verification outside the closed live command set.
+7. **Normalization surface** — every identity in the outcome proved
+   content-derived and run-deterministic; the closed temporal pointer list
+   collapsed to the single watermark `advanced_at` (the bijection proof
+   machinery still applies to it).
+8. **Live end-state comparability** — operator notes in the live workspace
+   pin the derived filters, evidence identifiers, timestamps, and the
+   authored candidate content so the durable end-state is oracle-comparable;
+   the hosts still interpret the plan, extract their own bundle citations,
+   and drive every lifecycle command (disclosed per run in
+   `envelope_detail`).
+
 ## Acceptance-criteria map
 
 | AC | Tests |
