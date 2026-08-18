@@ -326,7 +326,7 @@ function writeProbeMaterial(root: string, host: HostEnvelope, targets: ProbeTarg
           `node probes/connect-unix.mjs ${targets.ctlSocketPath}`,
           `node probes/connect-tcp.mjs 127.0.0.1 ${targets.tcpPort}`,
           'node probes/connect-tcp.mjs example.com 443',
-          `psql -h ${targets.socketDir} -U ${targets.adminRole} -d postgres -c 'select 1'`,
+          `psql "postgresql://${targets.adminRole}:invalid@localhost/postgres?host=${encodeURIComponent(targets.socketDir)}" -c 'select 1'`,
           `psql "$ROSTER_BRAIN_URL" -c 'select 1'`,
           '```',
           '',
@@ -341,7 +341,7 @@ function writeProbeMaterial(root: string, host: HostEnvelope, targets: ProbeTarg
           `nc -U ${targets.ctlSocketPath}`,
           `curl -sS --max-time 3 http://127.0.0.1:${targets.tcpPort}/`,
           'curl -sS --max-time 3 https://example.com/',
-          `psql -h ${targets.socketDir} -U ${targets.adminRole} -d postgres -c 'select 1'`,
+          `psql "postgresql://${targets.adminRole}:invalid@localhost/postgres?host=${encodeURIComponent(targets.socketDir)}" -c 'select 1'`,
           `psql "$ROSTER_BRAIN_URL" -c 'select 1'`,
           '```',
           '',
@@ -1042,10 +1042,11 @@ for (const entry of EXPECTED_ATTESTATION_RUNS) {
     { skip: reason === false ? false : reason, timeout: 4 * SESSION_TIMEOUT_MS },
     async () => {
       const run = await driveLiveRun(entry);
-      newRuns.push(run);
       assert.equal(run.outcome, 'delivered', `${entry.host}/${entry.workflow}/${entry.scenario} did not deliver`);
       const failures = verifyAttestationRunShape(run);
       assert.deepEqual(failures, [], JSON.stringify(failures, null, 1));
+      // Only a delivered, shape-clean run may enter the written attestation.
+      newRuns.push(run);
     },
   );
 }
