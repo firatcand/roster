@@ -553,6 +553,7 @@ function countReferences(
 // objects); anything else must be reworked or classified here deliberately.
 const REFERENCE_ALLOWLIST: Record<string, Record<string, number>> = {
   'src/lib/bounded-read.ts': { openSync: 1 }, // realBoundedFs seam object
+  'src/lib/brain/fs.ts': { writeSync: 1 }, // writeAllSync's injectable default (r2 blocker 5 seam)
   'src/lib/evidence-read.ts': { openSync: 1 }, // realEvidenceFs seam object
   'src/lib/workspace-io.ts': {
     // realWorkspaceReadFs + realWorkspaceDurabilityFs + realWorkspaceMutationFs

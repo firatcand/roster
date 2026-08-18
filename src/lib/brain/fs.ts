@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants as fsConstants, lstatSync, openSync, writeSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, writeSync } from 'node:fs';
 import { basename, dirname, extname, resolve } from 'node:path';
 import type pg from 'pg';
 import { RosterError, EXIT_ERROR } from '../errors.ts';
@@ -33,8 +33,16 @@ export const MAX_BRAIN_FS_PUT_BYTES = MAX_SOURCE_BYTES;
 // protection when the constant is absent, `HAS_O_NOFOLLOW` records its absence
 // so a best-effort pre-open lstat guard runs instead — documented, not hidden.
 const HAS_O_NOFOLLOW = (fsConstants.O_NOFOLLOW ?? 0) !== 0;
+// r2 blocker 4: O_NONBLOCK (where available) keeps the OPEN itself from
+// blocking on a planted FIFO — a reader-less FIFO fails the write-open with
+// ENXIO immediately, and a FIFO that has a reader is caught by the fstat
+// regular-file re-proof below. On a regular file O_NONBLOCK is inert.
 const OUTPUT_WRITE_FLAGS =
-  fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0);
+  fsConstants.O_WRONLY
+  | fsConstants.O_CREAT
+  | fsConstants.O_TRUNC
+  | (fsConstants.O_NOFOLLOW ?? 0)
+  | (fsConstants.O_NONBLOCK ?? 0);
 
 function outputUnsafe(header: string, body: string): RosterError {
   return new RosterError({
@@ -77,33 +85,64 @@ function writeOutputLeafSafe(outPath: string, granted: boolean, bytes: Buffer): 
   try {
     fd = openSync(outPath, OUTPUT_WRITE_FLAGS, 0o644);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP') {
       throw outputUnsafe(
         'Refusing to write the fetched file through a symlink',
         'The output path is a symbolic link; a symlink at the destination is never followed.',
       );
     }
+    // ENXIO: a reader-less FIFO under O_NONBLOCK — a non-regular destination.
+    if (code === 'ENXIO') {
+      throw outputUnsafe(
+        'Refusing to write the fetched file to a non-regular destination',
+        'The output path is not a regular file (a FIFO or device); fetched bytes are never diverted through one.',
+      );
+    }
     throw err;
   }
   try {
-    // writeSync may write fewer bytes than requested; loop to completion so a
-    // short write never silently truncates the fetched object.
-    let written = 0;
-    while (written < bytes.length) {
-      written += writeSync(fd, bytes, written, bytes.length - written);
+    // r2 blocker 4: the descriptor must prove a REGULAR file (the
+    // evidence-read.ts house pattern) — a FIFO with a reader, a device, or any
+    // other non-regular leaf opened successfully is refused before a byte is
+    // written.
+    if (!fstatSync(fd).isFile()) {
+      throw outputUnsafe(
+        'Refusing to write the fetched file to a non-regular destination',
+        'The output path is not a regular file (a FIFO or device); fetched bytes are never diverted through one.',
+      );
     }
-    if (written !== bytes.length) {
+    writeAllSync(fd, bytes);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// r2 blocker 5: the write loop with an explicit ZERO-PROGRESS guard. writeSync
+// may write fewer bytes than requested (loop to completion), but a return of 0
+// means no forward progress is possible — refusing immediately keeps the loop
+// finite and BRAIN_FS_OUTPUT_INCOMPLETE reachable. Exported with an injectable
+// writeSync seam so the partial/zero paths are unit-provable.
+export function writeAllSync(
+  fd: number,
+  bytes: Buffer,
+  writeFn: (fd: number, buffer: Buffer, offset: number, length: number) => number = writeSync,
+): number {
+  let written = 0;
+  while (written < bytes.length) {
+    const n = writeFn(fd, bytes, written, bytes.length - written);
+    if (n <= 0) {
       throw new RosterError({
         header: 'Incomplete write of the fetched file',
-        body: `Wrote ${written} of ${bytes.length} bytes.`,
+        body: `Wrote ${written} of ${bytes.length} bytes before the write stopped making progress.`,
         remedy: 'Check available disk space and retry.',
         exitCode: EXIT_ERROR,
         code: 'BRAIN_FS_OUTPUT_INCOMPLETE',
       });
     }
-  } finally {
-    closeSync(fd);
+    written += n;
   }
+  return written;
 }
 
 // The `brain fs` verbs: S3 holds the bytes, the brain.files ledger records every
