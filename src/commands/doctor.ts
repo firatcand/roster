@@ -376,9 +376,10 @@ function uniqueKeysFromRefs(refs: AgentEnvRefsResult): Array<{ key: string; refs
 // and the overwrite go through hardened primitives instead of raw
 // readFileSync/writeFileSync. The read is the O_NOFOLLOW + fstat regular-file +
 // bounded evidence reader (a symlinked/FIFO/oversized `.env` is refused, never
-// followed or block-read); the overwrite is the confined atomic writer (tmp +
-// boundary-checked rename), followed by an unconditional 0o600 chmod so the
-// atomic rename never weakens an existing secret file's permissions.
+// followed or block-read); the overwrite is the confined atomic writer with an
+// explicit 0o600 mode (r1 NB1: applied to the temporary file BEFORE the rename,
+// so the published .env is atomically visible at 0o600 — an existing secret
+// file is never even briefly world-readable).
 const MAX_ENV_FILE_BYTES = 64 * 1024;
 
 // Exported for the #364 hardening regression (the interactive prompt path that

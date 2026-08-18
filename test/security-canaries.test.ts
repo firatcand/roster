@@ -261,22 +261,44 @@ test('T-CAN-1 — planted canaries never leave their contract channels across CL
     const reportPath = join(base, 'report.txt');
     writeFileSync(reportPath, `agent report\naws ${reportCanaries[0]} gh ${reportCanaries[1]}\njwt ${reportCanaries[2]}\nhex ${reportCanaries[3]}\n`);
 
-    // Drive every channel, capturing stdout+stderr of each invocation.
+    // Drive every channel, capturing stdout+stderr of each invocation. r2 NB2:
+    // every swept command asserts its EXPECTED status AND a well-formed --json
+    // envelope, so a command that silently degraded (crash, empty output, wrong
+    // exit) can never make a canary-absence sweep vacuously pass.
     const captured: { label: string; text: string }[] = [];
-    const drive = (label: string, args: readonly string[], env: Record<string, string> = {}) => {
+    const drive = (
+      label: string,
+      args: readonly string[],
+      expect: { status: number | number[]; json?: 'object' | 'array' },
+      env: Record<string, string> = {},
+    ) => {
       const res = runCli(ws, args, env);
       captured.push({ label, text: res.stdout + res.stderr });
+      const allowed = Array.isArray(expect.status) ? expect.status : [expect.status];
+      assert.ok(
+        allowed.includes(res.status),
+        `${label}: exit ${res.status} not in {${allowed.join(',')}}\n${res.stdout}\n${res.stderr}`,
+      );
+      if (expect.json !== undefined) {
+        let parsed: unknown;
+        assert.doesNotThrow(() => { parsed = JSON.parse(res.stdout); }, `${label}: stdout is not JSON: ${res.stdout}`);
+        assert.equal(
+          Array.isArray(parsed) ? 'array' : 'object',
+          expect.json,
+          `${label}: unexpected --json shape`,
+        );
+      }
       return res;
     };
 
-    drive('validate', ['validate', '--json']);
-    drive('doctor', ['doctor', '--json']);
-    drive('review', ['review', '--json']);
-    const report = drive('run-report', ['run', 'report', '--run', 'r-canary', '--file', reportPath, '--json']);
-    assert.equal(report.status, 0, report.stdout + report.stderr);
-    const show = drive('run-show', ['run', 'show', 'r-canary', '--json']);
-    assert.equal(show.status, 0, show.stdout + show.stderr);
-    drive('run-list', ['run', 'list', '--json']);
+    drive('validate', ['validate', '--json'], { status: 0, json: 'object' });
+    // doctor exits 1 on the planted .env (its own findings) — either exit is a
+    // valid doctor outcome; the envelope must still be a well-formed object.
+    drive('doctor', ['doctor', '--json'], { status: [0, 1], json: 'object' });
+    drive('review', ['review', '--json'], { status: 0, json: 'array' });
+    const report = drive('run-report', ['run', 'report', '--run', 'r-canary', '--file', reportPath, '--json'], { status: 0, json: 'object' });
+    const show = drive('run-show', ['run', 'show', 'r-canary', '--json'], { status: 0, json: 'object' });
+    drive('run-list', ['run', 'list', '--json'], { status: 0, json: 'object' });
     // Ambient-credential failure path: a Brain-configured workspace whose URL
     // carries the credential canary; connection fails, envelope must not echo.
     const rosterYaml = join(ws, 'roster.yaml');
@@ -285,11 +307,14 @@ test('T-CAN-1 — planted canaries never leave their contract channels across CL
       rosterYaml,
       `${yaml.trimEnd()}\nbrain:\n  secrets_path: /canary-ws\n  storage:\n    bucket: canary-ws-vault\n    region: eu-central-1\n`,
     );
-    drive('brain-doctor-failure', ['brain', 'doctor', '--json'], {
+    const brainDoctor = drive('brain-doctor-failure', ['brain', 'doctor', '--json'], { status: 1, json: 'object' }, {
       ROSTER_BRAIN_URL: `postgresql://runtime_user:${credCanary}@canary-364-db.invalid:5432/brain`,
       AWS_ACCESS_KEY_ID: SHAPED_CANARIES.awsAccessKeyId,
       AWS_SECRET_ACCESS_KEY: awsEnvCanary,
     });
+    // The failure envelope is the documented error shape, not a stack dump.
+    const failureEnvelope = JSON.parse(brainDoctor.stdout) as Record<string, unknown>;
+    assert.equal(failureEnvelope['ok'], false, 'brain doctor failure must be a structured error envelope');
 
     // (1) The §13-C2 exception is EXACTLY two surfaces (r1 blocker 2). Surface
     // one: within `run show --json`, ONLY the `run.report.data` field (the raw

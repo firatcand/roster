@@ -14,9 +14,8 @@
 //   - #383-PR-B-owned: entities/events/facts — 383.plan.md:724 registers exactly
 //     these in runtime_protected_tables (+ entity_merges, already broker-only).
 //   - #397-owned: edges — 383.plan.md:751.
-//   - UNOWNED: documents/files/mounts — a #364-discovered residual with NO
-//     tracked closure owner. TRACKING ISSUE: to be filed by the orchestrator;
-//     the ship-prep round replaces this placeholder with the issue number.
+//   - UNOWNED: documents/files/mounts — a #364-discovered residual whose
+//     closure is tracked by issue #408 (no broker existed before #364).
 // Any NEW table appearing here without a tracked owner is a finding, not drift
 // to be waved through.
 //
@@ -76,7 +75,7 @@ const EXPECTED_BROKER_ONLY_TABLES = ['entity_aliases', 'entity_merges'] as const
 // UNOWNED class may only shrink via its own filed issue).
 const RESIDUAL_383B_OWNED = ['entities', 'events', 'facts'] as const; // 383.plan.md:724
 const RESIDUAL_397_OWNED = ['edges'] as const; // 383.plan.md:751
-// TRACKING ISSUE: TBD — filed by the orchestrator; ship-prep fills the number.
+// TRACKING ISSUE: #408 (unowned documents/files/mounts direct-INSERT residual).
 const RESIDUAL_UNOWNED = ['documents', 'files', 'mounts'] as const;
 const EXPECTED_DIRECT_INSERT_TABLES = [
   ...RESIDUAL_383B_OWNED,
@@ -189,7 +188,7 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
         EXPECTED_DIRECT_INSERT_TABLES.map((t) => `brain.${t}`),
         'EFFECTIVE INSERT reachability (incl. PUBLIC + role inheritance) is exactly the three-class residual: '
           + `383-B-owned {${RESIDUAL_383B_OWNED.join(',')}}, 397-owned {${RESIDUAL_397_OWNED.join(',')}}, `
-          + `UNOWNED {${RESIDUAL_UNOWNED.join(',')}} (tracking issue TBD — see file header)`,
+          + `UNOWNED {${RESIDUAL_UNOWNED.join(',')}} (tracking issue #408 — see file header)`,
       );
       for (const row of dml) {
         assert.ok(!row.t_insert, `${row.rel}: table-level INSERT must not be reachable (all INSERT is column-scoped)`);
@@ -763,7 +762,7 @@ const READ_ALLOWLIST: AuditAllowlist = {
     // NAMED FINDING (r1 blocker 4): unbounded operator-named backup reads. NOT
     // bounded here because a legitimate whole-brain export can exceed any single
     // cap; reported for a file-vs-fix owner decision rather than silently fixed.
-    readFileSync: { n: 2, tag: 'argv-granted-unbounded', why: 'brain import: operator-named backup dir (manifest + tables) — unbounded, tracked finding' },
+    readFileSync: { n: 2, tag: 'argv-granted-unbounded', why: 'brain import: operator-named backup dir (manifest + tables) — unbounded; tracked finding #409' },
   },
   'src/lib/brain/mount.ts': {
     readCappedFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'brain mount source, 64 MiB cap (r1 blocker 4 disclosed hardening — raw readFileSync → bounded reader)' },
@@ -875,8 +874,9 @@ const WRITE_ALLOWLIST: AuditAllowlist = {
     writeFileSync: { n: 3, tag: 'argv-granted-output', why: 'manifest + tables + dump into the granted --out dir' },
   },
   'src/lib/brain/fs.ts': {
-    openSync: { n: 1, tag: 'confined-primitive-owner', why: 'brain fs get output — leaf-safe WRITE-open (O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW); §11-A2/§12-B2' },
-    writeSync: { n: 1, tag: 'confined-primitive-owner', why: 'brain fs get output — fd write on the leaf-safe descriptor' },
+    openSync: { n: 1, tag: 'confined-primitive-owner', why: 'brain fs get output — leaf-safe WRITE-open (O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_NONBLOCK) + fstat regular-file re-proof; §11-A2/§12-B2/r2 blocker 4' },
+    // The byte write is writeAllSync's injected writeFn (default `= writeSync`,
+    // classified in REFERENCE_ALLOWLIST) — no direct writeSync call remains.
   },
   'src/lib/brain/lesson-materialize.ts': {
     mkdirSync: { n: 1, tag: 'confined-primitive-owner', why: 'dream-phase lock dir create (verified confinement posture)' },

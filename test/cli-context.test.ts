@@ -453,10 +453,17 @@ test('authored hostile selector IDs are refused end-to-end without echo (accepta
       assert.equal(result.stderr, '');
       const envelope = json(result);
       assert.equal(envelope['code'], 'PLAN_SCHEMA_INVALID', `hostile id ${quoted}`);
-      assert.ok(
-        !result.stdout.includes('DROP TABLE') && !result.stdout.includes('UNION SELECT') && !result.stdout.includes('@ =='),
-        `the refusal echoed the hostile id ${quoted}`,
-      );
+      // r2 NB1: the refusal never echoes an INJECTION fragment (SQL/jsonpath/
+      // tsquery meta or a traversal shape) across stdout OR stderr. A schema
+      // diagnostic MAY name a benign offending field key (field_path), which is
+      // helpful, not a leak — so the assertion targets executable/meta fragments
+      // specifically, and every id carrying one is covered.
+      const combined = `${result.stdout}${result.stderr}`;
+      for (const fragment of ['DROP TABLE', 'UNION SELECT', 'DELETE FROM', 'workspace_identity', '@ ==', '$ ?', ' || ', '<->', ':*']) {
+        if (hostileId.includes(fragment)) {
+          assert.ok(!combined.includes(fragment), `the refusal echoed injection fragment ${JSON.stringify(fragment)} of ${quoted}`);
+        }
+      }
     } finally {
       fx.cleanup();
     }
@@ -488,6 +495,15 @@ test('authored hostile selector DESCRIPTIONS are carried as literal text through
     assert.deepEqual(bundle['brain_evidence'], []);
     const diagnostics = bundle['diagnostics'] as { code: string }[];
     assert.ok(diagnostics.some((d) => d.code === 'BRAIN_NOT_CONFIGURED'));
+    // r2 NB1: the hostile description is confined to the plan definition and
+    // NEVER crosses into Brain evidence or the diagnostics — where it would gain
+    // evidence/authority trust. Its distinctive injection fragments appear
+    // nowhere outside plan.definitions.
+    assert.ok(!JSON.stringify(bundle['brain_evidence']).includes('DELETE FROM'), 'a hostile description must not enter Brain evidence');
+    assert.ok(!JSON.stringify(bundle['diagnostics']).includes('DELETE FROM'), 'a hostile description must not enter diagnostics');
+    const withoutPlan = { ...bundle };
+    delete withoutPlan['plan'];
+    assert.ok(!JSON.stringify(withoutPlan).includes(hostileDescription), 'the hostile description lives ONLY in the plan definition');
   } finally {
     fx.cleanup();
   }
