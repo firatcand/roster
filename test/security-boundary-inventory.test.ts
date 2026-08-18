@@ -428,8 +428,17 @@ function nearestConstBefore(text: string, id: string, callIdx: number): string |
 // its flags argument (arg index 1). A missing flags arg defaults to O_RDONLY
 // (read). A string literal with w/a/+ is a write; O_WRONLY/O_RDWR/O_CREAT/
 // O_APPEND/O_TRUNC anywhere in the (optionally const-resolved) flags is a write.
-function classifyOpenCalls(text: string, localName: string): { read: number; write: number } {
-  const result = { read: 0, write: 0 };
+// r2 blocker 3: flag classification FAILS CLOSED. A flags expression that is
+// neither a literal, nor contains a recognizable read/write token, nor resolves
+// (one const hop) to text containing one, is 'unknown' — an AUDIT FAILURE
+// naming the site, never a default-read.
+const OPEN_READ_FLAG_TOKENS = /O_RDONLY/;
+
+function classifyOpenCalls(
+  text: string,
+  localName: string,
+): { read: number; write: number; unknown: number } {
+  const result = { read: 0, write: 0, unknown: 0 };
   const re = new RegExp(`\\b${localName}\\s*\\(`, 'g');
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
@@ -437,34 +446,143 @@ function classifyOpenCalls(text: string, localName: string): { read: number; wri
     if (/typeof\s*$/.test(before)) continue; // a type position, not a call
     const parenIdx = m.index + m[0].length - 1;
     const flagExpr = callArgs(text, parenIdx)[1];
-    result[classifyOpenFlags(text, flagExpr, m.index) ? 'write' : 'read'] += 1;
+    result[classifyOpenFlags(text, flagExpr, m.index)] += 1;
   }
   return result;
 }
 
-function classifyOpenFlags(text: string, flagExpr: string | undefined, callIdx: number): boolean {
-  if (flagExpr === undefined) return false; // defaults to O_RDONLY
+function classifyOpenFlags(
+  text: string,
+  flagExpr: string | undefined,
+  callIdx: number,
+): 'read' | 'write' | 'unknown' {
+  if (flagExpr === undefined) return 'read'; // Node documents the default as O_RDONLY
   const literal = flagExpr.replace(/\s+/gu, '').match(/^['"]([^'"]+)['"]$/u);
-  if (literal) return /[wa+]/u.test(literal[1]!);
-  if (OPEN_WRITE_FLAG_TOKENS.test(flagExpr)) return true;
+  if (literal) return /[wa+]/u.test(literal[1]!) ? 'write' : 'read';
+  if (OPEN_WRITE_FLAG_TOKENS.test(flagExpr)) return 'write';
+  if (OPEN_READ_FLAG_TOKENS.test(flagExpr)) return 'read';
+  let sawRead = false;
   for (const id of flagExpr.match(/[A-Za-z_$][A-Za-z0-9_$]*/gu) ?? []) {
     const def = nearestConstBefore(text, id, callIdx);
-    if (def !== null && OPEN_WRITE_FLAG_TOKENS.test(def)) return true;
+    if (def === null) continue;
+    if (OPEN_WRITE_FLAG_TOKENS.test(def)) return 'write';
+    if (OPEN_READ_FLAG_TOKENS.test(def) || /^['"][^wa+]*['"]$/u.test(def.trim())) sawRead = true;
   }
-  return false;
+  return sawRead ? 'read' : 'unknown';
 }
 
-function scanSourceFsUsage(): { occurrences: FsOccurrence[]; unclassified: string[] } {
+// r2 blocker 3: NON-CALL references of a watched fs identifier (aliasing like
+// `const w = writeFileSync`, seam-object shorthand `{ openSync, ... }`) are
+// counted and must match the classified REFERENCE_ALLOWLIST exactly — a new
+// alias fails the audit instead of silently escaping the call counts. Excluded
+// occurrence shapes: the import statement itself, direct calls, `typeof` (type
+// positions), and `name:` key/type-member positions.
+// Blank comments and string/template contents with SPACES (index-preserving)
+// so the reference audit sees only code positions. A watched-name occurrence
+// inside prose or a message is not a reference; an alias cannot live inside a
+// string. Template-expression interiors are blanked too — an alias ASSIGNMENT
+// cannot occur there, only a (rare) stringified function reference, accepted.
+function blankNonCode(text: string): string {
+  const out = text.split('');
+  type State = 'code' | 'line' | 'block' | 'single' | 'double' | 'template';
+  let state: State = 'code';
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i]!;
+    const next = text[i + 1];
+    if (state === 'code') {
+      if (c === '/' && next === '/') state = 'line';
+      else if (c === '/' && next === '*') state = 'block';
+      else if (c === "'") state = 'single';
+      else if (c === '"') state = 'double';
+      else if (c === '`') state = 'template';
+      continue;
+    }
+    if (state === 'line') {
+      if (c === '\n') state = 'code';
+      else out[i] = ' ';
+      continue;
+    }
+    if (state === 'block') {
+      if (c === '*' && next === '/') {
+        state = 'code';
+        i += 1;
+      } else if (c !== '\n') out[i] = ' ';
+      continue;
+    }
+    // string states: blank contents, keep the delimiters; honor escapes.
+    if (c === '\\') {
+      out[i] = ' ';
+      if (i + 1 < text.length) out[i + 1] = ' ';
+      i += 1;
+      continue;
+    }
+    if ((state === 'single' && c === "'") || (state === 'double' && c === '"') || (state === 'template' && c === '`')) {
+      state = 'code';
+      continue;
+    }
+    if (c !== '\n') out[i] = ' ';
+  }
+  return out.join('');
+}
+
+function countReferences(
+  text: string,
+  local: string,
+  exemptRanges: readonly [number, number][],
+): number {
+  const code = blankNonCode(text);
+  const re = new RegExp(`\\b${local}\\b`, 'g');
+  let count = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(code)) !== null) {
+    const idx = m.index;
+    if (exemptRanges.some(([start, end]) => idx >= start && idx < end)) continue;
+    const after = code.slice(idx + local.length);
+    if (/^\s*\(/u.test(after)) continue; // a call — counted elsewhere
+    if (/^\s*:/u.test(after)) continue; // an object/type KEY position
+    const before = code.slice(Math.max(0, idx - 12), idx);
+    if (/typeof\s*$/u.test(before)) continue; // a type-only reference
+    count += 1;
+  }
+  return count;
+}
+
+// Classified non-call reference sites (file → local name → exact count). Every
+// entry is a seam-object function reference the repo's injectable-fs pattern
+// requires (realBoundedFs / realEvidenceFs / the three workspace-io real-fs
+// objects); anything else must be reworked or classified here deliberately.
+const REFERENCE_ALLOWLIST: Record<string, Record<string, number>> = {
+  'src/lib/bounded-read.ts': { openSync: 1 }, // realBoundedFs seam object
+  'src/lib/evidence-read.ts': { openSync: 1 }, // realEvidenceFs seam object
+  'src/lib/workspace-io.ts': {
+    // realWorkspaceReadFs + realWorkspaceDurabilityFs + realWorkspaceMutationFs
+    openSync: 3,
+    writeSync: 1,
+    fchmodSync: 1,
+    linkSync: 1,
+    mkdirSync: 1,
+    renameSync: 1,
+    rmdirSync: 1,
+    unlinkSync: 1,
+  },
+};
+
+function scanSourceFsUsage(rootDir: string = join(ROOT, 'src')): { occurrences: FsOccurrence[]; unclassified: string[] } {
   const occurrences: FsOccurrence[] = [];
   const unclassified: string[] = [];
-  for (const abs of listSourceFiles(join(ROOT, 'src'))) {
-    const file = relative(ROOT, abs);
+  const labelRoot = rootDir === join(ROOT, 'src') ? ROOT : rootDir;
+  for (const abs of listSourceFiles(rootDir)) {
+    const file = relative(labelRoot, abs);
     const text = readFileSync(abs, 'utf8');
     const imported = new Map<string, { orig: string; mod: string }>();
+    // Ranges the reference audit must not count: the import statements
+    // themselves and the sanctioned fs-extra default destructure.
+    const exemptRanges: [number, number][] = [];
     const importRe = /import\s+(type\s+)?({[\s\S]*?}|\w+|\*\s+as\s+\w+)\s*from\s*'([^']+)'/g;
     let m: RegExpExecArray | null;
     while ((m = importRe.exec(text)) !== null) {
       const [, typeOnly, clause, mod] = m;
+      exemptRanges.push([m.index, m.index + m[0].length]);
       const isFs = FS_MODULES.has(mod!);
       const isFsExtra = mod === 'fs-extra';
       if ((!isFs && !isFsExtra) || typeOnly) continue;
@@ -483,8 +601,9 @@ function scanSourceFsUsage(): { occurrences: FsOccurrence[]; unclassified: strin
     }
     for (const [local, info] of [...imported]) {
       if (info.orig !== 'default' || info.mod !== 'fs-extra') continue;
-      const destructured = text.match(new RegExp(`const\\s*{([^}]*)}\\s*=\\s*${local}\\b`));
+      const destructured = new RegExp(`const\\s*{([^}]*)}\\s*=\\s*${local}\\b`).exec(text);
       if (destructured) {
+        exemptRanges.push([destructured.index, destructured.index + destructured[0].length]);
         for (let spec of destructured[1]!.split(',')) {
           spec = spec.trim();
           if (spec.length === 0) continue;
@@ -506,28 +625,53 @@ function scanSourceFsUsage(): { occurrences: FsOccurrence[]; unclassified: strin
             const split = classifyOpenCalls(text, `${local}.${name}`);
             if (split.read > 0) occurrences.push({ file, name, count: split.read, kind: 'read' });
             if (split.write > 0) occurrences.push({ file, name, count: split.write, kind: 'mutation' });
+            if (split.unknown > 0) {
+              unclassified.push(`${file}: ${local}.${name} has ${split.unknown} call(s) with UNRESOLVED flags — make the flags a literal/recognized-const or classify the site`);
+            }
           } else if (info.mod !== 'fs-extra' && READ_FAMILY.has(name)) occurrences.push({ file, name, count, kind: 'read' });
           else if (!INERT_FS_EXPORTS.has(name)) unclassified.push(`${file}: ${local}.${name} (${count})`);
         }
         continue;
       }
       const mutation = info.mod === 'fs-extra' ? FSEXTRA_MUTATION_FAMILY : MUTATION_FAMILY;
-      if (info.mod !== 'fs-extra' && OPEN_FAMILY.has(info.orig)) {
+      const isOpen = info.mod !== 'fs-extra' && OPEN_FAMILY.has(info.orig);
+      const isMutation = mutation.has(info.orig);
+      const isRead = info.mod !== 'fs-extra' && READ_FAMILY.has(info.orig);
+      if (!isOpen && !isMutation && !isRead) {
+        if (!INERT_FS_EXPORTS.has(info.orig)) unclassified.push(`${file}: import ${info.orig}`);
+        continue;
+      }
+      // r2 blocker 3: the reference audit — non-call uses (aliasing, seam
+      // objects) must match the classified allowlist exactly.
+      const refs = countReferences(text, local, exemptRanges);
+      const allowedRefs = REFERENCE_ALLOWLIST[file]?.[local] ?? 0;
+      if (refs !== allowedRefs) {
+        unclassified.push(
+          `${file}: ${local} has ${refs} non-call reference(s) (allowlisted: ${allowedRefs}) — an alias/seam escape; classify it in REFERENCE_ALLOWLIST or remove the alias`,
+        );
+      }
+      if (isOpen) {
         // Per-call flag classification, keyed on the LOCAL name (covers both
         // bare `openSync(` and injected `fs.openSync(` call syntax).
         const split = classifyOpenCalls(text, local);
         if (split.read > 0) occurrences.push({ file, name: info.orig, count: split.read, kind: 'read' });
         if (split.write > 0) occurrences.push({ file, name: info.orig, count: split.write, kind: 'mutation' });
-        continue;
-      }
-      const isMutation = mutation.has(info.orig);
-      const isRead = info.mod !== 'fs-extra' && READ_FAMILY.has(info.orig);
-      if (!isMutation && !isRead) {
-        if (!INERT_FS_EXPORTS.has(info.orig)) unclassified.push(`${file}: import ${info.orig}`);
+        if (split.unknown > 0) {
+          unclassified.push(`${file}: ${local} has ${split.unknown} open call(s) with UNRESOLVED flags — make the flags a literal/recognized-const or classify the site`);
+        }
+        if (split.read + split.write + split.unknown === 0 && refs === 0) {
+          unclassified.push(`${file}: imported ${info.orig} has zero calls and zero references — dead import (remove) or an escape (trace it)`);
+        }
         continue;
       }
       const count = countCalls(text, local);
       if (count > 0) occurrences.push({ file, name: info.orig, count, kind: isMutation ? 'mutation' : 'read' });
+      // r2 blocker 3: an imported watched fs function with ZERO direct calls is
+      // itself a finding — a dead import or an aliasing escape (references are
+      // audited above; zero of both means the import does nothing visible).
+      else if (refs === 0) {
+        unclassified.push(`${file}: imported ${info.orig} has zero calls and zero references — dead import (remove) or an escape (trace it)`);
+      }
     }
     if (file !== 'src/lib/bounded-read.ts') {
       for (const wrapper of WRAPPER_READS) {
@@ -855,17 +999,20 @@ test('T-INV-1W — the file-WRITE surface of src/** is a closed classified set (
   assert.deepEqual(problems, [], `write-audit drift:\n${problems.join('\n')}`);
 });
 
-// r1 blocker 4 — the discovery scan reads fs usage through a single-quoted
-// static-import regex and direct call syntax. That assumption is ENFORCED here,
-// not assumed: no src file may reach a filesystem module by a syntax the scan
-// cannot see — double-quoted imports, `require()`, dynamic `import()`, or a
-// namespace bracket-access on an fs binding. A new such syntax fails loudly so
-// the inventory is re-hardened before it can hide a write.
-test('T-INV-1S — no src fs access uses a syntax the discovery scan cannot see (acceptance 1)', () => {
+// r1 blocker 4 / r2 blocker 3 — the discovery scan reads fs usage through a
+// single-quoted static-import regex and direct call syntax. That assumption is
+// ENFORCED here, not assumed: no src file may reach a filesystem module by a
+// syntax the scan cannot see — double-quoted imports, `require()`, dynamic
+// `import()`, namespace bracket access, RE-EXPORTS, or destructuring an fs
+// namespace outside the sanctioned fs-extra default pattern. A new such syntax
+// fails loudly so the inventory is re-hardened before it can hide a write.
+// (Aliasing `const w = writeFileSync` is caught by the scan's own reference
+// audit — countReferences vs REFERENCE_ALLOWLIST — proven by T-INV-1P.)
+function findUnscannedSyntax(rootDir: string, labelRoot: string = rootDir): string[] {
   const problems: string[] = [];
   const fsModulePattern = 'node:fs(?:/promises)?|fs(?:/promises)?|fs-extra';
-  for (const abs of listSourceFiles(join(ROOT, 'src'))) {
-    const file = relative(ROOT, abs);
+  for (const abs of listSourceFiles(rootDir)) {
+    const file = relative(labelRoot, abs);
     const text = readFileSync(abs, 'utf8');
     // Double-quoted static import of an fs module (the scan only reads single).
     if (new RegExp(`\\bfrom\\s+"(?:${fsModulePattern})"`, 'u').test(text)) {
@@ -879,19 +1026,117 @@ test('T-INV-1S — no src fs access uses a syntax the discovery scan cannot see 
     if (new RegExp(`\\bimport\\s*\\(\\s*['"](?:${fsModulePattern})['"]`, 'u').test(text)) {
       problems.push(`${file}: dynamic import() of an fs module — not statically classified`);
     }
-    // Bracket access on any local bound to an fs namespace import
-    // (`import * as fs` / `import fs from 'fs-extra'`), e.g. fs['writeFileSync'].
+    // Re-export of an fs module's surface (named or star): a consumer would
+    // reach fs through THIS module, invisible to the per-file import scan.
+    if (new RegExp(`\\bexport\\s+(?:\\*|\\{[^}]*\\})\\s*from\\s*['"](?:${fsModulePattern})['"]`, 'u').test(text)) {
+      problems.push(`${file}: re-export from an fs module — not statically classified`);
+    }
     const nsNames = new Set<string>();
-    const nsRe = new RegExp(`import\\s+(?:\\*\\s+as\\s+(\\w+)|(\\w+))\\s+from\\s+'(?:${fsModulePattern})'`, 'gu');
+    const nsRe = new RegExp(`import\\s+(?:\\*\\s+as\\s+(\\w+)|(\\w+))\\s+from\\s+['"](?:${fsModulePattern})['"]`, 'gu');
     let nm: RegExpExecArray | null;
     while ((nm = nsRe.exec(text)) !== null) nsNames.add((nm[1] ?? nm[2])!);
     for (const ns of nsNames) {
+      // Bracket access, e.g. fs['writeFileSync'](...).
       if (new RegExp(`\\b${ns}\\s*\\[`, 'u').test(text)) {
         problems.push(`${file}: bracket access ${ns}[...] on an fs namespace — not statically classified`);
       }
+      // Destructuring an fs namespace binding OUTSIDE the sanctioned fs-extra
+      // default pattern the scanner itself classifies (`const {..} = fsExtra`).
+      const destructures = [...text.matchAll(new RegExp(`(?:const|let|var)\\s*\\{[^}]*\\}\\s*=\\s*${ns}\\b`, 'gu'))];
+      // `const {..} = fsExtra` is the ONE sanctioned destructure (the scanner
+      // classifies its names); any other namespace, or a second fsExtra one,
+      // is unscanned syntax.
+      const sanctionedCount = ns === 'fsExtra' ? 1 : 0;
+      if (destructures.length > sanctionedCount) {
+        problems.push(`${file}: destructuring the fs namespace '${ns}' — not statically classified`);
+      }
     }
   }
+  return problems;
+}
+
+test('T-INV-1S — no src fs access uses a syntax the discovery scan cannot see (acceptance 1)', () => {
+  const problems = findUnscannedSyntax(join(ROOT, 'src'), ROOT);
   assert.deepEqual(problems, [], `unscanned fs-access syntax in src/**:\n${problems.join('\n')}`);
+});
+
+// r2 blocker 3 — PLANTED POSITIVE CONTROLS: every forbidden syntax and every
+// fail-closed scan rule is proven LIVE against tmp fixtures (never checked in).
+// A rule without a planted control is an assumption; these are the proofs.
+test('T-INV-1P — planted fixtures prove the audit actually fails on every escape syntax (acceptance 1)', () => {
+  const plant = mkdtempSync(join(tmpdir(), 'roster-364-audit-probe-'));
+  try {
+    const cases: readonly { name: string; source: string; expect: RegExp; via: 'syntax' | 'scan' }[] = [
+      {
+        name: 'double-quoted-import.ts',
+        source: 'import { writeFileSync } from "node:fs";\nwriteFileSync("x", "y");\n',
+        expect: /double-quoted fs import/u,
+        via: 'syntax',
+      },
+      {
+        name: 'require-fs.ts',
+        source: "const fs2 = require('node:fs');\nfs2.writeFileSync('x', 'y');\n",
+        expect: /require\(\) of an fs module/u,
+        via: 'syntax',
+      },
+      {
+        name: 'dynamic-import.ts',
+        source: "const fs3 = await import('node:fs');\nfs3.writeFileSync('x', 'y');\n",
+        expect: /dynamic import\(\) of an fs module/u,
+        via: 'syntax',
+      },
+      {
+        name: 're-export.ts',
+        source: "export { rmSync } from 'node:fs';\n",
+        expect: /re-export from an fs module/u,
+        via: 'syntax',
+      },
+      {
+        name: 'bracket-access.ts',
+        source: "import * as fs4 from 'node:fs';\nfs4['rmSync']('x');\n",
+        expect: /bracket access fs4/u,
+        via: 'syntax',
+      },
+      {
+        name: 'namespace-destructure.ts',
+        source: "import * as fs5 from 'node:fs';\nconst { rmSync } = fs5;\nrmSync('x');\n",
+        expect: /destructuring the fs namespace 'fs5'/u,
+        via: 'syntax',
+      },
+      {
+        name: 'alias.ts',
+        source: "import { writeFileSync } from 'node:fs';\nconst w = writeFileSync;\nw('x', 'y');\n",
+        expect: /writeFileSync has 1 non-call reference/u,
+        via: 'scan',
+      },
+      {
+        name: 'dead-import.ts',
+        source: "import { unlinkSync } from 'node:fs';\nexport const nothing = 1;\n",
+        expect: /imported unlinkSync has zero calls and zero references/u,
+        via: 'scan',
+      },
+      {
+        name: 'unresolved-flags.ts',
+        source: "import { openSync } from 'node:fs';\nimport { FLAGS } from './elsewhere.ts';\nopenSync('x', FLAGS);\n",
+        expect: /openSync has 1 open call\(s\) with UNRESOLVED flags/u,
+        via: 'scan',
+      },
+    ];
+    for (const probe of cases) {
+      const dir = join(plant, probe.name.replace('.ts', ''));
+      mkdirSync(dir);
+      writeFileSync(join(dir, probe.name), probe.source);
+      const findings = probe.via === 'syntax'
+        ? findUnscannedSyntax(dir)
+        : scanSourceFsUsage(dir).unclassified;
+      assert.ok(
+        findings.some((f) => probe.expect.test(f)),
+        `planted '${probe.name}' must be caught (${probe.via}); findings: ${JSON.stringify(findings)}`,
+      );
+    }
+  } finally {
+    rmSync(plant, { recursive: true, force: true });
+  }
 });
 
 // T-INV-3 (§3.3): the global negative — no RLS, no tenancy, no per-scope or
