@@ -1,10 +1,20 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import type pg from 'pg';
+import { RosterError, EXIT_ERROR } from '../errors.ts';
+import { readCappedFileSync } from '../bounded-read.ts';
+import { MAX_SOURCE_BYTES } from './source-contracts.ts';
 import { type Embedder, toVectorLiteral } from './embed.ts';
 
 const MAX_CHUNK_CHARS = 1500;
+
+// #364 (r1 blocker 4): the mount source is an argv-granted external read — the
+// grant is the exact path the host wrote onto the CLI. It is read through the
+// SAME capped reader as `brain fs put`/`run report`, with an explicit 64 MiB
+// ceiling (MAX_SOURCE_BYTES — the brain's own single-object limit, so a source
+// larger than the store could ever hold is refused up front) instead of an
+// unbounded readFileSync that would buffer a multi-GiB file whole.
+export const MAX_MOUNT_SOURCE_BYTES = MAX_SOURCE_BYTES;
 
 export type MountResult = {
   mounted: boolean;
@@ -231,7 +241,26 @@ export async function mountFile(
   embedder: Embedder | null = null,
 ): Promise<MountResult> {
   const sourcePath = resolve(filePath);
-  const rawBytes = readFileSync(sourcePath);
+  const read = readCappedFileSync(sourcePath, MAX_MOUNT_SOURCE_BYTES);
+  if (read.state === 'unreadable') {
+    throw new RosterError({
+      header: `Cannot read mount source '${filePath}'`,
+      body: `The file could not be read: ${read.error}.`,
+      remedy: 'Check the path and permissions, then retry.',
+      exitCode: EXIT_ERROR,
+      code: 'BRAIN_MOUNT_INPUT_UNREADABLE',
+    });
+  }
+  if (read.state === 'over-cap') {
+    throw new RosterError({
+      header: `Mount source '${filePath}' is too large`,
+      body: `The input exceeds the ${MAX_MOUNT_SOURCE_BYTES}-byte (64 MiB) limit for a single mounted file.`,
+      remedy: 'Split or compress the file, then retry.',
+      exitCode: EXIT_ERROR,
+      code: 'BRAIN_MOUNT_INPUT_TOO_LARGE',
+    });
+  }
+  const rawBytes = read.bytes;
 
   await client.query('BEGIN');
   try {

@@ -332,7 +332,11 @@ const FSEXTRA_MUTATION_FAMILY = new Set([
   'ensureFileSync', 'ensureLink', 'ensureLinkSync', 'ensureSymlink', 'ensureSymlinkSync',
   'outputJson', 'outputJsonSync', 'writeJson', 'writeJsonSync', 'mkdirp', 'mkdirpSync',
 ]);
-const READ_FAMILY = new Set(['readFileSync', 'readFile', 'createReadStream', 'openSync', 'open']);
+const READ_FAMILY = new Set(['readFileSync', 'readFile', 'createReadStream']);
+// openSync/open are classified PER CALL by their flags (a write/append/create
+// open is a mutation, not a read) — see classifyOpenCalls.
+const OPEN_FAMILY = new Set(['openSync', 'open']);
+const OPEN_WRITE_FLAG_TOKENS = /O_WRONLY|O_RDWR|O_CREAT|O_APPEND|O_TRUNC/;
 // Repo-owned capped readers: consuming them is the SANCTIONED way to read an
 // argv-granted path, so their call sites are audited alongside the raw family.
 const WRAPPER_READS = ['readCappedFileSync', 'readCappedStream'] as const;
@@ -362,6 +366,76 @@ function countCalls(text: string, localName: string): number {
   let count = 0;
   while (re.exec(text) !== null) count += 1;
   return count;
+}
+
+// The balanced argument list of a call whose '(' is at parenIdx.
+function callArgs(text: string, parenIdx: number): string[] {
+  let depth = 0;
+  const args: string[] = [];
+  let cur = '';
+  for (let i = parenIdx; i < text.length; i += 1) {
+    const c = text[i]!;
+    if (c === '(') {
+      depth += 1;
+      if (depth === 1) continue;
+    } else if (c === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        args.push(cur);
+        break;
+      }
+    } else if (c === ',' && depth === 1) {
+      args.push(cur);
+      cur = '';
+      continue;
+    }
+    cur += c;
+  }
+  return args.map((s) => s.trim());
+}
+
+// The nearest `const <id> = <expr>;` whose definition PRECEDES callIdx — so a
+// shadowed const name (two `const flags` in one file) resolves to the one in
+// scope at the call, not the first in the file.
+function nearestConstBefore(text: string, id: string, callIdx: number): string | null {
+  const re = new RegExp(`const\\s+${id}\\s*(?::[^=]+)?=\\s*([^;]+);`, 'g');
+  let best: string | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index < callIdx) best = m[1]!;
+    else break;
+  }
+  return best;
+}
+
+// Classify each openSync/open call as a read-open or a write-open by inspecting
+// its flags argument (arg index 1). A missing flags arg defaults to O_RDONLY
+// (read). A string literal with w/a/+ is a write; O_WRONLY/O_RDWR/O_CREAT/
+// O_APPEND/O_TRUNC anywhere in the (optionally const-resolved) flags is a write.
+function classifyOpenCalls(text: string, localName: string): { read: number; write: number } {
+  const result = { read: 0, write: 0 };
+  const re = new RegExp(`\\b${localName}\\s*\\(`, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const before = text.slice(Math.max(0, m.index - 12), m.index);
+    if (/typeof\s*$/.test(before)) continue; // a type position, not a call
+    const parenIdx = m.index + m[0].length - 1;
+    const flagExpr = callArgs(text, parenIdx)[1];
+    result[classifyOpenFlags(text, flagExpr, m.index) ? 'write' : 'read'] += 1;
+  }
+  return result;
+}
+
+function classifyOpenFlags(text: string, flagExpr: string | undefined, callIdx: number): boolean {
+  if (flagExpr === undefined) return false; // defaults to O_RDONLY
+  const literal = flagExpr.replace(/\s+/gu, '').match(/^['"]([^'"]+)['"]$/u);
+  if (literal) return /[wa+]/u.test(literal[1]!);
+  if (OPEN_WRITE_FLAG_TOKENS.test(flagExpr)) return true;
+  for (const id of flagExpr.match(/[A-Za-z_$][A-Za-z0-9_$]*/gu) ?? []) {
+    const def = nearestConstBefore(text, id, callIdx);
+    if (def !== null && OPEN_WRITE_FLAG_TOKENS.test(def)) return true;
+  }
+  return false;
 }
 
 function scanSourceFsUsage(): { occurrences: FsOccurrence[]; unclassified: string[] } {
@@ -412,12 +486,24 @@ function scanSourceFsUsage(): { occurrences: FsOccurrence[]; unclassified: strin
         for (const [name, count] of counts) {
           const mutation = info.mod === 'fs-extra' ? FSEXTRA_MUTATION_FAMILY : MUTATION_FAMILY;
           if (mutation.has(name)) occurrences.push({ file, name, count, kind: 'mutation' });
-          else if (info.mod !== 'fs-extra' && READ_FAMILY.has(name)) occurrences.push({ file, name, count, kind: 'read' });
+          else if (info.mod !== 'fs-extra' && OPEN_FAMILY.has(name)) {
+            const split = classifyOpenCalls(text, `${local}.${name}`);
+            if (split.read > 0) occurrences.push({ file, name, count: split.read, kind: 'read' });
+            if (split.write > 0) occurrences.push({ file, name, count: split.write, kind: 'mutation' });
+          } else if (info.mod !== 'fs-extra' && READ_FAMILY.has(name)) occurrences.push({ file, name, count, kind: 'read' });
           else if (!INERT_FS_EXPORTS.has(name)) unclassified.push(`${file}: ${local}.${name} (${count})`);
         }
         continue;
       }
       const mutation = info.mod === 'fs-extra' ? FSEXTRA_MUTATION_FAMILY : MUTATION_FAMILY;
+      if (info.mod !== 'fs-extra' && OPEN_FAMILY.has(info.orig)) {
+        // Per-call flag classification, keyed on the LOCAL name (covers both
+        // bare `openSync(` and injected `fs.openSync(` call syntax).
+        const split = classifyOpenCalls(text, local);
+        if (split.read > 0) occurrences.push({ file, name: info.orig, count: split.read, kind: 'read' });
+        if (split.write > 0) occurrences.push({ file, name: info.orig, count: split.write, kind: 'mutation' });
+        continue;
+      }
       const isMutation = mutation.has(info.orig);
       const isRead = info.mod !== 'fs-extra' && READ_FAMILY.has(info.orig);
       if (!isMutation && !isRead) {
@@ -441,6 +527,10 @@ function scanSourceFsUsage(): { occurrences: FsOccurrence[]; unclassified: strin
 type AuditTag =
   | 'confined-primitive-owner'
   | 'argv-granted-external-read'
+  // A NAMED FINDING (r1 blocker 4): an argv-granted read that is NOT yet bounded
+  // or digest-verified. Not a silent blessing — recorded in the inventory and in
+  // the plan DEVIATIONS as a candidate for the same bounded treatment as fs put.
+  | 'argv-granted-unbounded'
   | 'argv-granted-output'
   | 'install-surface'
   | 'v1-legacy'
@@ -506,13 +596,16 @@ const READ_ALLOWLIST: AuditAllowlist = {
   },
   'src/lib/brain/fs.ts': {
     readCappedFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'brain fs put --file, 64 MiB cap (§11-A2 hardening — raw readFileSync → bounded reader)' },
-    openSync: { n: 1, tag: 'confined-primitive-owner', why: 'brain fs get: leaf-safe write-open (O_NOFOLLOW) — the fd is written, not read; descriptor acquisition audited here like ledger.ts write-opens' },
+    // the fs get leaf-safe WRITE-open is classified as a mutation (see WRITE_ALLOWLIST).
   },
   'src/lib/brain/import.ts': {
-    readFileSync: { n: 2, tag: 'argv-granted-external-read', why: 'brain import: operator-named backup dir (manifest + tables)' },
+    // NAMED FINDING (r1 blocker 4): unbounded operator-named backup reads. NOT
+    // bounded here because a legitimate whole-brain export can exceed any single
+    // cap; reported for a file-vs-fix owner decision rather than silently fixed.
+    readFileSync: { n: 2, tag: 'argv-granted-unbounded', why: 'brain import: operator-named backup dir (manifest + tables) — unbounded, tracked finding' },
   },
   'src/lib/brain/mount.ts': {
-    readFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'brain mount: operator-named source file (mount.ts:234)' },
+    readCappedFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'brain mount source, 64 MiB cap (r1 blocker 4 disclosed hardening — raw readFileSync → bounded reader)' },
   },
   'src/lib/codex-preflight.ts': {
     readFileSync: { n: 2, tag: 'install-surface', why: 'reads ~/.codex config for subscription attestation' },
@@ -551,7 +644,7 @@ const READ_ALLOWLIST: AuditAllowlist = {
     readFileSync: { n: 1, tag: 'v1-legacy', why: 'migration engine (one-way v1→v2, #361-#363 retire)' },
   },
   'src/lib/migrate/lock.ts': {
-    openSync: { n: 1, tag: 'v1-legacy', why: 'migration lock create-only probe' },
+    openSync: { n: 1, tag: 'v1-legacy', why: "migration lock read-open ('r') probe" },
   },
   'src/lib/migrate/manifest.ts': {
     readFileSync: { n: 2, tag: 'v1-legacy', why: 'migration manifest reader' },
@@ -566,15 +659,13 @@ const READ_ALLOWLIST: AuditAllowlist = {
     readFileSync: { n: 2, tag: 'packaged-asset', why: 'package.json version from ROSTER_ROOT' },
   },
   'src/lib/persistence/local/ledger.ts': {
-    openSync: { n: 9, tag: 'confined-primitive-owner', why: 'ops ledger: O_NOFOLLOW/O_EXCL descriptor discipline' },
+    openSync: { n: 4, tag: 'confined-primitive-owner', why: 'ops ledger read-opens (RO_NOFOLLOW + read probe) — 5 write-opens audited in WRITE_ALLOWLIST' },
     readFileSync: { n: 2, tag: 'confined-primitive-owner', why: 'fd-reads AFTER descriptor verification (never a path)' },
   },
   'src/lib/persistence/migrate-core.ts': {
     readFileSync: { n: 1, tag: 'packaged-asset', why: 'data/ops schema SQL from ROSTER_ROOT' },
   },
-  'src/lib/persistence/setup.ts': {
-    openSync: { n: 1, tag: 'confined-primitive-owner', why: 'setup journal create-only open' },
-  },
+  // setup.ts's openSync is a create-only WRITE-open (wx) — audited in WRITE_ALLOWLIST.
   'src/lib/plan-ceilings.ts': {
     readFileSync: { n: 1, tag: 'packaged-asset', why: 'plan-ceilings data from ROSTER_ROOT' },
   },
@@ -597,7 +688,7 @@ const READ_ALLOWLIST: AuditAllowlist = {
     readFileSync: { n: 2, tag: 'v1-legacy', why: 'v1 scaffold upgrade reads (baseline + on-disk)' },
   },
   'src/lib/workspace-io.ts': {
-    openSync: { n: 4, tag: 'confined-primitive-owner', why: 'THE v2 confined read/write boundary' },
+    openSync: { n: 3, tag: 'confined-primitive-owner', why: 'v2 confined read-opens (O_RDONLY[+O_NOFOLLOW]) — 1 write-open audited in WRITE_ALLOWLIST' },
   },
   'src/lib/workspace-probe.ts': {
     readFileSync: { n: 1, tag: 'v1-legacy', why: 'v1 workspace probe' },
@@ -623,7 +714,8 @@ const WRITE_ALLOWLIST: AuditAllowlist = {
     writeFileSync: { n: 3, tag: 'argv-granted-output', why: 'manifest + tables + dump into the granted --out dir' },
   },
   'src/lib/brain/fs.ts': {
-    writeSync: { n: 1, tag: 'confined-primitive-owner', why: 'brain fs get output — THE leaf-safe confined writer (O_NOFOLLOW open + fd write + default-path cwd confinement; §11-A2/§12-B2)' },
+    openSync: { n: 1, tag: 'confined-primitive-owner', why: 'brain fs get output — leaf-safe WRITE-open (O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW); §11-A2/§12-B2' },
+    writeSync: { n: 1, tag: 'confined-primitive-owner', why: 'brain fs get output — fd write on the leaf-safe descriptor' },
   },
   'src/lib/brain/lesson-materialize.ts': {
     mkdirSync: { n: 1, tag: 'confined-primitive-owner', why: 'dream-phase lock dir create (verified confinement posture)' },
@@ -681,6 +773,7 @@ const WRITE_ALLOWLIST: AuditAllowlist = {
     unlinkSync: { n: 1, tag: 'confined-primitive-owner', why: 'reject unlink after re-confinement' },
   },
   'src/lib/persistence/local/ledger.ts': {
+    openSync: { n: 5, tag: 'confined-primitive-owner', why: 'ops ledger write-opens (wx create-only + O_APPEND|O_CREAT segment append) — O_NOFOLLOW/O_EXCL discipline' },
     chmodSync: { n: 3, tag: 'confined-primitive-owner', why: 'owned-dir/file mode repair inside confinedLedgerDir' },
     fchmodSync: { n: 1, tag: 'confined-primitive-owner', why: 'fd-scoped mode on an owned descriptor' },
     ftruncateSync: { n: 1, tag: 'confined-primitive-owner', why: 'ledger recovery truncate on a verified fd (ledger.ts:1241)' },
@@ -694,6 +787,7 @@ const WRITE_ALLOWLIST: AuditAllowlist = {
     unlinkSync: { n: 1, tag: 'confined-primitive-owner', why: 'journal removal at completed setup' },
   },
   'src/lib/persistence/setup.ts': {
+    openSync: { n: 1, tag: 'confined-primitive-owner', why: 'setup journal create-only WRITE-open (wx)' },
     mkdirSync: { n: 1, tag: 'confined-primitive-owner', why: 'ops tree create under ensureOwnedDir discipline' },
     unlinkSync: { n: 2, tag: 'confined-primitive-owner', why: 'journal/tmp cleanup' },
     writeSync: { n: 1, tag: 'confined-primitive-owner', why: 'journal fd write' },
@@ -720,6 +814,7 @@ const WRITE_ALLOWLIST: AuditAllowlist = {
     writeFileSync: { n: 1, tag: 'v1-legacy', why: 'v1 scaffold upgrade file write (upgrade.ts:296)' },
   },
   'src/lib/workspace-io.ts': {
+    openSync: { n: 1, tag: 'confined-primitive-owner', why: 'v2 confined WRITE-open (O_CREAT|O_WRONLY) for the atomic temporary' },
     fchmodSync: { n: 1, tag: 'confined-primitive-owner', why: 'fd-scoped mode on an owned descriptor' },
     linkSync: { n: 4, tag: 'confined-primitive-owner', why: 'create-once publication chain' },
     mkdirSync: { n: 2, tag: 'confined-primitive-owner', why: 'anchored component create' },
@@ -741,6 +836,45 @@ test('T-INV-1W — the file-WRITE surface of src/** is a closed classified set (
   const { occurrences } = scanSourceFsUsage();
   const problems = diffAgainstAllowlist(occurrences.filter((o) => o.kind === 'mutation'), WRITE_ALLOWLIST);
   assert.deepEqual(problems, [], `write-audit drift:\n${problems.join('\n')}`);
+});
+
+// r1 blocker 4 — the discovery scan reads fs usage through a single-quoted
+// static-import regex and direct call syntax. That assumption is ENFORCED here,
+// not assumed: no src file may reach a filesystem module by a syntax the scan
+// cannot see — double-quoted imports, `require()`, dynamic `import()`, or a
+// namespace bracket-access on an fs binding. A new such syntax fails loudly so
+// the inventory is re-hardened before it can hide a write.
+test('T-INV-1S — no src fs access uses a syntax the discovery scan cannot see (acceptance 1)', () => {
+  const problems: string[] = [];
+  const fsModulePattern = 'node:fs(?:/promises)?|fs(?:/promises)?|fs-extra';
+  for (const abs of listSourceFiles(join(ROOT, 'src'))) {
+    const file = relative(ROOT, abs);
+    const text = readFileSync(abs, 'utf8');
+    // Double-quoted static import of an fs module (the scan only reads single).
+    if (new RegExp(`\\bfrom\\s+"(?:${fsModulePattern})"`, 'u').test(text)) {
+      problems.push(`${file}: double-quoted fs import — the scan only parses single-quoted imports`);
+    }
+    // CommonJS require of an fs module.
+    if (new RegExp(`\\brequire\\s*\\(\\s*['"](?:${fsModulePattern})['"]`, 'u').test(text)) {
+      problems.push(`${file}: require() of an fs module — not statically classified`);
+    }
+    // Dynamic import of an fs module.
+    if (new RegExp(`\\bimport\\s*\\(\\s*['"](?:${fsModulePattern})['"]`, 'u').test(text)) {
+      problems.push(`${file}: dynamic import() of an fs module — not statically classified`);
+    }
+    // Bracket access on any local bound to an fs namespace import
+    // (`import * as fs` / `import fs from 'fs-extra'`), e.g. fs['writeFileSync'].
+    const nsNames = new Set<string>();
+    const nsRe = new RegExp(`import\\s+(?:\\*\\s+as\\s+(\\w+)|(\\w+))\\s+from\\s+'(?:${fsModulePattern})'`, 'gu');
+    let nm: RegExpExecArray | null;
+    while ((nm = nsRe.exec(text)) !== null) nsNames.add((nm[1] ?? nm[2])!);
+    for (const ns of nsNames) {
+      if (new RegExp(`\\b${ns}\\s*\\[`, 'u').test(text)) {
+        problems.push(`${file}: bracket access ${ns}[...] on an fs namespace — not statically classified`);
+      }
+    }
+  }
+  assert.deepEqual(problems, [], `unscanned fs-access syntax in src/**:\n${problems.join('\n')}`);
 });
 
 // T-INV-3 (§3.3): the global negative — no RLS, no tenancy, no per-scope or
