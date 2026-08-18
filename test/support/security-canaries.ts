@@ -29,7 +29,10 @@ export function unshapedCanary(channel: string): string {
   return `canary-364-unshaped-${channel}`;
 }
 
-export type CanaryHit = Readonly<{ where: string; canary: string }>;
+// `origin` distinguishes a canary found in a file's BYTES from one found in its
+// NAME (r2 blocker 2a): a consumer that licenses raw-record content hits must
+// still fail a canary-bearing FILENAME outright.
+export type CanaryHit = Readonly<{ where: string; canary: string; origin: 'content' | 'filename' }>;
 
 const MAX_SWEEP_ENTRIES = 20_000;
 const MAX_SWEEP_FILE_BYTES = 32 * 1024 * 1024;
@@ -67,9 +70,8 @@ export function sweepTreeForCanaries(
       if (st.size > MAX_SWEEP_FILE_BYTES) throw new Error(`canary sweep: '${label}' exceeds the file bound`);
       const bytes = readFileSync(p);
       for (const needle of needles) {
-        if (bytes.includes(needle.bytes) || name.includes(needle.canary)) {
-          hits.push({ where: label, canary: needle.canary });
-        }
+        if (bytes.includes(needle.bytes)) hits.push({ where: label, canary: needle.canary, origin: 'content' });
+        if (name.includes(needle.canary)) hits.push({ where: label, canary: needle.canary, origin: 'filename' });
       }
     }
   };
@@ -84,7 +86,7 @@ export function sweepTextsForCanaries(
   const hits: CanaryHit[] = [];
   for (const { label, text } of texts) {
     for (const canary of canaries) {
-      if (text.includes(canary)) hits.push({ where: label, canary });
+      if (text.includes(canary)) hits.push({ where: label, canary, origin: 'content' });
     }
   }
   return hits;

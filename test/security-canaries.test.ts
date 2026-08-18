@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { looksSecret } from '../src/lib/persistence/sanitize-index.ts';
 import {
   ALL_SHAPED,
@@ -65,23 +65,32 @@ const SHIPPED_SHAPE_RULES: readonly Readonly<{ rule: string; re: RegExp }>[] = [
 ];
 
 // The ONLY sanctioned credential-shaped bytes in the shipped surface: the
-// documented placeholder connection string in templates/env.example, whose
+// documented placeholder connection strings in templates/env.example, whose
 // password segment is EXACTLY the literal '...' — the exemption validates that
-// shape, so a real credential parked in the same position still fails.
+// shape per OCCURRENCE, so a real credential parked in the same position (any
+// password other than the literal dots) still fails. Usernames are either a
+// plain identifier or an `<angle-bracket>` documentation placeholder — the
+// all-matches scan (r2 blocker 2b) surfaced the `<owner>`/`<runtime-role>`
+// lines the old first-match check never reached.
 function isDocumentedPlaceholder(file: string, rule: string, match: string): boolean {
   if (!file.endsWith(join('templates', 'env.example'))) return false;
   if (rule !== 'userinfo-url' && rule !== 'connection-string') return false;
-  return /\/\/[A-Za-z0-9_]+:\.\.\.@/.test(match);
+  return /\/\/(?:[A-Za-z0-9_]+|<[a-z-]+>):\.\.\.@/.test(match);
 }
 
 function scanShippedBytesText(label: string, text: string): string[] {
   const findings: string[] = [];
   const stripped = maskDigestPointers(text);
   for (const { rule, re } of SHIPPED_SHAPE_RULES) {
-    const match = stripped.match(re);
-    if (match === null) continue;
-    if (isDocumentedPlaceholder(label, rule, match[0])) continue;
-    findings.push(`${label} :: ${rule} :: ${match[0].slice(0, 60)}`);
+    // r2 blocker 2b: EVERY match per rule per file is examined. The documented
+    // placeholder exemption applies per-OCCURRENCE (exact shape + location), so
+    // an exempt first match can never hide a later real credential of the same
+    // shape in the same file.
+    const global = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+    for (const match of stripped.matchAll(global)) {
+      if (isDocumentedPlaceholder(label, rule, match[0])) continue;
+      findings.push(`${label} :: ${rule} :: ${match[0].slice(0, 60)}`);
+    }
   }
   return findings;
 }
@@ -121,6 +130,28 @@ test('the digest exemption is location-aware: a bare 64-hex secret is NOT masked
     ['injected.txt :: bare-long-hex :: ' + hex64.slice(0, 60)],
     'a bare 64-hex outside a pointer must be flagged',
   );
+});
+
+test('the placeholder exemption cannot hide a later real credential of the same shape (r2 blocker 2b planted control)', () => {
+  // The EXACT documented placeholder line, then a REAL-shaped credential of the
+  // SAME rule class later in the same file, under the exempted label. The
+  // all-matches scan must flag the second occurrence.
+  const text = [
+    'ROSTER_BRAIN_URL=postgresql://roster_brain_rw:...@db.internal:5432/brain',
+    '# planted later in the same file:',
+    'LEAKED=postgresql://roster_brain_rw:hunter2secret@db.internal:5432/brain',
+  ].join('\n');
+  const findings = scanShippedBytesText('templates/env.example', text);
+  assert.ok(
+    findings.some((f) => f.includes('userinfo-url') || f.includes('connection-string')),
+    `the planted real credential after the exempt placeholder must be flagged; findings: ${JSON.stringify(findings)}`,
+  );
+  // And the placeholder ALONE stays exempt (no false positive introduced).
+  const placeholderOnly = scanShippedBytesText(
+    'templates/env.example',
+    'ROSTER_BRAIN_URL=postgresql://roster_brain_rw:...@db.internal:5432/brain\n',
+  );
+  assert.deepEqual(placeholderOnly, [], 'the documented placeholder alone must remain exempt');
 });
 
 test('T-CAN-4 — migrations, templates, skills, and agents ship secret-shape-free (acceptance 6)', () => {
@@ -296,17 +327,29 @@ test('T-CAN-1 — planted canaries never leave their contract channels across CL
     // leak into a sanitized index projection, meta.json, checkpoint, or any
     // sibling field of the same record fails.
     const hits = sweepTreeForCanaries([ws], everyCanary, { excludePaths: [dotenvPath, pendingPath] });
-    const ledgerPrefix = join(ws, '.roster', 'ops');
-    const canaryFiles = [...new Set(hits.map((h) => h.where))];
+    // r2 blocker 2a: a canary-bearing FILENAME is never legitimate anywhere —
+    // the raw-record license covers record CONTENT only.
+    const filenameHits = hits.filter((h) => h.origin === 'filename');
+    assert.deepEqual(filenameHits, [], `canary in a file NAME:\n${JSON.stringify(filenameHits, null, 2)}`);
+    // r2 blocker 2a: EXACT path containment — the resolved file must sit
+    // strictly beneath the workspace's .roster/ops directory (prefix + path
+    // separator), so `.roster/ops-copy/**` or any lookalike fails.
+    const ledgerPrefix = join(ws, '.roster', 'ops') + sep;
+    const canaryFiles = [...new Set(hits.filter((h) => h.origin === 'content').map((h) => h.where))];
     for (const file of canaryFiles) {
       assert.ok(
-        file.includes(ledgerPrefix),
-        `canary in durable workspace state outside .roster/ops: ${file}`,
+        resolve(file).startsWith(ledgerPrefix),
+        `canary in durable workspace state outside .roster/ops/: ${file}`,
       );
+      // Every content hit must be TRACED to an actual canary-bearing JSONL line
+      // proven to be the raw run-event/report record — a hit that cannot be
+      // traced to such a line is a failure, not a pass.
       const lines = readFileSync(file, 'utf8').split('\n');
+      let tracedLines = 0;
       for (const [index, line] of lines.entries()) {
         const carried = everyCanary.filter((c) => line.includes(c));
         if (carried.length === 0) continue;
+        tracedLines += 1;
         assert.ok(
           carried.every((c) => reportCanaries.includes(c)),
           `${file}:${index + 1} carries a non-report canary (${carried.join(',')}) — only attested report bytes may persist`,
@@ -328,11 +371,12 @@ test('T-CAN-1 — planted canaries never leave their contract channels across CL
           );
         }
       }
+      assert.ok(tracedLines > 0, `${file}: a content canary hit could not be traced to any canary-bearing line`);
     }
     // Positive control: the raw record really holds every attested report byte.
     for (const canary of reportCanaries) {
       assert.ok(
-        hits.some((h) => h.canary === canary),
+        hits.some((h) => h.canary === canary && h.origin === 'content'),
         `positive control: the raw ledger record must hold the attested report bytes (${canary})`,
       );
     }
