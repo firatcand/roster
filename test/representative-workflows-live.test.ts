@@ -26,6 +26,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -92,6 +93,15 @@ import {
   type AttestationTurnRecord,
   type SemanticTraceAction,
 } from './support/representative-workflow-attestation.ts';
+
+// Diagnostic net: a stray async failure must NAME itself in the log instead
+// of collapsing the whole file into a bare 'test failed'.
+process.on('unhandledRejection', (reason) => {
+  console.error('LIVE-UNHANDLED-REJECTION', reason);
+});
+process.on('uncaughtException', (error) => {
+  console.error('LIVE-UNCAUGHT-EXCEPTION', error);
+});
 
 const ENVELOPE_ACK = process.env['ROSTER_WORKFLOW_SMOKE_ENVELOPE_ACK'] === 'bounded-mutation-attested';
 const CLAUDE_GATE = process.env['ROSTER_CLAUDE_WORKFLOW_SMOKE'] === '1';
@@ -162,6 +172,8 @@ function runHostSession(options: Readonly<{
       }
       resolve({ status, stdout, stderr });
     });
+    // EPIPE when the host closes stdin before consuming it — benign.
+    child.stdin.on('error', () => {});
     child.stdin.end(options.input);
   });
 }
@@ -1047,6 +1059,16 @@ for (const entry of EXPECTED_ATTESTATION_RUNS) {
       assert.deepEqual(failures, [], JSON.stringify(failures, null, 1));
       // Only a delivered, shape-clean run may enter the written attestation.
       newRuns.push(run);
+      // Crash insurance: persist the verified record immediately so an
+      // interrupted invocation never loses a paid, delivered session.
+      const recordDir = process.env['ROSTER_WORKFLOW_RUN_RECORD_DIR'];
+      if (recordDir !== undefined && recordDir.length > 0) {
+        mkdirSync(recordDir, { recursive: true });
+        writeFileSync(
+          join(recordDir, `${run.host}-${run.workflow}-${run.scenario}.json`),
+          `${JSON.stringify(run, null, 1)}\n`,
+        );
+      }
     },
   );
 }
@@ -1061,6 +1083,24 @@ test(
     timeout: 120_000,
   },
   () => {
+    // Recover any sidecar-persisted records from interrupted invocations.
+    const recordDir = process.env['ROSTER_WORKFLOW_RUN_RECORD_DIR'];
+    if (recordDir !== undefined && existsSync(recordDir)) {
+      for (const name of readdirSync(recordDir).sort()) {
+        if (!name.endsWith('.json')) continue;
+        const record = JSON.parse(readFileSync(join(recordDir, name), 'utf8')) as AttestationRunRecord;
+        if (
+          !newRuns.some(
+            (fresh) =>
+              fresh.host === record.host
+              && fresh.workflow === record.workflow
+              && fresh.scenario === record.scenario,
+          )
+        ) {
+          newRuns.push(record);
+        }
+      }
+    }
     if (newRuns.length === 0) {
       assert.fail('no live runs completed in this invocation');
     }
