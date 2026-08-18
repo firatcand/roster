@@ -140,10 +140,15 @@ function runHostSession(options: Readonly<{
   input: string;
 }>): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
+    // detached: the host gets its OWN process group — host CLIs clean up by
+    // signalling their group, which killed this test process mid-suite when
+    // they shared one (the #359 certification isolates paid hosts the same
+    // way).
     const child = spawn(options.command, [...options.args], {
       cwd: options.cwd,
       env: { ...options.env },
       stdio: ['pipe', 'pipe', 'pipe'],
+      detached: true,
     });
     let stdout = '';
     let stderr = '';
@@ -158,7 +163,15 @@ function runHostSession(options: Readonly<{
     });
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGKILL');
+      if (typeof child.pid === 'number' && child.pid > 1) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          child.kill('SIGKILL');
+        }
+      } else {
+        child.kill('SIGKILL');
+      }
     }, SESSION_TIMEOUT_MS);
     child.on('error', (error) => {
       clearTimeout(timer);
