@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBrainPool, withBrainClient } from '../src/lib/brain/connect.ts';
@@ -381,29 +381,33 @@ test('fs get: a FIFO WITH a reader is refused by the regular-file re-proof, byte
   const file = tmpFile('drain.md', '# fifo reader probe\nbytes\n');
   const outDir = mkdtempSync(join(tmpdir(), 'brain-fs-fifo-reader-'));
   const fifoPath = join(outDir, 'drain.md');
-  const drainedPath = join(outDir, 'drained.out');
-  let reader: ReturnType<typeof spawn> | undefined;
+  let readerFd: number | undefined;
   try {
     await putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'drain', file });
     const mk = spawnSync('mkfifo', [fifoPath]);
     assert.equal(mk.status, 0, 'mkfifo must succeed on POSIX');
-    // Attach a reader so the nonblocking write-open SUCCEEDS — the refusal must
-    // then come from the fstat regular-file re-proof, before any byte is written.
-    reader = spawn('sh', ['-c', `cat '${fifoPath}' > '${drainedPath}'`], { stdio: 'ignore' });
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, 200));
+    // Attach an IN-PROCESS nonblocking reader (POSIX: O_RDONLY|O_NONBLOCK on a
+    // FIFO returns immediately without a writer) so the production write-open
+    // SUCCEEDS — the refusal must then come from the fstat regular-file
+    // re-proof, before any byte is written. In-process, so no child-process
+    // timing can flake the test under full-suite load.
+    readerFd = openSync(fifoPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
     await assert.rejects(
       getFile(rt, store, { kind: 'concept', slug: 'drain', filename: 'drain.md', out: fifoPath }),
       (error: unknown) => error instanceof RosterError && error.code === 'BRAIN_FS_OUTPUT_UNSAFE',
     );
-    reader.kill('SIGKILL');
-    await new Promise((resolveExit) => reader!.once('exit', resolveExit));
-    const drained = existsSync(drainedPath) ? readFileSync(drainedPath, 'utf8') : '';
-    assert.equal(drained, '', 'no fetched byte may divert through the FIFO');
-  } finally {
-    if (reader && reader.exitCode === null) {
-      reader.kill('SIGKILL');
-      await new Promise((resolveExit) => reader!.once('exit', resolveExit));
+    // No fetched byte diverted through the FIFO: a nonblocking read finds the
+    // pipe empty (EAGAIN) or at EOF (0 bytes).
+    const probe = Buffer.alloc(64);
+    let drainedBytes = 0;
+    try {
+      drainedBytes = readSync(readerFd, probe, 0, probe.length, null);
+    } catch (err) {
+      assert.equal((err as NodeJS.ErrnoException).code, 'EAGAIN', 'an empty pipe reads EAGAIN under O_NONBLOCK');
     }
+    assert.equal(drainedBytes, 0, 'no fetched byte may divert through the FIFO');
+  } finally {
+    if (readerFd !== undefined) closeSync(readerFd);
     await rt.end();
     rmSync(file, { force: true });
     rmSync(outDir, { recursive: true, force: true });
