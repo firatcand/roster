@@ -205,44 +205,79 @@ test('T-CAN-1 — planted canaries never leave their contract channels across CL
       AWS_SECRET_ACCESS_KEY: awsEnvCanary,
     });
 
-    // (1) The raw-readback characterization (§12-B5/§13-C2): the report bytes
-    // appear in run show's RAW field — shipped #323 contract, NOT AC6
-    // compliance — while the SANITIZED projection of the same record redacts.
-    const composed = JSON.parse(show.stdout) as { run: { report: { data: string; sanitizedText: string | null } } };
+    // (1) The §13-C2 exception is EXACTLY two surfaces (r1 blocker 2). Surface
+    // one: within `run show --json`, ONLY the `run.report.data` field (the raw
+    // report projection) may carry the canary. Presence is asserted THERE, and
+    // absence is asserted over the ENTIRE remaining payload — diagnostics,
+    // lifecycle, events, artifacts, sanitizedText, metadata — by deleting the
+    // one licensed field and sweeping the serialized remainder.
+    const composed = JSON.parse(show.stdout) as {
+      run: { report: { data: string; sanitizedText: string | null } };
+    };
     for (const canary of reportCanaries) {
       assert.ok(composed.run.report.data.includes(canary), `raw readback must carry the operator's own bytes (${canary})`);
+    }
+    const remainder = JSON.parse(show.stdout) as { run: { report: Record<string, unknown> } };
+    delete remainder.run.report['data'];
+    const remainderText = JSON.stringify(remainder);
+    for (const canary of everyCanary) {
       assert.ok(
-        !(composed.run.report.sanitizedText ?? '').includes(canary),
-        'the sanitized projection of the same record must redact every shaped canary',
+        !remainderText.includes(canary),
+        `run show carried a canary OUTSIDE run.report.data (${canary}) — the exception is one field, not the payload`,
       );
     }
 
-    // (2) Every OTHER captured channel is canary-free — including run-show for
-    // every canary that is not part of the raw-report contract.
+    // (2) Every OTHER captured channel is canary-free for EVERY canary.
     const nonRawChannels = captured.filter((c) => c.label !== 'run-show');
     const outputHits = sweepTextsForCanaries(nonRawChannels, everyCanary);
     assert.deepEqual(outputHits, [], `canary leaked into CLI output:\n${JSON.stringify(outputHits, null, 2)}`);
-    const showHits = sweepTextsForCanaries(
-      captured.filter((c) => c.label === 'run-show'),
-      everyCanary.filter((c) => !reportCanaries.includes(c)),
-    );
-    assert.deepEqual(showHits, [], 'run show leaked a canary outside the raw-report contract');
 
-    // (3) Durable state: sweep EVERY file created under the workspace.
-    // Excluded planted inputs: .env and the pending item. The ledger tree
-    // (.roster/ops/**) is the raw-record surface: the report canaries MUST
-    // appear there (positive control) and nowhere else; no credential/env
-    // canary may appear in ANY file.
+    // (3) Durable state — surface two: within .roster/ops/**, ONLY the raw
+    // durable run-event record for the report (kind='run-event',
+    // payload.kind='report') may carry a report canary, and within that record
+    // ONLY payload.data. Every canary-bearing file must be a parseable JSONL
+    // ledger file; every canary-bearing LINE must be that exact record shape;
+    // and deleting payload.data must remove every canary from the line — so a
+    // leak into a sanitized index projection, meta.json, checkpoint, or any
+    // sibling field of the same record fails.
     const hits = sweepTreeForCanaries([ws], everyCanary, { excludePaths: [dotenvPath, pendingPath] });
     const ledgerPrefix = join(ws, '.roster', 'ops');
-    const offenders = hits.filter(
-      (h) => !(h.where.includes(ledgerPrefix) && reportCanaries.includes(h.canary)),
-    );
-    assert.deepEqual(offenders, [], `canary in durable workspace state outside the raw ledger record:\n${JSON.stringify(offenders, null, 2)}`);
-    const ledgerPositives = hits.filter((h) => h.where.includes(ledgerPrefix));
+    const canaryFiles = [...new Set(hits.map((h) => h.where))];
+    for (const file of canaryFiles) {
+      assert.ok(
+        file.includes(ledgerPrefix),
+        `canary in durable workspace state outside .roster/ops: ${file}`,
+      );
+      const lines = readFileSync(file, 'utf8').split('\n');
+      for (const [index, line] of lines.entries()) {
+        const carried = everyCanary.filter((c) => line.includes(c));
+        if (carried.length === 0) continue;
+        assert.ok(
+          carried.every((c) => reportCanaries.includes(c)),
+          `${file}:${index + 1} carries a non-report canary (${carried.join(',')}) — only attested report bytes may persist`,
+        );
+        let record: { kind?: unknown; payload?: { kind?: unknown; data?: unknown } };
+        try {
+          record = JSON.parse(line) as typeof record;
+        } catch {
+          assert.fail(`${file}:${index + 1} carries a canary but is not a parseable ledger record`);
+        }
+        assert.equal(record.kind, 'run-event', `${file}:${index + 1}: canary outside a run-event record`);
+        assert.equal(record.payload?.kind, 'report', `${file}:${index + 1}: canary outside the raw report event`);
+        delete record.payload!.data;
+        const rest = JSON.stringify(record);
+        for (const canary of carried) {
+          assert.ok(
+            !rest.includes(canary),
+            `${file}:${index + 1}: canary present outside payload.data of the raw report record`,
+          );
+        }
+      }
+    }
+    // Positive control: the raw record really holds every attested report byte.
     for (const canary of reportCanaries) {
       assert.ok(
-        ledgerPositives.some((h) => h.canary === canary),
+        hits.some((h) => h.canary === canary),
         `positive control: the raw ledger record must hold the attested report bytes (${canary})`,
       );
     }
