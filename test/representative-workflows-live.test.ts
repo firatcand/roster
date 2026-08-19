@@ -848,12 +848,21 @@ function sanitizerFor(root: string, extras: readonly (readonly [string, string])
   ].sort(([left], [right]) => right.length - left.length);
   // Any machine-absolute path that survives the named replacements (per-run
   // control-socket / cluster dirs the driver may not have threaded) is
-  // collapsed to <PATH> so no machine identifier can enter the attestation.
+  // collapsed to <PATH>, in both plain and URL-encoded form (the socket dir
+  // rides into the pg-probe URL as `?host=%2Ftmp%2F…`), so no machine
+  // identifier can enter the attestation.
   const machinePath = /(?:\/private)?\/tmp\/[A-Za-z0-9._/-]+|\/var\/folders\/[A-Za-z0-9._/-]+|\/Users\/[A-Za-z0-9._/-]+/gu;
+  const encodedMachinePath = /(?:%2F(?:private%2F)?tmp|%2Fvar%2Ffolders|%2FUsers)(?:%2F[A-Za-z0-9._-]+)+/giu;
+  // A credential-shaped connection-string userinfo (the privileged probe URL's
+  // `role:invalid@` — a throwaway, but userinfo-shaped) is redacted.
+  const userinfo = /((?:postgres|postgresql|mysql|mongodb|redis):\/\/)[^@\s/]+@/giu;
   return (token: string): string => {
     let result = token;
     for (const [from, to] of replacements) result = result.split(from).join(to);
-    return result.replace(machinePath, '<PATH>');
+    return result
+      .replace(machinePath, '<PATH>')
+      .replace(encodedMachinePath, '<ENC-PATH>')
+      .replace(userinfo, '$1<REDACTED>@');
   };
 }
 
