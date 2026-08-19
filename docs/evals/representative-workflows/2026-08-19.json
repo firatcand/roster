@@ -1,10 +1,10 @@
 {
  "schema_version": 1,
  "kind": "representative_workflow_manifest",
- "generated_at": "2026-08-19T09:58:01.748Z",
+ "generated_at": "2026-08-19T10:16:44.272Z",
  "authoritative": false,
  "git": {
-  "commit": "54c81ab63ab8b73b6114c8358e32012ad9faaaed",
+  "commit": "df57c4d2066205e336a079d13de8bf765f6532af",
   "dirty": true
  },
  "fixture_tree_sha256": "sha256:6a1c94bdfe96150cc35bf0f1ff58d2aa13fd8c68b4fd50467de1bb3edfc707bc",
@@ -268,6 +268,6 @@
   }
  ],
  "timings": {
-  "wall_clock_ms": 47880
+  "wall_clock_ms": 47942
  }
 }
