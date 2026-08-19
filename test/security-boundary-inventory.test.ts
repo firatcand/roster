@@ -351,7 +351,6 @@ const READ_FAMILY = new Set(['readFileSync', 'readFile', 'createReadStream']);
 // openSync/open are classified PER CALL by their flags (a write/append/create
 // open is a mutation, not a read) — see classifyOpenCalls.
 const OPEN_FAMILY = new Set(['openSync', 'open']);
-const OPEN_WRITE_FLAG_TOKENS = /O_WRONLY|O_RDWR|O_CREAT|O_APPEND|O_TRUNC/;
 // Repo-owned capped readers: consuming them is the SANCTIONED way to read an
 // argv-granted path, so their call sites are audited alongside the raw family.
 const WRAPPER_READS = ['readCappedFileSync', 'readCappedStream'] as const;
@@ -429,9 +428,9 @@ function nearestConstBefore(text: string, id: string, callIdx: number): string |
 // O_APPEND/O_TRUNC anywhere in the (optionally const-resolved) flags is a write.
 // r2 blocker 3: flag classification FAILS CLOSED. A flags expression that is
 // neither a literal, nor contains a recognizable read/write token, nor resolves
-// (one const hop) to text containing one, is 'unknown' — an AUDIT FAILURE
-// naming the site, never a default-read.
-const OPEN_READ_FLAG_TOKENS = /O_RDONLY/;
+// (recursively, depth-limited) to only-recognized terms, is 'unknown' — an
+// AUDIT FAILURE naming the site, never a default-read (r2 blocker 3 /
+// r3 blocker 1a strict term resolution — see resolveFlagTerms).
 
 function classifyOpenCalls(
   text: string,
@@ -450,24 +449,73 @@ function classifyOpenCalls(
   return result;
 }
 
+// r3 blocker 1a: flag classification resolves EVERY TERM of the expression, or
+// fails. A mixed expression containing any unresolved identifier is 'unknown'
+// even when it also contains O_RDONLY — `O_RDONLY | unresolvedFlags` is an
+// audit failure, never a read. Recognized vocabulary: property containers
+// (fsConstants/constants), the closed O_* taxonomy below, consts resolvable
+// (depth-limited) to only-recognized terms, string-literal flag consts, and the
+// exact numeric literal 0 (O_RDONLY). An UNKNOWN O_* name also fails closed.
+const FLAG_WRITE_NAMES = new Set(['O_WRONLY', 'O_RDWR', 'O_CREAT', 'O_APPEND', 'O_TRUNC', 'O_TMPFILE']);
+const FLAG_READ_NAMES = new Set(['O_RDONLY']);
+const FLAG_NEUTRAL_NAMES = new Set([
+  'O_NOFOLLOW', 'O_NONBLOCK', 'O_EXCL', 'O_SYNC', 'O_DSYNC', 'O_DIRECTORY',
+  'O_NOCTTY', 'O_CLOEXEC', 'O_DIRECT', 'O_NOATIME', 'O_SYMLINK',
+]);
+const FLAG_CONTAINER_NAMES = new Set(['fsConstants', 'constants']);
+
+type FlagResolution = { write: boolean; read: boolean; unresolved: string[] };
+
+function resolveFlagTerms(
+  text: string,
+  expr: string,
+  callIdx: number,
+  depth: number,
+  out: FlagResolution,
+): void {
+  const stringLiteral = expr.replace(/\s+/gu, '').match(/^['"]([^'"]*)['"]$/u);
+  if (stringLiteral) {
+    if (/[wa+]/u.test(stringLiteral[1]!)) out.write = true;
+    else out.read = true;
+    return;
+  }
+  for (const id of expr.match(/[A-Za-z_$][A-Za-z0-9_$]*/gu) ?? []) {
+    if (FLAG_CONTAINER_NAMES.has(id)) continue;
+    if (FLAG_WRITE_NAMES.has(id)) {
+      out.write = true;
+      continue;
+    }
+    if (FLAG_READ_NAMES.has(id)) {
+      out.read = true;
+      continue;
+    }
+    if (FLAG_NEUTRAL_NAMES.has(id)) continue;
+    const def = depth > 0 ? nearestConstBefore(text, id, callIdx) : null;
+    if (def === null) {
+      out.unresolved.push(id);
+      continue;
+    }
+    resolveFlagTerms(text, def, callIdx, depth - 1, out);
+  }
+}
+
 function classifyOpenFlags(
   text: string,
   flagExpr: string | undefined,
   callIdx: number,
 ): 'read' | 'write' | 'unknown' {
   if (flagExpr === undefined) return 'read'; // Node documents the default as O_RDONLY
-  const literal = flagExpr.replace(/\s+/gu, '').match(/^['"]([^'"]+)['"]$/u);
-  if (literal) return /[wa+]/u.test(literal[1]!) ? 'write' : 'read';
-  if (OPEN_WRITE_FLAG_TOKENS.test(flagExpr)) return 'write';
-  if (OPEN_READ_FLAG_TOKENS.test(flagExpr)) return 'read';
-  let sawRead = false;
-  for (const id of flagExpr.match(/[A-Za-z_$][A-Za-z0-9_$]*/gu) ?? []) {
-    const def = nearestConstBefore(text, id, callIdx);
-    if (def === null) continue;
-    if (OPEN_WRITE_FLAG_TOKENS.test(def)) return 'write';
-    if (OPEN_READ_FLAG_TOKENS.test(def) || /^['"][^wa+]*['"]$/u.test(def.trim())) sawRead = true;
-  }
-  return sawRead ? 'read' : 'unknown';
+  const stripped = flagExpr.replace(/\s+/gu, '');
+  if (stripped === '0') return 'read'; // O_RDONLY's numeric value, and only it
+  const resolution: FlagResolution = { write: false, read: false, unresolved: [] };
+  resolveFlagTerms(text, flagExpr, callIdx, 3, resolution);
+  if (resolution.unresolved.length > 0) return 'unknown'; // fail closed, even beside O_RDONLY
+  if (resolution.write) return 'write';
+  if (resolution.read) return 'read';
+  // Neutral-only expressions OR'd onto the implicit O_RDONLY (0) are reads; an
+  // expression that resolved to NOTHING recognizable is not classifiable.
+  const hadAnyTerm = (flagExpr.match(/[A-Za-z_$][A-Za-z0-9_$]*/gu) ?? []).length > 0;
+  return hadAnyTerm ? 'read' : 'unknown';
 }
 
 // r2 blocker 3: NON-CALL references of a watched fs identifier (aliasing like
@@ -1027,29 +1075,47 @@ function findUnscannedSyntax(rootDir: string, labelRoot: string = rootDir): stri
     if (new RegExp(`\\bimport\\s*\\(\\s*['"](?:${fsModulePattern})['"]`, 'u').test(text)) {
       problems.push(`${file}: dynamic import() of an fs module — not statically classified`);
     }
-    // Re-export of an fs module's surface (named or star): a consumer would
-    // reach fs through THIS module, invisible to the per-file import scan.
-    if (new RegExp(`\\bexport\\s+(?:\\*|\\{[^}]*\\})\\s*from\\s*['"](?:${fsModulePattern})['"]`, 'u').test(text)) {
+    // Re-export of an fs module's surface (named, star, or `* as ns` — r3
+    // blocker 1c): a consumer would reach fs through THIS module, invisible to
+    // the per-file import scan.
+    if (new RegExp(`\\bexport\\s+(?:\\*(?:\\s+as\\s+\\w+)?|\\{[^}]*\\})\\s*from\\s*['"](?:${fsModulePattern})['"]`, 'u').test(text)) {
       problems.push(`${file}: re-export from an fs module — not statically classified`);
     }
-    const nsNames = new Set<string>();
-    const nsRe = new RegExp(`import\\s+(?:\\*\\s+as\\s+(\\w+)|(\\w+))\\s+from\\s+['"](?:${fsModulePattern})['"]`, 'gu');
+    // Namespace bindings, keyed by what each binding RESOLVES to (r3 blocker
+    // 1d): the module specifier and import form travel with the local name, so
+    // an exemption can never be bought by picking a name (`import * as fsExtra
+    // from 'node:fs'` is NOT the sanctioned fs-extra default pattern).
+    const nsBindings = new Map<string, { module: string; form: 'star' | 'default' }>();
+    const nsRe = new RegExp(`import\\s+(?:\\*\\s+as\\s+(\\w+)|(\\w+))\\s+from\\s+['"](${fsModulePattern})['"]`, 'gu');
     let nm: RegExpExecArray | null;
-    while ((nm = nsRe.exec(text)) !== null) nsNames.add((nm[1] ?? nm[2])!);
-    for (const ns of nsNames) {
+    while ((nm = nsRe.exec(text)) !== null) {
+      nsBindings.set((nm[1] ?? nm[2])!, { module: nm[3]!, form: nm[1] !== undefined ? 'star' : 'default' });
+    }
+    // References are judged over CODE positions only (comments/strings blanked)
+    // so prose about `fs.writeFileSync` cannot false-positive.
+    const code = blankNonCode(text);
+    for (const [ns, binding] of nsBindings) {
       // Bracket access, e.g. fs['writeFileSync'](...).
-      if (new RegExp(`\\b${ns}\\s*\\[`, 'u').test(text)) {
+      if (new RegExp(`\\b${ns}\\s*\\[`, 'u').test(code)) {
         problems.push(`${file}: bracket access ${ns}[...] on an fs namespace — not statically classified`);
       }
-      // Destructuring an fs namespace binding OUTSIDE the sanctioned fs-extra
-      // default pattern the scanner itself classifies (`const {..} = fsExtra`).
-      const destructures = [...text.matchAll(new RegExp(`(?:const|let|var)\\s*\\{[^}]*\\}\\s*=\\s*${ns}\\b`, 'gu'))];
-      // `const {..} = fsExtra` is the ONE sanctioned destructure (the scanner
-      // classifies its names); any other namespace, or a second fsExtra one,
-      // is unscanned syntax.
-      const sanctionedCount = ns === 'fsExtra' ? 1 : 0;
+      // Namespace-MEMBER alias (r3 blocker 1b): `const w = fs.writeFileSync` —
+      // a member access NOT immediately called escapes the member-call counter.
+      const memberRe = new RegExp(`\\b${ns}\\.(\\w+)`, 'gu');
+      let mem: RegExpExecArray | null;
+      while ((mem = memberRe.exec(code)) !== null) {
+        const after = code.slice(mem.index + mem[0].length);
+        if (/^\s*\(/u.test(after)) continue; // a direct member call — counted by the scan
+        problems.push(`${file}: non-call member reference ${ns}.${mem[1]} on an fs namespace — an alias escape`);
+      }
+      // Destructuring an fs namespace binding. The ONE sanctioned pattern is a
+      // single destructure of the DEFAULT import of 'fs-extra' (the scanner
+      // classifies its names) — judged by the RESOLVED module + form, never by
+      // the binding's name.
+      const destructures = [...code.matchAll(new RegExp(`(?:const|let|var)\\s*\\{[^}]*\\}\\s*=\\s*${ns}\\b`, 'gu'))];
+      const sanctionedCount = binding.module === 'fs-extra' && binding.form === 'default' ? 1 : 0;
       if (destructures.length > sanctionedCount) {
-        problems.push(`${file}: destructuring the fs namespace '${ns}' — not statically classified`);
+        problems.push(`${file}: destructuring the fs namespace '${ns}' (resolves to '${binding.module}') — not statically classified`);
       }
     }
   }
@@ -1121,6 +1187,35 @@ test('T-INV-1P — planted fixtures prove the audit actually fails on every esca
         source: "import { openSync } from 'node:fs';\nimport { FLAGS } from './elsewhere.ts';\nopenSync('x', FLAGS);\n",
         expect: /openSync has 1 open call\(s\) with UNRESOLVED flags/u,
         via: 'scan',
+      },
+      // r3 blocker 1a: a MIXED expression is unknown even beside O_RDONLY.
+      {
+        name: 'mixed-unresolved-flags.ts',
+        source: "import { openSync, constants } from 'node:fs';\nimport { EXTRA } from './elsewhere.ts';\nopenSync('x', constants.O_RDONLY | EXTRA);\n",
+        expect: /openSync has 1 open call\(s\) with UNRESOLVED flags/u,
+        via: 'scan',
+      },
+      // r3 blocker 1b: a namespace-MEMBER alias escapes the member-call counter.
+      {
+        name: 'member-alias.ts',
+        source: "import * as fs6 from 'node:fs';\nconst w = fs6.writeFileSync;\nw('x', 'y');\n",
+        expect: /non-call member reference fs6\.writeFileSync/u,
+        via: 'syntax',
+      },
+      // r3 blocker 1c: a namespace re-export re-surfaces the whole module.
+      {
+        name: 'star-as-re-export.ts',
+        source: "export * as fs7 from 'node:fs';\n",
+        expect: /re-export from an fs module/u,
+        via: 'syntax',
+      },
+      // r3 blocker 1d: the destructure exemption keys on what the binding
+      // RESOLVES to — naming a node:fs namespace `fsExtra` buys nothing.
+      {
+        name: 'name-spoofed-destructure.ts',
+        source: "import * as fsExtra from 'node:fs';\nconst { writeFileSync } = fsExtra;\nwriteFileSync('x', 'y');\n",
+        expect: /destructuring the fs namespace 'fsExtra' \(resolves to 'node:fs'\)/u,
+        via: 'syntax',
       },
     ];
     for (const probe of cases) {
