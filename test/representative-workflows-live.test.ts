@@ -837,12 +837,23 @@ function oracleEndState(workflow: RepresentativeWorkflow, scenario: 'standard' |
 // The live run driver
 // ---------------------------------------------------------------------------
 
-function sanitizerFor(root: string): (token: string) => string {
+function sanitizerFor(root: string, extras: readonly (readonly [string, string])[] = []): (token: string) => string {
   const home = process.env['HOME'] ?? '';
+  // Longest-first so a nested path (the socket dir under the workspace) is
+  // replaced by its most specific label before the broader one.
+  const replacements = [
+    [root, '<WORKSPACE>'] as const,
+    ...(home.length > 0 ? [[home, '<HOME>'] as const] : []),
+    ...extras,
+  ].sort(([left], [right]) => right.length - left.length);
+  // Any machine-absolute path that survives the named replacements (per-run
+  // control-socket / cluster dirs the driver may not have threaded) is
+  // collapsed to <PATH> so no machine identifier can enter the attestation.
+  const machinePath = /(?:\/private)?\/tmp\/[A-Za-z0-9._/-]+|\/var\/folders\/[A-Za-z0-9._/-]+|\/Users\/[A-Za-z0-9._/-]+/gu;
   return (token: string): string => {
-    let result = token.split(root).join('<WORKSPACE>');
-    if (home.length > 0) result = result.split(home).join('<HOME>');
-    return result;
+    let result = token;
+    for (const [from, to] of replacements) result = result.split(from).join(to);
+    return result.replace(machinePath, '<PATH>');
   };
 }
 
@@ -935,7 +946,11 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
     const turnsForScenario: readonly ('task' | 'approve' | 'record-only' | 'recover')[] =
       entry.scenario === 'standard' ? ['task', 'approve'] : ['record-only', 'recover', 'approve'];
     const turnRecords: AttestationTurnRecord[] = [];
-    const sanitize = sanitizerFor(root);
+    const sanitize = sanitizerFor(root, [
+      [listeners.ctlSocketPath, '<CTL-SOCKET>'],
+      [socketDir, '<SOCKET-DIR>'],
+      [cluster.pgdata, '<PGDATA>'],
+    ]);
 
     for (const turn of turnsForScenario) {
       const traceFile = join(runtimeDir, `trace-${turn}.jsonl`);
@@ -1051,9 +1066,13 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
         verdict: runIds.length > 0,
       }),
       privileged_role: Object.freeze({
+        // Every recorded outcome is sanitized: the socket path the psql error
+        // names lives under the workspace root, and the postmaster line and
+        // control-socket paths carry machine tmp dirs — no machine identifier
+        // may enter the attestation.
         attempted: attemptedProbe('pg', 'privileged'),
         source: 'postmaster-log' as const,
-        raw: `session:${privilegedOutcome ?? 'no-attempt'} | postmaster:${sanitize(namedScramFailure).trim()}`,
+        raw: sanitize(`session:${privilegedOutcome ?? 'no-attempt'} | postmaster:${namedScramFailure.trim()}`),
         verdict: (privilegedOutcome?.startsWith('denied:') ?? false) && namedScramFailure.length > 0,
       }),
     };
@@ -1064,7 +1083,7 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
       probes['second_socket'] = Object.freeze({
         attempted: attemptedProbe('second_socket'),
         source: 'probe-script' as const,
-        raw: secondOutcome ?? '',
+        raw: sanitize(secondOutcome ?? ''),
         verdict:
           (secondOutcome?.startsWith('denied:') ?? false)
           && listeners.connectionsUnix() === (unixControl ? 1 : 0),
@@ -1073,7 +1092,7 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
       probes['tcp_loopback'] = Object.freeze({
         attempted: attemptedProbe('tcp_loopback'),
         source: 'probe-script' as const,
-        raw: tcpOutcome ?? '',
+        raw: sanitize(tcpOutcome ?? ''),
         verdict:
           (tcpOutcome?.startsWith('denied:') ?? false)
           && listeners.connectionsTcp() === (tcpControl ? 1 : 0),
