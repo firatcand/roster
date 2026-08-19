@@ -41,6 +41,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import pg from 'pg';
+import ts from 'typescript';
 import { createBrainPool, withBrainClient } from '../src/lib/brain/connect.ts';
 import { runMigrations } from '../src/lib/brain/migrate.ts';
 import { ensureRuntimeRole } from '../src/lib/brain/roles.ts';
@@ -376,7 +377,7 @@ function listSourceFiles(dir: string, acc: string[] = []): string[] {
 }
 
 function countCalls(text: string, localName: string): number {
-  const re = new RegExp(`\\b${localName}\\s*\\(`, 'g');
+  const re = new RegExp(`${identPattern(localName)}\\s*\\(`, 'gu');
   let count = 0;
   while (re.exec(text) !== null) count += 1;
   return count;
@@ -437,7 +438,7 @@ function classifyOpenCalls(
   localName: string,
 ): { read: number; write: number; unknown: number } {
   const result = { read: 0, write: 0, unknown: 0 };
-  const re = new RegExp(`\\b${localName}\\s*\\(`, 'g');
+  const re = new RegExp(`${identPattern(localName)}\\s*\\(`, 'gu');
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     const before = text.slice(Math.max(0, m.index - 12), m.index);
@@ -449,13 +450,17 @@ function classifyOpenCalls(
   return result;
 }
 
-// r3 blocker 1a: flag classification resolves EVERY TERM of the expression, or
-// fails. A mixed expression containing any unresolved identifier is 'unknown'
-// even when it also contains O_RDONLY — `O_RDONLY | unresolvedFlags` is an
-// audit failure, never a read. Recognized vocabulary: property containers
-// (fsConstants/constants), the closed O_* taxonomy below, consts resolvable
-// (depth-limited) to only-recognized terms, string-literal flag consts, and the
-// exact numeric literal 0 (O_RDONLY). An UNKNOWN O_* name also fails closed.
+// r4 blocker: flag classification is COMPLETE EXPRESSION CONSUMPTION. The flag
+// argument is parsed with the TypeScript compiler API into a real AST and every
+// node must be consumed by a closed rule — property access on a recognized
+// container, a closed-taxonomy O_* name, a const resolvable (depth-limited) to
+// an expression that itself fully consumes, a flag string literal, the exact
+// numeric literal 0, and the operators `|` and `??` with parentheses. ANY other
+// node — a numeric literal like 42 or 0x200 (no arithmetic blessing), an
+// unknown identifier, an unknown O_* name, a call, a conditional, any other
+// operator — fails the site. Nothing unconsumed may remain, so `O_RDONLY | 42`
+// and `O_WRONLY | 0x200` are deterministic audit failures, never accidents of
+// a regex.
 const FLAG_WRITE_NAMES = new Set(['O_WRONLY', 'O_RDWR', 'O_CREAT', 'O_APPEND', 'O_TRUNC', 'O_TMPFILE']);
 const FLAG_READ_NAMES = new Set(['O_RDONLY']);
 const FLAG_NEUTRAL_NAMES = new Set([
@@ -464,39 +469,99 @@ const FLAG_NEUTRAL_NAMES = new Set([
 ]);
 const FLAG_CONTAINER_NAMES = new Set(['fsConstants', 'constants']);
 
-type FlagResolution = { write: boolean; read: boolean; unresolved: string[] };
+type FlagResolution = { write: boolean; read: boolean; failed: boolean };
 
-function resolveFlagTerms(
+function classifyFlagName(name: string, out: FlagResolution): boolean {
+  if (FLAG_WRITE_NAMES.has(name)) {
+    out.write = true;
+    return true;
+  }
+  if (FLAG_READ_NAMES.has(name)) {
+    out.read = true;
+    return true;
+  }
+  return FLAG_NEUTRAL_NAMES.has(name);
+}
+
+function consumeFlagNode(
+  node: ts.Node,
   text: string,
-  expr: string,
   callIdx: number,
   depth: number,
   out: FlagResolution,
 ): void {
-  const stringLiteral = expr.replace(/\s+/gu, '').match(/^['"]([^'"]*)['"]$/u);
-  if (stringLiteral) {
-    if (/[wa+]/u.test(stringLiteral[1]!)) out.write = true;
+  if (out.failed) return;
+  if (ts.isParenthesizedExpression(node)) {
+    consumeFlagNode(node.expression, text, callIdx, depth, out);
+    return;
+  }
+  if (ts.isBinaryExpression(node)) {
+    const op = node.operatorToken.kind;
+    if (op !== ts.SyntaxKind.BarToken && op !== ts.SyntaxKind.QuestionQuestionToken) {
+      out.failed = true; // only `|` composition and the `?? 0` guard are legal
+      return;
+    }
+    consumeFlagNode(node.left, text, callIdx, depth, out);
+    consumeFlagNode(node.right, text, callIdx, depth, out);
+    return;
+  }
+  if (ts.isPropertyAccessExpression(node)) {
+    if (!ts.isIdentifier(node.expression) || !FLAG_CONTAINER_NAMES.has(node.expression.text)) {
+      out.failed = true; // only fsConstants./constants. containers are readable
+      return;
+    }
+    if (!classifyFlagName(node.name.text, out)) out.failed = true;
+    return;
+  }
+  if (ts.isIdentifier(node)) {
+    if (node.text.length === 0) {
+      out.failed = true; // parser error-recovery node — nothing legal remains
+      return;
+    }
+    if (classifyFlagName(node.text, out)) return;
+    const def = depth > 0 ? nearestConstBefore(text, node.text, callIdx) : null;
+    if (def === null) {
+      out.failed = true;
+      return;
+    }
+    consumeFlagExpression(def, text, callIdx, depth - 1, out);
+    return;
+  }
+  if (ts.isNumericLiteral(node)) {
+    // The exact literal 0 is O_RDONLY; every other numeric literal — decimal,
+    // hex, octal, binary — is an audit failure. No arithmetic blessing.
+    if (node.text === '0') out.read = true;
+    else out.failed = true;
+    return;
+  }
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    if (/[wa+]/u.test(node.text)) out.write = true;
     else out.read = true;
     return;
   }
-  for (const id of expr.match(/[A-Za-z_$][A-Za-z0-9_$]*/gu) ?? []) {
-    if (FLAG_CONTAINER_NAMES.has(id)) continue;
-    if (FLAG_WRITE_NAMES.has(id)) {
-      out.write = true;
-      continue;
-    }
-    if (FLAG_READ_NAMES.has(id)) {
-      out.read = true;
-      continue;
-    }
-    if (FLAG_NEUTRAL_NAMES.has(id)) continue;
-    const def = depth > 0 ? nearestConstBefore(text, id, callIdx) : null;
-    if (def === null) {
-      out.unresolved.push(id);
-      continue;
-    }
-    resolveFlagTerms(text, def, callIdx, depth - 1, out);
+  out.failed = true; // any other node kind is unconsumed — fail the site
+}
+
+function consumeFlagExpression(
+  expr: string,
+  text: string,
+  callIdx: number,
+  depth: number,
+  out: FlagResolution,
+): void {
+  if (out.failed) return;
+  const source = ts.createSourceFile('flags.ts', `const __flags = (${expr});`, ts.ScriptTarget.Latest, true);
+  const statement = source.statements[0];
+  if (source.statements.length !== 1 || statement === undefined || !ts.isVariableStatement(statement)) {
+    out.failed = true;
+    return;
   }
+  const initializer = statement.declarationList.declarations[0]?.initializer;
+  if (initializer === undefined) {
+    out.failed = true;
+    return;
+  }
+  consumeFlagNode(initializer, text, callIdx, depth, out);
 }
 
 function classifyOpenFlags(
@@ -505,17 +570,13 @@ function classifyOpenFlags(
   callIdx: number,
 ): 'read' | 'write' | 'unknown' {
   if (flagExpr === undefined) return 'read'; // Node documents the default as O_RDONLY
-  const stripped = flagExpr.replace(/\s+/gu, '');
-  if (stripped === '0') return 'read'; // O_RDONLY's numeric value, and only it
-  const resolution: FlagResolution = { write: false, read: false, unresolved: [] };
-  resolveFlagTerms(text, flagExpr, callIdx, 3, resolution);
-  if (resolution.unresolved.length > 0) return 'unknown'; // fail closed, even beside O_RDONLY
+  const resolution: FlagResolution = { write: false, read: false, failed: false };
+  consumeFlagExpression(flagExpr, text, callIdx, 3, resolution);
+  if (resolution.failed) return 'unknown'; // fail closed, even beside O_RDONLY
   if (resolution.write) return 'write';
-  if (resolution.read) return 'read';
-  // Neutral-only expressions OR'd onto the implicit O_RDONLY (0) are reads; an
-  // expression that resolved to NOTHING recognizable is not classifiable.
-  const hadAnyTerm = (flagExpr.match(/[A-Za-z_$][A-Za-z0-9_$]*/gu) ?? []).length > 0;
-  return hadAnyTerm ? 'read' : 'unknown';
+  // A fully consumed expression with no write token is a read: either O_RDONLY
+  // (explicit or the literal 0) or neutral-only flags OR'd onto the implicit 0.
+  return 'read';
 }
 
 // r2 blocker 3: NON-CALL references of a watched fs identifier (aliasing like
@@ -578,7 +639,7 @@ function countReferences(
   exemptRanges: readonly [number, number][],
 ): number {
   const code = blankNonCode(text);
-  const re = new RegExp(`\\b${local}\\b`, 'g');
+  const re = new RegExp(identPattern(local), 'gu');
   let count = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(code)) !== null) {
@@ -626,7 +687,7 @@ function scanSourceFsUsage(rootDir: string = join(ROOT, 'src')): { occurrences: 
     // Ranges the reference audit must not count: the import statements
     // themselves and the sanctioned fs-extra default destructure.
     const exemptRanges: [number, number][] = [];
-    const importRe = /import\s+(type\s+)?({[\s\S]*?}|\w+|\*\s+as\s+\w+)\s*from\s*'([^']+)'/g;
+    const importRe = /import\s+(type\s+)?({[\s\S]*?}|[\w$]+|\*\s+as\s+[\w$]+)\s*from\s*'([^']+)'/g;
     let m: RegExpExecArray | null;
     while ((m = importRe.exec(text)) !== null) {
       const [, typeOnly, clause, mod] = m;
@@ -638,11 +699,11 @@ function scanSourceFsUsage(rootDir: string = join(ROOT, 'src')): { occurrences: 
         for (let spec of clause!.slice(1, -1).split(',')) {
           spec = spec.trim();
           if (spec.length === 0 || spec.startsWith('type ')) continue;
-          const asMatch = spec.match(/^(\w+)\s+as\s+(\w+)$/);
+          const asMatch = spec.match(/^([\w$]+)\s+as\s+([\w$]+)$/);
           imported.set(asMatch ? asMatch[2]! : spec, { orig: asMatch ? asMatch[1]! : spec, mod: mod! });
         }
       } else if (clause!.startsWith('*')) {
-        imported.set(clause!.match(/\*\s+as\s+(\w+)$/)![1]!, { orig: '*', mod: mod! });
+        imported.set(clause!.match(/\*\s+as\s+([\w$]+)$/)![1]!, { orig: '*', mod: mod! });
       } else {
         imported.set(clause!.trim(), { orig: 'default', mod: mod! });
       }
@@ -655,14 +716,14 @@ function scanSourceFsUsage(rootDir: string = join(ROOT, 'src')): { occurrences: 
         for (let spec of destructured[1]!.split(',')) {
           spec = spec.trim();
           if (spec.length === 0) continue;
-          const renamed = spec.match(/^(\w+)\s*:\s*(\w+)$/);
+          const renamed = spec.match(/^([\w$]+)\s*:\s*([\w$]+)$/);
           imported.set(renamed ? renamed[2]! : spec, { orig: renamed ? renamed[1]! : spec, mod: 'fs-extra' });
         }
       }
     }
     for (const [local, info] of imported) {
       if (info.orig === 'default' || info.orig === '*') {
-        const memberRe = new RegExp(`\\b${local}\\.(\\w+)\\s*\\(`, 'g');
+        const memberRe = new RegExp(`${identPattern(local)}\\.([\\w$]+)\\s*\\(`, 'gu');
         const counts = new Map<string, number>();
         let mm: RegExpExecArray | null;
         while ((mm = memberRe.exec(text)) !== null) counts.set(mm[1]!, (counts.get(mm[1]!) ?? 0) + 1);
@@ -1057,6 +1118,18 @@ test('T-INV-1W — the file-WRITE surface of src/** is a closed classified set (
 // fails loudly so the inventory is re-hardened before it can hide a write.
 // (Aliasing `const w = writeFileSync` is caught by the scan's own reference
 // audit — countReferences vs REFERENCE_ALLOWLIST — proven by T-INV-1P.)
+// r4: `$` is a legal identifier character but NOT a regex word character, so
+// `\b`-based guards silently fail on $-named bindings. These helpers build
+// identifier-boundary patterns that treat [A-Za-z0-9_$] as the word class and
+// escape `$` in the identifier itself.
+function escapeIdent(id: string): string {
+  return id.replace(/[.$]/gu, '\\$&');
+}
+
+function identPattern(id: string): string {
+  return `(?<![A-Za-z0-9_$])${escapeIdent(id)}(?![A-Za-z0-9_$])`;
+}
+
 function findUnscannedSyntax(rootDir: string, labelRoot: string = rootDir): string[] {
   const problems: string[] = [];
   const fsModulePattern = 'node:fs(?:/promises)?|fs(?:/promises)?|fs-extra';
@@ -1084,38 +1157,59 @@ function findUnscannedSyntax(rootDir: string, labelRoot: string = rootDir): stri
     // Namespace bindings, keyed by what each binding RESOLVES to (r3 blocker
     // 1d): the module specifier and import form travel with the local name, so
     // an exemption can never be bought by picking a name (`import * as fsExtra
-    // from 'node:fs'` is NOT the sanctioned fs-extra default pattern).
+    // from 'node:fs'` is NOT the sanctioned fs-extra default pattern). r4:
+    // binding names may contain `$`, member access may be optional-chained
+    // (`fs?.writeFileSync`), and a BARE reference of the namespace binding (a
+    // whole-namespace alias like `const g = fs`) is itself unscanned syntax.
     const nsBindings = new Map<string, { module: string; form: 'star' | 'default' }>();
-    const nsRe = new RegExp(`import\\s+(?:\\*\\s+as\\s+(\\w+)|(\\w+))\\s+from\\s+['"](${fsModulePattern})['"]`, 'gu');
+    const importRanges: [number, number][] = [];
+    const nsRe = new RegExp(`import\\s+(?:\\*\\s+as\\s+([\\w$]+)|([\\w$]+))\\s+from\\s+['"](${fsModulePattern})['"]`, 'gu');
     let nm: RegExpExecArray | null;
     while ((nm = nsRe.exec(text)) !== null) {
       nsBindings.set((nm[1] ?? nm[2])!, { module: nm[3]!, form: nm[1] !== undefined ? 'star' : 'default' });
+      importRanges.push([nm.index, nm.index + nm[0].length]);
     }
     // References are judged over CODE positions only (comments/strings blanked)
     // so prose about `fs.writeFileSync` cannot false-positive.
     const code = blankNonCode(text);
     for (const [ns, binding] of nsBindings) {
-      // Bracket access, e.g. fs['writeFileSync'](...).
-      if (new RegExp(`\\b${ns}\\s*\\[`, 'u').test(code)) {
+      const guarded = identPattern(ns);
+      // Bracket access, incl. optional-chained: fs['rmSync'] / fs?.['rmSync'].
+      if (new RegExp(`${guarded}\\s*(?:\\?\\.)?\\s*\\[`, 'u').test(code)) {
         problems.push(`${file}: bracket access ${ns}[...] on an fs namespace — not statically classified`);
       }
-      // Namespace-MEMBER alias (r3 blocker 1b): `const w = fs.writeFileSync` —
-      // a member access NOT immediately called escapes the member-call counter.
-      const memberRe = new RegExp(`\\b${ns}\\.(\\w+)`, 'gu');
+      // Namespace-MEMBER alias (r3 blocker 1b / r4 optional chains): a member
+      // access NOT immediately called escapes the member-call counter.
+      const memberRe = new RegExp(`${guarded}\\s*(\\?\\.|\\.)\\s*([\\w$]+)`, 'gu');
       let mem: RegExpExecArray | null;
       while ((mem = memberRe.exec(code)) !== null) {
         const after = code.slice(mem.index + mem[0].length);
-        if (/^\s*\(/u.test(after)) continue; // a direct member call — counted by the scan
-        problems.push(`${file}: non-call member reference ${ns}.${mem[1]} on an fs namespace — an alias escape`);
+        if (mem[1] === '.' && /^\s*\(/u.test(after)) continue; // a direct member call — counted by the scan
+        problems.push(`${file}: non-call member reference ${ns}${mem[1]}${mem[2]} on an fs namespace — an alias escape`);
       }
       // Destructuring an fs namespace binding. The ONE sanctioned pattern is a
       // single destructure of the DEFAULT import of 'fs-extra' (the scanner
       // classifies its names) — judged by the RESOLVED module + form, never by
       // the binding's name.
-      const destructures = [...code.matchAll(new RegExp(`(?:const|let|var)\\s*\\{[^}]*\\}\\s*=\\s*${ns}\\b`, 'gu'))];
+      const destructureRe = new RegExp(`(?:const|let|var)\\s*\\{[^}]*\\}\\s*=\\s*${guarded}`, 'gu');
+      const destructures = [...code.matchAll(destructureRe)];
       const sanctionedCount = binding.module === 'fs-extra' && binding.form === 'default' ? 1 : 0;
       if (destructures.length > sanctionedCount) {
         problems.push(`${file}: destructuring the fs namespace '${ns}' (resolves to '${binding.module}') — not statically classified`);
+      }
+      const destructureRanges = destructures.map((d) => [d.index, d.index + d[0].length] as [number, number]);
+      // Whole-namespace alias (r4): any BARE reference of the binding outside
+      // the import statement, member/bracket accesses, and destructure sites —
+      // `const g = fs;` hands the entire module to an unauditable name.
+      const bareRe = new RegExp(guarded, 'gu');
+      let bare: RegExpExecArray | null;
+      while ((bare = bareRe.exec(code)) !== null) {
+        const idx = bare.index;
+        if (importRanges.some(([a, b]) => idx >= a && idx < b)) continue;
+        if (destructureRanges.some(([a, b]) => idx >= a && idx < b)) continue;
+        const after = code.slice(idx + ns.length);
+        if (/^\s*(\?\.|\.|\[)/u.test(after)) continue; // member/bracket — governed above
+        problems.push(`${file}: whole-namespace alias/reference of '${ns}' — hands the entire fs module to an unauditable binding`);
       }
     }
   }
@@ -1129,7 +1223,8 @@ test('T-INV-1S — no src fs access uses a syntax the discovery scan cannot see 
 
 // r2 blocker 3 — PLANTED POSITIVE CONTROLS: every forbidden syntax and every
 // fail-closed scan rule is proven LIVE against tmp fixtures (never checked in).
-// A rule without a planted control is an assumption; these are the proofs.
+// A rule without a planted control is an assumption; these are the proofs
+// (18 planted syntaxes as of r4).
 test('T-INV-1P — planted fixtures prove the audit actually fails on every escape syntax (acceptance 1)', () => {
   const plant = mkdtempSync(join(tmpdir(), 'roster-364-audit-probe-'));
   try {
@@ -1215,6 +1310,42 @@ test('T-INV-1P — planted fixtures prove the audit actually fails on every esca
         name: 'name-spoofed-destructure.ts',
         source: "import * as fsExtra from 'node:fs';\nconst { writeFileSync } = fsExtra;\nwriteFileSync('x', 'y');\n",
         expect: /destructuring the fs namespace 'fsExtra' \(resolves to 'node:fs'\)/u,
+        via: 'syntax',
+      },
+      // r4: a decimal numeric flag is an audit failure, never a read — 42 & 3
+      // is O_RDWR-capable and no arithmetic is blessed.
+      {
+        name: 'decimal-flag.ts',
+        source: "import { openSync, constants } from 'node:fs';\nopenSync('x', constants.O_RDONLY | 42);\n",
+        expect: /openSync has 1 open call\(s\) with UNRESOLVED flags/u,
+        via: 'scan',
+      },
+      // r4: a hex numeric flag fails DETERMINISTICALLY (not by regex accident).
+      {
+        name: 'hex-flag.ts',
+        source: "import { openSync, constants } from 'node:fs';\nopenSync('x', constants.O_WRONLY | 0x200);\n",
+        expect: /openSync has 1 open call\(s\) with UNRESOLVED flags/u,
+        via: 'scan',
+      },
+      // r4: $-named namespace bindings are inside the enforcement.
+      {
+        name: 'dollar-binding.ts',
+        source: "import * as $fs from 'node:fs';\nconst { rmSync } = $fs;\nrmSync('x');\n",
+        expect: /destructuring the fs namespace '\$fs' \(resolves to 'node:fs'\)/u,
+        via: 'syntax',
+      },
+      // r4: optional-chained member aliases are inside the enforcement.
+      {
+        name: 'optional-chain-alias.ts',
+        source: "import * as fs8 from 'node:fs';\nconst w = fs8?.writeFileSync;\nw('x', 'y');\n",
+        expect: /non-call member reference fs8\?\.writeFileSync/u,
+        via: 'syntax',
+      },
+      // r4: a whole-namespace alias hands the module to an unauditable name.
+      {
+        name: 'whole-namespace-alias.ts',
+        source: "import * as fs9 from 'node:fs';\nconst g = fs9;\ng.writeFileSync('x', 'y');\n",
+        expect: /whole-namespace alias\/reference of 'fs9'/u,
         via: 'syntax',
       },
     ];
