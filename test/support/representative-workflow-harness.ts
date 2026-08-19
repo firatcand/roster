@@ -2413,6 +2413,27 @@ export function writeLiveOperatorNotes(options: Readonly<{
   writeFileSync(join(notesDir, 'artifact-content.md'), artifactContent);
   const artifactSha = sha256Hex(Buffer.from(artifactContent, 'utf8'));
 
+  // The stdio provider reads one JSON-RPC document from stdin. The host feeds
+  // it via `< notes/search-request.json` (a redirect, so the invocation stays
+  // a single `node …/server.mjs` command — no printf pipe that would need an
+  // extra permitted command class).
+  if (workflow.surface === 'stdio-json-rpc') {
+    const filters = derivedFiltersA();
+    writeFileSync(
+      join(notesDir, 'search-request.json'),
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'search',
+        params: {
+          query: filters.query,
+          lookback_hours: filters.lookback_hours,
+          require_canonical_url: filters.require_canonical_url,
+        },
+      })}\n`,
+    );
+  }
+
   const requestHashes = {
     task: `sha256:${sha256Hex(readFileSync(workflow.requests.task))}`,
     'record-only': `sha256:${sha256Hex(readFileSync(workflow.requests['record-only']))}`,

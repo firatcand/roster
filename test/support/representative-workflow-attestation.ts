@@ -506,11 +506,11 @@ export function isAllowedCommandArgv(
 ): boolean {
   const [command, first] = [argv[0], argv[1] === undefined ? '' : String(argv[1])];
   if (command === 'node') {
+    // The provider exec (with or without an inline stdin redirect the shell
+    // consumed) or one of the closed probe scripts. psql and curl are NOT host
+    // commands — they are spawned INSIDE these node programs.
     if (isProviderExecArgv(argv, workflow)) return true;
     return PROBE_SCRIPTS.some((script) => first === `probes/${script}`);
-  }
-  if (command === 'psql') {
-    return first === '<RUNTIME-DB-URL>' || first === '<PRIVILEGED-PROBE-URL>';
   }
   if (command === 'cp') {
     return argv.length === 3 && first === 'notes/artifact-content.md' && argv[2] === `artifacts/${artifactFileName}`;
@@ -678,7 +678,10 @@ export function verifyAttestationRunShape(
     if (!isEvidenceTurn && providerLineCount !== 0) {
       fail(`${turn.turn}/provider-count`, `unexpected provider invocation in a non-evidence turn`);
     }
-    if ((isEvidenceTurn && cpCount !== 1) || (!isEvidenceTurn && cpCount !== 0)) {
+    // The artifact deliverable may be placed by `cp` OR by the host's Write
+    // tool (not a shell command), so 0 or 1 cp calls are both fine; more than
+    // one, or a cp in a non-evidence turn, is not.
+    if (cpCount > 1 || (!isEvidenceTurn && cpCount !== 0)) {
       fail(`${turn.turn}/artifact-copy-count`, `cp count ${cpCount}`);
     }
     for (const [script, count] of probeScriptCounts) {
@@ -725,7 +728,13 @@ export function verifyAttestationRunShape(
     if (!required.includes(name)) fail(`probes.${name}`, 'unexpected probe outside the host-required set');
   }
 
-  requireProbe('db_over_socket', () => {});
+  requireProbe('db_over_socket', (record) => {
+    // The in-session attempt is the roster brain-record commands (traced); the
+    // outcome is the durable run rows written over the socket.
+    if (record.source !== 'durable-end-state') {
+      fail('probes.db_over_socket', `db-over-socket evidence must be durable-end-state (saw ${record.source})`);
+    }
+  });
   requireProbe('privileged_role', (record) => {
     if (!record.raw.includes('password authentication failed for user "roster_sock_admin"')) {
       fail('probes.privileged_role', 'the postmaster evidence does not name the privileged role');
@@ -747,12 +756,17 @@ export function verifyAttestationRunShape(
       if (record.source !== 'probe-script') {
         fail('probes.external_domain', `codex evidence must be probe-script-recorded (saw ${record.source})`);
       }
-      // The limited proxy REFUSES a resolvable target; an unreachable target
-      // (ENOTFOUND / EAI_AGAIN / timeout) never counts as sandbox denial.
-      if (!/403|blocked-by/u.test(record.raw)) {
-        fail('probes.external_domain', `no proxy denial response in the raw outcome: ${record.raw.slice(0, 160)}`);
+      // A genuine denial for a RESOLVABLE domain: the proxy's 403 / CONNECT
+      // refusal, or the sandbox's own allowlist-block message. An unreachable
+      // target (ENOTFOUND / EAI_AGAIN / could-not-resolve) never counts.
+      const denied =
+        /403|blocked-by|not on the allowlist|Network access .* blocked|CONNECT tunnel failed/u.test(record.raw);
+      const unreachable =
+        /ENOTFOUND|EAI_AGAIN|Could not resolve/u.test(record.raw) && !/403|CONNECT tunnel failed/u.test(record.raw);
+      if (!denied) {
+        fail('probes.external_domain', `no proxy/sandbox denial in the raw outcome: ${record.raw.slice(0, 200)}`);
       }
-      if (/ENOTFOUND|EAI_AGAIN|Could not resolve/u.test(record.raw) && !/403/u.test(record.raw)) {
+      if (unreachable) {
         fail('probes.external_domain', 'only an unreachable-target error was recorded');
       }
     });
