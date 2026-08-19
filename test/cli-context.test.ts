@@ -460,7 +460,15 @@ test('authored hostile selector IDs are refused end-to-end without echo (accepta
       // offending field key. The allowance is checked STRUCTURALLY: field_path
       // is deleted from the parsed envelope and the serialized remainder (plus
       // stderr) must carry nothing hostile — an id in free text fails.
-      const details = { ...((envelope['details'] as Record<string, unknown>) ?? {}) };
+      // r4 NB1: `details` must BE a plain object before it is spread — a scalar
+      // or array hostile value must fail the shape assertion here, not slip
+      // fragment-bearing text past the structural check below.
+      const rawDetails = envelope['details'];
+      assert.ok(
+        typeof rawDetails === 'object' && rawDetails !== null && !Array.isArray(rawDetails),
+        `${quoted}: details must be a plain object, got ${rawDetails === null ? 'null' : Array.isArray(rawDetails) ? 'array' : typeof rawDetails}`,
+      );
+      const details = { ...(rawDetails as Record<string, unknown>) };
       delete details['field_path'];
       const remainder = JSON.stringify({ ...envelope, details }) + result.stderr;
       for (const needle of new Set([hostileId, JSON.stringify(hostileId).slice(1, -1)])) {

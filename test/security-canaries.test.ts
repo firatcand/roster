@@ -329,10 +329,11 @@ test('T-CAN-1 — planted canaries never leave their contract channels across CL
     };
 
     drive('validate', ['validate', '--json'], { status: 0, json: 'object' });
-    // r3 NB2: the planted .env is pinned to a deterministic 0o644 above, so
-    // doctor's .env-permissions finding is guaranteed and its exit is EXACTLY 1
-    // for this planted state — not a tolerant 0|1.
-    drive('doctor', ['doctor', '--json'], { status: 1, json: 'object' });
+    // r3 NB2 / r4 NB2: the planted .env is pinned to a deterministic 0o644, so
+    // on POSIX doctor's .env-permissions finding is guaranteed and its exit is
+    // EXACTLY 1. Windows has no POSIX mode audit — doctor exits 0 there, so the
+    // pin is platform-gated rather than falsely universal.
+    drive('doctor', ['doctor', '--json'], { status: process.platform === 'win32' ? 0 : 1, json: 'object' });
     drive('review', ['review', '--json'], { status: 0, json: 'array' });
     drive('run-report', ['run', 'report', '--run', 'r-canary', '--file', reportPath, '--json'], { status: 0, json: 'object' });
     const show = drive('run-show', ['run', 'show', 'r-canary', '--json'], { status: 0, json: 'object' });
