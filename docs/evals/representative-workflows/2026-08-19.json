@@ -1,15 +1,15 @@
 {
  "schema_version": 1,
  "kind": "representative_workflow_manifest",
- "generated_at": "2026-08-19T11:01:59.828Z",
- "authoritative": false,
+ "generated_at": "2026-08-19T17:24:10.145Z",
+ "authoritative": true,
  "git": {
-  "commit": "9d56bc517a709f207f6c35f00cfd145a851adec9",
-  "dirty": true
+  "commit": "5094b09355741f7fde63229b2e997deba9021bf5",
+  "dirty": false
  },
- "fixture_tree_sha256": "sha256:0b00553c24077d0646030ee387c1679e719cbc035da74cea563d732357869482",
+ "fixture_tree_sha256": "sha256:53adcf96c22e4bbebfa118295d3cc3eddb45c2c6d5550cb3aebe4cdb5c0d62f5",
  "harness_digests": {
-  "test/support/representative-workflow-harness.ts": "sha256:591dd5a63be00a39b49b7f4a325dc72d1272bac8c7aaf0a7fdbd57eb17009023",
+  "test/support/representative-workflow-harness.ts": "sha256:9c5d6ff3b07d1d7bddf9a128211849aae57a82864445f90938ce0f6b06675659",
   "test/representative-workflows.test.ts": "sha256:1403f5ad99fb204b09df2f1fa89ec37ba4b15b56bb2bf182c7333136e090ee50",
   "scripts/representative-workflow-report.ts": "sha256:196e7e63947051af6cce5bfdf67cce126b5dc56db805145bdec732a944f37d11"
  },
@@ -121,6 +121,11 @@
      "name": "cross-envelope-post-promotion",
      "ok": true,
      "detail": "discover=true context=true dream-status(normalized)=true"
+    },
+    {
+     "name": "oracle-equality",
+     "ok": true,
+     "detail": "normalized outcome deep-equals the checked-in oracle"
     }
    ],
    "normalization_map": {
@@ -176,6 +181,11 @@
      "name": "cross-envelope-post-promotion",
      "ok": true,
      "detail": "discover=true context=true dream-status(normalized)=true"
+    },
+    {
+     "name": "oracle-equality",
+     "ok": true,
+     "detail": "normalized outcome deep-equals the checked-in oracle"
     }
    ],
    "normalization_map": {
@@ -208,6 +218,11 @@
      "name": "ceilings",
      "ok": true,
      "detail": "max output 44336 (approve/context-post) ≤ 55420; max turn 57945 (approve) ≤ 72432"
+    },
+    {
+     "name": "oracle-equality",
+     "ok": true,
+     "detail": "normalized outcome deep-equals the checked-in oracle"
     }
    ],
    "normalization_map": {
@@ -240,6 +255,11 @@
      "name": "ceilings",
      "ok": true,
      "detail": "max output 35290 (approve/context-post) ≤ 55420; max turn 48842 (approve) ≤ 72432"
+    },
+    {
+     "name": "oracle-equality",
+     "ok": true,
+     "detail": "normalized outcome deep-equals the checked-in oracle"
     }
    ],
    "normalization_map": {
@@ -248,6 +268,6 @@
   }
  ],
  "timings": {
-  "wall_clock_ms": 47732
+  "wall_clock_ms": 47538
  }
 }
