@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
@@ -42,6 +43,7 @@ import {
   createSocketOnlyCluster,
   envelopeEnv,
   findPostgresServerBinDir,
+  recomputeDeterministicLiveWorkspaceSha256,
   runLocalCoreScenario,
   runWorkflowScenario,
   spawnRoster,
@@ -621,23 +623,44 @@ function inScenarioGates(result: ScenarioRunResult, workflow: RepresentativeWork
   assert.equal(lesson['lesson_drift_ok'], true);
   assert.equal((lesson['registered_lessons'] as string[]).includes(workflow.lessonId), true);
 
-  // The four-part §12-A7 delta with zero displacement.
+  // The four-part §12-A7 delta with zero displacement, computed as a REAL
+  // structured diff (full fragment content per section, provenance removals,
+  // field-by-field budget) — nothing fabricated.
   const delta = (outcome['bundle'] as Record<string, unknown>)['delta'] as Record<string, unknown>;
   assert.deepEqual(delta['addedLessonFragmentIds'], [
     `lesson:${workflow.functionId}/${workflow.agentId}/playbook/${workflow.lessonId}`,
   ]);
+  assert.deepEqual(delta['removedLessonFragmentIds'], [], 'promotion displaced a lesson');
+  assert.equal(delta['preservedLessonsContentIdentical'], true, 'a preserved lesson changed content');
   assert.equal(delta['changedAgentFragment'], true);
   assert.equal(delta['functionFragmentUnchanged'], true);
   assert.deepEqual(delta['provenanceAdded'], [
     `lesson:${workflow.functionId}/${workflow.agentId}/playbook/${workflow.lessonId}`,
   ]);
   assert.deepEqual(delta['provenanceChanged'], [`agent:${workflow.functionId}/${workflow.agentId}`]);
+  assert.deepEqual(delta['provenanceRemoved'], [], 'promotion removed provenance');
+  assert.deepEqual(delta['otherSections'], {
+    plans: true,
+    guidelines: true,
+    brain_evidence: true,
+    tool_uses: true,
+    skill_refs: true,
+  });
+  assert.equal(delta['otherSectionsIdentical'], true);
   assert.deepEqual(delta['agentHashFieldsChanged'], [
     'source_content_hash',
     'fragment_hash',
     'content_bytes',
     'content_tokens',
   ]);
+  const changedBudget = delta['budgetChangedFields'] as string[];
+  const sizeAccountingFields = new Set([
+    'mandatory_bytes', 'mandatory_tokens', 'optional_bytes', 'optional_tokens',
+    'total_bytes', 'total_tokens', 'remaining_tokens',
+  ]);
+  for (const field of changedBudget) {
+    assert.equal(sizeAccountingFields.has(field), true, `budget field '${field}' changed beyond size accounting`);
+  }
   assert.equal(delta['budgetGrewMonotonically'], true);
 
   // The provider was invoked exactly once with the authored derivation.
@@ -1016,6 +1039,31 @@ test('T16b: the attestation static bindings recompute against the current tree',
     assert.match(run!.host_binary_sha256, /^sha256:[a-f0-9]{64}$/u);
     assert.equal(run!.activation_sha256, activationSha256(run!.host));
     assert.equal(run!.env_allowlist_sha256, envAllowlistSha256(run!.host));
+    // The host binary DIGEST is re-derived from the installed binary (not a
+    // regex): a host upgrade between runs and verification is a hard fail.
+    const binaryName = run!.host === 'claude' ? 'claude' : 'codex';
+    const resolved = spawnSync('sh', ['-c', `command -v ${binaryName}`], { encoding: 'utf8' });
+    if ((resolved.status ?? -1) === 0 && resolved.stdout.trim().length > 0) {
+      const digest = `sha256:${createHash('sha256').update(readFileSync(resolved.stdout.trim())).digest('hex')}`;
+      assert.equal(
+        run!.host_binary_sha256,
+        digest,
+        `${run!.host} binary digest drifted from the installed binary`,
+      );
+    }
+    // The deterministic (machine-independent) workspace manifest is regenerated
+    // and compared where recomputable.
+    assert.match(run!.deterministic_workspace_manifest_sha256, /^sha256:[a-f0-9]{64}$/u);
+    assert.equal(
+      run!.deterministic_workspace_manifest_sha256,
+      recomputeDeterministicLiveWorkspaceSha256({
+        workflow: REPRESENTATIVE_WORKFLOWS[run!.workflow],
+        host: run!.host,
+        sessionId: run!.session_id,
+        anchorMs: Date.parse(run!.prep_state_anchor),
+      }),
+      `${run!.host}/${run!.workflow}: deterministic workspace manifest drifted`,
+    );
   }
 });
 

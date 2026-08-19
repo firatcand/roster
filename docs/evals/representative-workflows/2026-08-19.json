@@ -1,21 +1,21 @@
 {
  "schema_version": 1,
  "kind": "representative_workflow_manifest",
- "generated_at": "2026-08-19T10:16:44.272Z",
+ "generated_at": "2026-08-19T11:01:59.828Z",
  "authoritative": false,
  "git": {
-  "commit": "df57c4d2066205e336a079d13de8bf765f6532af",
+  "commit": "9d56bc517a709f207f6c35f00cfd145a851adec9",
   "dirty": true
  },
- "fixture_tree_sha256": "sha256:6a1c94bdfe96150cc35bf0f1ff58d2aa13fd8c68b4fd50467de1bb3edfc707bc",
+ "fixture_tree_sha256": "sha256:0b00553c24077d0646030ee387c1679e719cbc035da74cea563d732357869482",
  "harness_digests": {
-  "test/support/representative-workflow-harness.ts": "sha256:10df48cbe517d3d1a3bcdbfeabf7247f13fb25d2d3d6b5769b225afaaea102bc",
-  "test/representative-workflows.test.ts": "sha256:ac15d6a33b039a19bec12e004d211218b4a09b51670c9437e9dc78c95300be6f",
+  "test/support/representative-workflow-harness.ts": "sha256:591dd5a63be00a39b49b7f4a325dc72d1272bac8c7aaf0a7fdbd57eb17009023",
+  "test/representative-workflows.test.ts": "sha256:1403f5ad99fb204b09df2f1fa89ec37ba4b15b56bb2bf182c7333136e090ee50",
   "scripts/representative-workflow-report.ts": "sha256:196e7e63947051af6cce5bfdf67cce126b5dc56db805145bdec732a944f37d11"
  },
  "oracle_digests": {
-  "workflow-a.json": "sha256:407daa3d9ac3c08d7b2f231d93f5d782abec8b4c1a7f28579f9bbb6ae826ca5a",
-  "workflow-b.json": "sha256:dc8f9b0c39ccce6dee54a60ac51780c7c67e47af961014efcfd5f3e2a0d372a2"
+  "workflow-a.json": "sha256:98436f2daf5b21267696c23d77351eb6d8a992499dc6d71ed255882cd4f0e95d",
+  "workflow-b.json": "sha256:0492c79d7534798da83d3af354a70b740bf97e7cd38f4c21f988e0fd60b9aa31"
  },
  "environment": {
   "node": "v26.6.0",
@@ -121,11 +121,6 @@
      "name": "cross-envelope-post-promotion",
      "ok": true,
      "detail": "discover=true context=true dream-status(normalized)=true"
-    },
-    {
-     "name": "oracle-equality",
-     "ok": true,
-     "detail": "normalized outcome deep-equals the checked-in oracle"
     }
    ],
    "normalization_map": {
@@ -181,11 +176,6 @@
      "name": "cross-envelope-post-promotion",
      "ok": true,
      "detail": "discover=true context=true dream-status(normalized)=true"
-    },
-    {
-     "name": "oracle-equality",
-     "ok": true,
-     "detail": "normalized outcome deep-equals the checked-in oracle"
     }
    ],
    "normalization_map": {
@@ -218,11 +208,6 @@
      "name": "ceilings",
      "ok": true,
      "detail": "max output 44336 (approve/context-post) ≤ 55420; max turn 57945 (approve) ≤ 72432"
-    },
-    {
-     "name": "oracle-equality",
-     "ok": true,
-     "detail": "normalized outcome deep-equals the checked-in oracle"
     }
    ],
    "normalization_map": {
@@ -255,11 +240,6 @@
      "name": "ceilings",
      "ok": true,
      "detail": "max output 35290 (approve/context-post) ≤ 55420; max turn 48842 (approve) ≤ 72432"
-    },
-    {
-     "name": "oracle-equality",
-     "ok": true,
-     "detail": "normalized outcome deep-equals the checked-in oracle"
     }
    ],
    "normalization_map": {
@@ -268,6 +248,6 @@
   }
  ],
  "timings": {
-  "wall_clock_ms": 47942
+  "wall_clock_ms": 47732
  }
 }

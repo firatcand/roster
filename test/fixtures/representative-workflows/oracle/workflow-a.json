@@ -244,6 +244,8 @@
      "addedLessonFragmentIds": [
       "lesson:gtm/social-manager/playbook/prefer-attributable-operational-complaints"
      ],
+     "removedLessonFragmentIds": [],
+     "preservedLessonsContentIdentical": true,
      "changedAgentFragment": true,
      "functionFragmentUnchanged": true,
      "provenanceAdded": [
@@ -252,7 +254,24 @@
      "provenanceChanged": [
       "agent:gtm/social-manager"
      ],
+     "provenanceRemoved": [],
+     "otherSections": {
+      "plans": true,
+      "guidelines": true,
+      "brain_evidence": true,
+      "tool_uses": true,
+      "skill_refs": true
+     },
      "otherSectionsIdentical": true,
+     "budgetChangedFields": [
+      "mandatory_bytes",
+      "mandatory_tokens",
+      "optional_bytes",
+      "optional_tokens",
+      "remaining_tokens",
+      "total_bytes",
+      "total_tokens"
+     ],
      "budgetGrewMonotonically": true,
      "agentHashFieldsChanged": [
       "source_content_hash",
@@ -564,6 +583,8 @@
      "addedLessonFragmentIds": [
       "lesson:gtm/social-manager/playbook/prefer-attributable-operational-complaints"
      ],
+     "removedLessonFragmentIds": [],
+     "preservedLessonsContentIdentical": true,
      "changedAgentFragment": true,
      "functionFragmentUnchanged": true,
      "provenanceAdded": [
@@ -572,7 +593,24 @@
      "provenanceChanged": [
       "agent:gtm/social-manager"
      ],
+     "provenanceRemoved": [],
+     "otherSections": {
+      "plans": true,
+      "guidelines": true,
+      "brain_evidence": true,
+      "tool_uses": true,
+      "skill_refs": true
+     },
      "otherSectionsIdentical": true,
+     "budgetChangedFields": [
+      "mandatory_bytes",
+      "mandatory_tokens",
+      "optional_bytes",
+      "optional_tokens",
+      "remaining_tokens",
+      "total_bytes",
+      "total_tokens"
+     ],
      "budgetGrewMonotonically": true,
      "agentHashFieldsChanged": [
       "source_content_hash",

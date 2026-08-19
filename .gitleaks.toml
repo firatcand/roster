@@ -18,8 +18,15 @@ paths = [
 ]
 # The representative-workflow fixture's `fixtureVersionKey` labels
 # (wf-a-positioning-v1, …) trip the generic-api-key heuristic because the JSON
-# key name contains "Key". The values are seed-revision LABELS, not secrets;
-# the regex is scoped to that exact label shape.
+# key name contains "Key" and two of the label values clear the entropy floor.
+# The values are seed-revision LABELS, not secrets; the exemption is a narrow
+# MATCH regex anchored to that exact label shape (never a path exemption, so a
+# real secret parked in the same file is still caught). Verified: a real
+# high-entropy token in any file still trips this config.
+#
+# Because a subdirectory `--source` scan does NOT auto-discover this repo-root
+# config, the plan's per-directory pre-PR scans pass `--config .gitleaks.toml`
+# explicitly (see plans/tasks/360.plan.md §10 and the fixture README).
 regexes = [
   '''^wf-[ab]-[a-z0-9-]+-v[0-9]+$''',
 ]

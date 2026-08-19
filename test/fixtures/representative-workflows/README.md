@@ -146,24 +146,38 @@ workspace, PGDATA and config OUTSIDE it, `pg_hba.conf` with `local …
 scram-sha-256` rules only); the child environment carries ONLY the scenario
 runtime authority (`ROSTER_BRAIN_URL` in the query-`host` socket form —
 never the admin URL, never model-provider keys, which are refused); Codex
-runs under a named profile carrying the exact unix-socket allowlist rule and
-nothing else network-shaped; Claude runs under an exact command allowlist
-(its boundary — no OS network sandbox — is stated honestly in the
-attestation); per-session probes record positive DB-over-socket, and denied
-second-socket / TCP-loopback / external-domain probes each against a LIVE
-positive control, plus a same-socket privileged-role auth-failure probe.
-Do not wrap the session in a model-provider secret injector: the runs are
-subscription-billed host sessions and the child env refuses
+runs under a named profile carrying the exact unix-socket allowlist rule plus
+the `network.enabled=true`/`mode="limited"` enabling keys the 0.147.x proxy
+requires (deviation 9); Claude runs under an exact command allowlist (its
+boundary — no OS network sandbox — is stated honestly in the attestation, and
+every permitted command class is traced).
+
+Every probe verdict rests on an IN-SESSION attempt and its raw outcome —
+never listener silence alone. Both hosts prove DB-over-socket (a runtime pg
+probe returns `ok`) and a privileged-role scram failure that names the
+privileged role in the postmaster's own log. The denial probes are
+host-specific: Codex's OS sandbox is proven by attempted-and-denied
+second-socket / TCP-loopback probes (each with a LIVE-listener positive
+control) and an external-egress probe the limited proxy refuses with a 403
+CONNECT (a resolvable target, so an unreachable-target error can never pass);
+Claude's command-allowlist boundary is proven by attempting unpermitted
+network tools (`curl`, `nc`) that the permission system refuses, recorded
+in-session. Do not wrap the session in a model-provider secret injector: the
+runs are subscription-billed host sessions and the child env refuses
 `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`.
 
 Each run appends to `test/attestations/representative-workflows.json`
 (sanitized: no transcripts, no machine identifiers; every behavioral input
 bound by sha256 — fixture tree, support import closure,
-`data/brain/schema/**`, activation bytes, built binary, host binary,
-workspace manifest, env-allowlist digest, ingest index, the closed counted
-prep-state digest incl. sequence cursors, PG version/config, per-turn
-semantic trace hashes). `test/representative-workflows.test.ts` recomputes
-every binding when the file is present.
+`data/brain/schema/**`, activation bytes, built binary, host-binary digest,
+whole workspace manifest, the DETERMINISTIC (machine-independent) workspace
+manifest recomputed in T16b, env-allowlist digest, ingest index, the closed
+counted prep-state digest incl. per-row projections + sequence cursors, PG
+version/config, per-turn semantic trace hashes). Every roster/node/psql/cp
+command is traced through PATH shims, so the trace accounts for every
+permitted command class; `test/representative-workflows.test.ts` recomputes
+every binding, re-derives the host-binary digest and deterministic manifest,
+and re-checks the host-specific probe set when the file is present.
 
 ## Implementation deviations from the approved plan (all disclosed)
 
@@ -205,6 +219,41 @@ every binding when the file is present.
    the hosts still interpret the plan, extract their own bundle citations,
    and drive every lifecycle command (disclosed per run in
    `envelope_detail`).
+9. **Codex network enabling keys** — on codex-cli 0.147.0 the named profile's
+   `network.unix_sockets` allow-rule is INERT unless `network.enabled=true`,
+   and `enabled=true` alone opens full egress. The verified minimal enforcing
+   spelling is `enabled=true` + `mode="limited"` under the `network_proxy`
+   feature: the allowed socket connects, direct TCP / unlisted sockets are
+   EPERM-denied, external egress is proxy-refused (403 CONNECT). Those enabling
+   keys are required for the exact socket rule to take effect and are disclosed
+   in each codex run's `envelope_detail`.
+10. **Force-tracked attestation** — `test/attestations/` is gitignored (the
+    #359 posture — its own live attestation stays untracked). #360's plan
+    requires this attestation checked in, so the single
+    `representative-workflows.json` is `git add -f`'d without editing
+    `.gitignore`.
+11. **`.gitleaks.toml` allowlist** — two `fixtureVersionKey` label values in
+    `brain-seeds.json` trip gitleaks' `generic-api-key` entropy heuristic. A
+    narrow MATCH-regex exemption (`^wf-[ab]-…-v[0-9]+$`) is added — never a
+    path exemption — and the plan's per-directory scans pass `--config
+    .gitleaks.toml` (a subdirectory `--source` scan does not auto-discover the
+    repo-root config). Verified: a real high-entropy token in any file is still
+    caught.
+12. **Host session runner + isolation** — the certification's exported paid
+    runner caps at its 30 s probe bound, so the live driver carries its own
+    10-minute bounded runner; host sessions spawn DETACHED (own process group)
+    because host CLIs signal their group on cleanup, and verified delivered
+    runs persist to a sidecar so an interrupted invocation loses no paid
+    session. These are live-run infrastructure, not attested claims.
+13. **Claude external-egress boundary is the allowlist, not an OS sandbox** —
+    Claude has no OS network sandbox, so its external-egress probe attempts
+    unpermitted commands (`curl`, `nc`) that the permission system refuses and
+    records the refusal in-session; the codex OS-sandbox probes
+    (second-socket / TCP-loopback / external egress) do not apply to Claude.
+    The required probe set is therefore host-specific
+    (`REQUIRED_PROBES_BY_HOST`), and every permitted Claude command class
+    (roster/node/psql/cp) is traced so the zero-unexpected-actions claim is
+    closed for both hosts.
 
 ## Acceptance-criteria map
 

@@ -215,6 +215,8 @@
      "addedLessonFragmentIds": [
       "lesson:ops/vendor-support/playbook/verify-precedent-fix-against-live-signature"
      ],
+     "removedLessonFragmentIds": [],
+     "preservedLessonsContentIdentical": true,
      "changedAgentFragment": true,
      "functionFragmentUnchanged": true,
      "provenanceAdded": [
@@ -223,7 +225,24 @@
      "provenanceChanged": [
       "agent:ops/vendor-support"
      ],
+     "provenanceRemoved": [],
+     "otherSections": {
+      "plans": true,
+      "guidelines": true,
+      "brain_evidence": true,
+      "tool_uses": true,
+      "skill_refs": true
+     },
      "otherSectionsIdentical": true,
+     "budgetChangedFields": [
+      "mandatory_bytes",
+      "mandatory_tokens",
+      "optional_bytes",
+      "optional_tokens",
+      "remaining_tokens",
+      "total_bytes",
+      "total_tokens"
+     ],
      "budgetGrewMonotonically": true,
      "agentHashFieldsChanged": [
       "source_content_hash",
@@ -504,6 +523,8 @@
      "addedLessonFragmentIds": [
       "lesson:ops/vendor-support/playbook/verify-precedent-fix-against-live-signature"
      ],
+     "removedLessonFragmentIds": [],
+     "preservedLessonsContentIdentical": true,
      "changedAgentFragment": true,
      "functionFragmentUnchanged": true,
      "provenanceAdded": [
@@ -512,7 +533,24 @@
      "provenanceChanged": [
       "agent:ops/vendor-support"
      ],
+     "provenanceRemoved": [],
+     "otherSections": {
+      "plans": true,
+      "guidelines": true,
+      "brain_evidence": true,
+      "tool_uses": true,
+      "skill_refs": true
+     },
      "otherSectionsIdentical": true,
+     "budgetChangedFields": [
+      "mandatory_bytes",
+      "mandatory_tokens",
+      "optional_bytes",
+      "optional_tokens",
+      "remaining_tokens",
+      "total_bytes",
+      "total_tokens"
+     ],
      "budgetGrewMonotonically": true,
      "agentHashFieldsChanged": [
       "source_content_hash",

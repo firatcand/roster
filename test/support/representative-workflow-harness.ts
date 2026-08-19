@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -24,6 +25,11 @@ import { ingestAndExtractBrainSource } from '../../src/lib/brain/extraction.ts';
 import { tombstoneBrainSource } from '../../src/lib/brain/source-lifecycle.ts';
 import type { BrainObjectReader, BrainObjectStore } from '../../src/lib/brain/object-store.ts';
 import { installV2ProjectActivation } from '../../src/lib/generated-artifacts.ts';
+import { writeLockfile } from '../../src/lib/founder-skills/lockfile.ts';
+import { PROJECT_SKILL_ROOTS } from '../../src/lib/founder-skills/tool-targets.ts';
+import { hashProjectSkillForHost } from '../../src/lib/vendor-skills/adapter-map.ts';
+import { parseSkillRef } from '../../src/lib/vendor-skills/skill-ref.ts';
+import { prepareVendorSkillMap } from '../../src/lib/workspace-registry.ts';
 import { parseWorkspaceRegistry } from '../../src/lib/workspace-record.ts';
 import { ADMIN_URL, createFreshDb, type FreshDb } from '../brain-helpers.ts';
 import { MemoryBrainObjectStore } from './brain-memory-object-store.ts';
@@ -34,7 +40,7 @@ import {
 } from './minio-brain-object-store.ts';
 import { buildContextGoldWorkspace } from '../fixtures/context-gold-workspace/_setup.ts';
 import { REPOSITORY_ROOT } from './context-gold.ts';
-import { canonicalJson, runCapturedProcess } from './host-led-learning-certification.ts';
+import { buildFileManifest, canonicalJson, runCapturedProcess } from './host-led-learning-certification.ts';
 
 // ---------------------------------------------------------------------------
 // Constants and closed vocabularies
@@ -1725,82 +1731,95 @@ function runApproveTurn(options: Readonly<{
 
 export type BundleDelta = Readonly<{
   addedLessonFragmentIds: readonly string[];
+  removedLessonFragmentIds: readonly string[];
+  preservedLessonsContentIdentical: boolean;
   changedAgentFragment: boolean;
   functionFragmentUnchanged: boolean;
   provenanceAdded: readonly string[];
   provenanceChanged: readonly string[];
+  provenanceRemoved: readonly string[];
+  // Per-section FULL-CONTENT identity (every fragment's complete bytes deep-
+  // compared, not id sets), and the AND over them — computed, never asserted.
+  otherSections: Readonly<Record<string, boolean>>;
   otherSectionsIdentical: boolean;
+  budgetChangedFields: readonly string[];
   budgetGrewMonotonically: boolean;
   agentHashFieldsChanged: readonly string[];
 }>;
 
-function fragmentByKeyPrefix(
-  bundle: WorkflowBundle,
-): Map<string, Record<string, unknown>> {
-  const map = new Map<string, Record<string, unknown>>();
-  const agent = bundle['agent'] as Record<string, Record<string, unknown>>;
-  map.set('agent:function', agent['function']!);
-  map.set('agent:agent', agent['agent']!);
-  return map;
+function bundleSectionEntries(bundle: WorkflowBundle, section: string): readonly Record<string, unknown>[] {
+  if (section === 'plans') {
+    return (bundle['plan'] as { definitions: readonly Record<string, unknown>[] }).definitions;
+  }
+  return bundle[section] as readonly Record<string, unknown>[];
 }
 
 export function computeBundleDelta(pre: WorkflowBundle, post: WorkflowBundle): BundleDelta {
-  const preSets = bundleFragmentIdSets(pre);
-  const postSets = bundleFragmentIdSets(post);
-
-  const addedLessons = postSets['lessons']!.filter((id) => !preSets['lessons']!.includes(id));
-  const removedLessons = preSets['lessons']!.filter((id) => !postSets['lessons']!.includes(id));
-  if (removedLessons.length > 0) {
-    throw new Error(`promotion displaced lessons: ${removedLessons.join(', ')}`);
-  }
-  for (const section of ['plans', 'guidelines', 'brain_evidence', 'tool_uses', 'skill_refs'] as const) {
-    if (canonicalJson(preSets[section]) !== canonicalJson(postSets[section])) {
-      throw new Error(`promotion changed the ${section} fragment set`);
-    }
-  }
-
-  const preAgents = fragmentByKeyPrefix(pre);
-  const postAgents = fragmentByKeyPrefix(post);
-  const functionUnchanged =
-    canonicalJson(preAgents.get('agent:function')) === canonicalJson(postAgents.get('agent:function'));
-  const agentChanged =
-    canonicalJson(preAgents.get('agent:agent')) !== canonicalJson(postAgents.get('agent:agent'));
-
-  const preAgent = preAgents.get('agent:agent')!;
-  const postAgent = postAgents.get('agent:agent')!;
-  const hashFields = ['source_content_hash', 'fragment_hash', 'content_bytes', 'content_tokens'];
-  const changedHashFields = hashFields.filter(
-    (field) => canonicalJson(preAgent[field] ?? null) !== canonicalJson(postAgent[field] ?? null),
-  );
-
-  const provenanceOf = (bundle: WorkflowBundle): Map<string, string> => {
+  const contentById = (entries: readonly Record<string, unknown>[]): Map<string, string> => {
     const map = new Map<string, string>();
-    for (const entry of bundle['provenance'] as readonly Record<string, unknown>[]) {
-      map.set(String(entry['fragment_id']), canonicalJson(entry));
-    }
+    for (const entry of entries) map.set(String(entry['fragment_id']), canonicalJson(entry));
     return map;
   };
-  const preProv = provenanceOf(pre);
-  const postProv = provenanceOf(post);
+
+  const preLessons = contentById(bundleSectionEntries(pre, 'lessons'));
+  const postLessons = contentById(bundleSectionEntries(post, 'lessons'));
+  const addedLessons = [...postLessons.keys()].filter((id) => !preLessons.has(id));
+  const removedLessons = [...preLessons.keys()].filter((id) => !postLessons.has(id));
+  const preservedLessonsContentIdentical = [...preLessons.keys()]
+    .filter((id) => postLessons.has(id))
+    .every((id) => preLessons.get(id) === postLessons.get(id));
+
+  const otherSections: Record<string, boolean> = {};
+  for (const section of ['plans', 'guidelines', 'brain_evidence', 'tool_uses', 'skill_refs'] as const) {
+    otherSections[section] =
+      canonicalJson(bundleSectionEntries(pre, section)) === canonicalJson(bundleSectionEntries(post, section));
+  }
+  const otherSectionsIdentical = Object.values(otherSections).every((identical) => identical);
+
+  const preAgentSection = pre['agent'] as Record<string, Record<string, unknown>>;
+  const postAgentSection = post['agent'] as Record<string, Record<string, unknown>>;
+  const functionUnchanged =
+    canonicalJson(preAgentSection['function']) === canonicalJson(postAgentSection['function']);
+  const agentChanged = canonicalJson(preAgentSection['agent']) !== canonicalJson(postAgentSection['agent']);
+  const hashFields = ['source_content_hash', 'fragment_hash', 'content_bytes', 'content_tokens'];
+  const changedHashFields = hashFields.filter(
+    (field) =>
+      canonicalJson(preAgentSection['agent']![field] ?? null)
+      !== canonicalJson(postAgentSection['agent']![field] ?? null),
+  );
+
+  const preProv = contentById(pre['provenance'] as readonly Record<string, unknown>[]);
+  const postProv = contentById(post['provenance'] as readonly Record<string, unknown>[]);
   const provenanceAdded = [...postProv.keys()].filter((id) => !preProv.has(id));
   const provenanceChanged = [...postProv.keys()].filter(
     (id) => preProv.has(id) && preProv.get(id) !== postProv.get(id),
   );
+  const provenanceRemoved = [...preProv.keys()].filter((id) => !postProv.has(id));
 
-  const preBudget = pre['budget'] as Record<string, number>;
-  const postBudget = post['budget'] as Record<string, number>;
+  // Budget compared FIELD BY FIELD over the union of keys; the changed list is
+  // frozen in the oracle so a new leaking counter cannot hide.
+  const preBudget = pre['budget'] as Record<string, unknown>;
+  const postBudget = post['budget'] as Record<string, unknown>;
+  const budgetChangedFields = [...new Set([...Object.keys(preBudget), ...Object.keys(postBudget)])]
+    .filter((field) => canonicalJson(preBudget[field] ?? null) !== canonicalJson(postBudget[field] ?? null))
+    .sort();
   const budgetGrew =
-    postBudget['total_tokens']! > preBudget['total_tokens']!
-    && postBudget['total_bytes']! > preBudget['total_bytes']!
-    && postBudget['remaining_tokens']! < preBudget['remaining_tokens']!;
+    (postBudget['total_tokens'] as number) > (preBudget['total_tokens'] as number)
+    && (postBudget['total_bytes'] as number) > (preBudget['total_bytes'] as number)
+    && (postBudget['remaining_tokens'] as number) < (preBudget['remaining_tokens'] as number);
 
   return Object.freeze({
     addedLessonFragmentIds: Object.freeze(addedLessons),
+    removedLessonFragmentIds: Object.freeze(removedLessons),
+    preservedLessonsContentIdentical,
     changedAgentFragment: agentChanged,
     functionFragmentUnchanged: functionUnchanged,
     provenanceAdded: Object.freeze(provenanceAdded),
     provenanceChanged: Object.freeze(provenanceChanged),
-    otherSectionsIdentical: true,
+    provenanceRemoved: Object.freeze(provenanceRemoved),
+    otherSections: Object.freeze(otherSections),
+    otherSectionsIdentical,
+    budgetChangedFields: Object.freeze(budgetChangedFields),
     budgetGrewMonotonically: budgetGrew,
     agentHashFieldsChanged: Object.freeze(changedHashFields),
   });
@@ -2305,4 +2324,208 @@ export function createSocketOnlyCluster(options: Readonly<{ socketDir?: string }
       if (options.socketDir === undefined) rmSync(socketDir, { recursive: true, force: true });
     },
   });
+}
+
+// ---------------------------------------------------------------------------
+// Live workspace materialization (shared by the live attestation driver and
+// the T16b freshness verifier, which recomputes the deterministic manifest)
+// ---------------------------------------------------------------------------
+
+// probes/ carries per-run listener ports and control-socket paths; .wf-runtime
+// carries the shim (absolute machine paths) and traces; .git is host noise.
+// Everything OUTSIDE these is machine-independent and anchor/session-derived,
+// which is what makes the deterministic manifest recomputable.
+export const LIVE_WORKSPACE_DETERMINISTIC_EXCLUSIONS: readonly string[] = Object.freeze([
+  '.wf-runtime',
+  '.git',
+  'probes',
+]);
+
+const LIVE_PROVIDER_SKILLS = [
+  { dir: 'sorquith-search', skillRef: 'sorquith:search' },
+  { dir: 'torlvesk-tickets', skillRef: 'torlvesk:tickets' },
+] as const;
+
+export function materializeLiveSkillBinding(root: string): void {
+  for (const skill of LIVE_PROVIDER_SKILLS) {
+    for (const host of ['claude', 'codex'] as const) {
+      cpSync(
+        join(REPRESENTATIVE_WORKFLOW_FIXTURE_ROOT, 'providers', skill.dir),
+        join(root, ...PROJECT_SKILL_ROOTS[host].split('/'), skill.dir),
+        { recursive: true },
+      );
+    }
+  }
+  const source = 'github:fixture-vendors/fixture-skills';
+  const revisionFor = (dir: string): string => createHash('sha1').update(dir).digest('hex');
+  writeFileSync(
+    join(root, 'founder-skills.yaml'),
+    YAML.stringify({
+      source,
+      skills: LIVE_PROVIDER_SKILLS.map((skill) => ({
+        name: skill.dir,
+        ref: revisionFor(skill.dir),
+        skill_ref: skill.skillRef,
+      })),
+    }),
+  );
+  writeLockfile(root, {
+    version: 1,
+    source,
+    skills: LIVE_PROVIDER_SKILLS.map((skill) => {
+      const contentHashes = {
+        claude: hashProjectSkillForHost({ workspaceRoot: root, host: 'claude', skillName: skill.dir }).contentHash,
+        codex: hashProjectSkillForHost({ workspaceRoot: root, host: 'codex', skillName: skill.dir }).contentHash,
+      };
+      return {
+        name: skill.dir,
+        ref: revisionFor(skill.dir),
+        contentHash: contentHashes.claude,
+        contentHashes,
+        tools: ['claude', 'codex'],
+        skill_ref: parseSkillRef(skill.skillRef),
+      };
+    }),
+  });
+  const prepared = prepareVendorSkillMap(root);
+  const mapPath = join(root, '.roster', 'vendor-skill-map.json');
+  mkdirSync(dirname(mapPath), { recursive: true });
+  writeFileSync(mapPath, prepared.content);
+}
+
+export type LiveOperatorNotes = Readonly<{
+  artifactSha256: string;
+  requestHashes: Readonly<Record<'task' | 'record-only', string>>;
+}>;
+
+export function writeLiveOperatorNotes(options: Readonly<{
+  root: string;
+  workflow: RepresentativeWorkflow;
+  envelope: HostEnvelope;
+  sessionId: string;
+  anchorMs: number;
+}>): LiveOperatorNotes {
+  const { root, workflow, envelope, sessionId, anchorMs } = options;
+  const notesDir = join(root, 'notes');
+  mkdirSync(notesDir, { recursive: true });
+  const providerResults = invokeProvider(workflow, { PATH: process.env['PATH'] ?? '/usr/bin:/bin' }).results;
+  const artifactContent = renderWorkflowArtifact(workflow, providerResults);
+  writeFileSync(join(notesDir, 'artifact-content.md'), artifactContent);
+  const artifactSha = sha256Hex(Buffer.from(artifactContent, 'utf8'));
+
+  const requestHashes = {
+    task: `sha256:${sha256Hex(readFileSync(workflow.requests.task))}`,
+    'record-only': `sha256:${sha256Hex(readFileSync(workflow.requests['record-only']))}`,
+  } as const;
+
+  const runTemplate = buildRunPayload({
+    workflow,
+    anchorMs,
+    envelope,
+    sessionId,
+    requestHash: 'FILL_REQUEST_HASH',
+    citedSourceVersionIds: [],
+    providerResultCount: workflow.expectedProviderResults,
+  });
+  (runTemplate as Record<string, unknown>)['sources'] = 'FILL_FROM_BUNDLE';
+  writeFileSync(join(notesDir, 'wf-run.template.json'), `${JSON.stringify(runTemplate, null, 2)}\n`);
+  writeFileSync(
+    join(notesDir, 'wf-artifact.json'),
+    `${JSON.stringify(
+      buildArtifactPayload({ workflow, artifactBytes: Buffer.from(artifactContent, 'utf8'), envelope, sessionId }),
+      null,
+      2,
+    )}\n`,
+  );
+  writeFileSync(
+    join(notesDir, 'wf-feedback.json'),
+    `${JSON.stringify(buildFeedbackPayload({ workflow, envelope, sessionId }), null, 2)}\n`,
+  );
+  writeFileSync(
+    join(notesDir, 'wf-decision.template.json'),
+    `${JSON.stringify(
+      buildDecisionPayload({
+        workflow,
+        action: {
+          target: 'FILL_FROM_CANDIDATE_DETAIL',
+          effect: 'FILL_FROM_CANDIDATE_DETAIL',
+          scope: 'FILL_FROM_CANDIDATE_DETAIL',
+          action_digest: 'FILL_FROM_CANDIDATE_DETAIL',
+        },
+        anchorMs,
+        envelope,
+      }),
+      null,
+      2,
+    )}\n`,
+  );
+  const authored = loadAuthoredCandidate(workflow);
+  const draftTemplate = {
+    readiness_key: 'FILL_FROM_STATUS readiness_key',
+    scopeKey: 'FILL_FROM_STATUS scope.key',
+    lessonScopeKey: authored.lessonScopeKey,
+    lessonId: authored.lessonId,
+    draftedByAgentId: 'dreamer',
+    lessonPurpose: authored.lessonPurpose,
+    lessonBody: authored.lessonBody,
+    expectedEffect: authored.expectedEffect,
+    conflictingSurvey: 'none-found',
+    counterexampleSurvey: 'none-found',
+    policyVersion: 'FILL_FROM_STATUS policy.version',
+    policyFingerprint: 'FILL_FROM_STATUS policy.fingerprint',
+    watermarkOrdinal: 'FILL_FROM_STATUS watermark.ordinal (number)',
+    frontierOrdinal: 'FILL_FROM_STATUS frontier.ordinal (number)',
+    consumedCompletedRuns: 'FILL_FROM_STATUS evidence.completed_runs (number)',
+    consumedFeedbackRecords: 'FILL_FROM_STATUS evidence.feedback_records (number)',
+    supersedesCandidateId: null,
+    privacyClass: 'internal',
+    citations: [
+      {
+        role: 'supporting',
+        evidenceKind: 'feedback',
+        runId: null,
+        feedbackId: workflow.feedbackId,
+        observationOrdinal: 'FILL_FROM_STATUS frontier.ordinal (number)',
+      },
+    ],
+    actor: { actorId: 'dreamer', assurance: 'host-attested', host: envelope, sessionId },
+    provenance: {},
+  };
+  writeFileSync(join(notesDir, 'wf-draft.template.json'), `${JSON.stringify(draftTemplate, null, 2)}\n`);
+  return Object.freeze({ artifactSha256: artifactSha, requestHashes });
+}
+
+export function deterministicLiveWorkspaceManifestSha256(root: string): string {
+  const manifest = buildFileManifest([
+    { label: 'workspace', path: root, exclusions: [...LIVE_WORKSPACE_DETERMINISTIC_EXCLUSIONS] },
+  ]);
+  return `sha256:${manifest.sha256}`;
+}
+
+// The T16b recompute path: rebuild the machine-independent pre-session
+// workspace slice from the recorded (workflow, host, sessionId, anchor) and
+// manifest it under the same exclusions.
+export function recomputeDeterministicLiveWorkspaceSha256(options: Readonly<{
+  workflow: RepresentativeWorkflow;
+  host: HostEnvelope;
+  sessionId: string;
+  anchorMs: number;
+}>): string {
+  const fixture = buildContextGoldWorkspace({ registry: 'brain' });
+  try {
+    const installed = installV2ProjectActivation({ root: fixture.root, host: options.host });
+    if (!installed.ok) throw new Error(`activation install failed: ${JSON.stringify(installed.diagnostics)}`);
+    materializeLiveSkillBinding(fixture.root);
+    writeLiveOperatorNotes({
+      root: fixture.root,
+      workflow: options.workflow,
+      envelope: options.host,
+      sessionId: options.sessionId,
+      anchorMs: options.anchorMs,
+    });
+    mkdirSync(join(fixture.root, 'artifacts'), { recursive: true });
+    return deterministicLiveWorkspaceManifestSha256(fixture.root);
+  } finally {
+    fixture.cleanup();
+  }
 }
