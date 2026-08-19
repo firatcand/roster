@@ -705,6 +705,11 @@ function codexProfileArgs(workspaceRoot: string, socketFile: string): readonly s
     '-c', 'permissions.wf360.network.enabled=true',
     '-c', 'permissions.wf360.network.mode="limited"',
     '-c', `permissions.wf360.network.unix_sockets={"${socketFile}"="allow"}`,
+    // A login shell rebuilds PATH from the user's profiles, demoting the
+    // roster shim behind the machine's global npm CLI (observed: the v1
+    // global 'roster' answered with no v2 verbs). Non-login shells keep the
+    // session's closed environment.
+    '-c', 'allow_login_shell=false',
     '-c', 'approval_policy="never"',
   ]);
 }
@@ -922,6 +927,8 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
       adminRole: cluster.superuser,
     });
     const notes = writeOperatorNotes(prepared, workflow, sessionId);
+    // The deliverable directory exists up front so a plain `cp` lands.
+    mkdirSync(join(root, 'artifacts'), { recursive: true });
 
     const runtimeDir = join(root, RUNTIME_DIR);
     mkdirSync(runtimeDir, { recursive: true });
@@ -963,6 +970,16 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
         entry.host === 'claude'
           ? await runClaudeTurn({ binary: hostBinary, root, env, prompt })
           : await runCodexTurn({ binary: hostBinary, root, env, prompt, socketFile });
+      // Diagnostic-only session capture (never part of the attestation): lets
+      // an operator inspect WHY a host failed to deliver without re-paying.
+      const sessionLogDir = process.env['ROSTER_WORKFLOW_SESSION_LOG_DIR'];
+      if (sessionLogDir !== undefined && sessionLogDir.length > 0) {
+        mkdirSync(sessionLogDir, { recursive: true });
+        writeFileSync(
+          join(sessionLogDir, `${sessionId}-${turn}.log`),
+          `STATUS ${String(result.status)}\n--- STDOUT ---\n${result.stdout}\n--- STDERR ---\n${result.stderr}\n`,
+        );
+      }
       if (result.status !== 0) {
         throw new Error(
           `${sessionId}/${turn}: host session exited ${String(result.status)}\n${result.stdout.slice(-2000)}\n${result.stderr.slice(-2000)}`,
