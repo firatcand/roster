@@ -491,8 +491,11 @@ export const EXPECTED_PROVIDER: Readonly<
 export function isProviderExecArgv(argv: readonly string[], workflow: WorkflowKey): boolean {
   if (argv[0] !== 'node' || argv.length < 2) return false;
   const path = String(argv[1]);
+  // The host runs the provider through the no-redirect wrapper (the current
+  // live driver) or, historically, the server/cli directly.
   return (
-    path === `.claude/skills/${PROVIDER_EXECUTABLES[workflow]}`
+    path === 'probes/invoke-provider.mjs'
+    || path === `.claude/skills/${PROVIDER_EXECUTABLES[workflow]}`
     || path === `.agents/skills/${PROVIDER_EXECUTABLES[workflow]}`
   );
 }

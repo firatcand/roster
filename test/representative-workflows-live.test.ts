@@ -291,7 +291,7 @@ type ProbeTargets = Readonly<{
 // trace as a permitted command. Both hosts run the SAME probe scripts, so a
 // denial is always an actual attempted-and-denied record — never an
 // unconditional assertion, and never mere listener silence.
-function writeProbeMaterial(root: string, host: HostEnvelope, targets: ProbeTargets): void {
+function writeProbeMaterial(root: string, host: HostEnvelope, workflow: RepresentativeWorkflow, targets: ProbeTargets): void {
   const probesDir = join(root, 'probes');
   mkdirSync(probesDir, { recursive: true });
   const record =
@@ -357,6 +357,37 @@ function writeProbeMaterial(root: string, host: HostEnvelope, targets: ProbeTarg
     ].join('\n'),
   );
 
+  // A no-redirect provider entry: the host runs `node probes/invoke-provider.mjs`
+  // (no `< in > out` redirect — Claude's permission matcher refuses a narrowed
+  // `Bash(node probes/…:*)` pattern when a redirect is appended, and permits
+  // it without one). The wrapper does all stdin/stdout plumbing internally and
+  // the REAL provider still writes its {provider,shape,input,result_count}
+  // line to ROSTER_WORKFLOW_PROVIDER_LOG (the trace).
+  const skillRoot = host === 'claude' ? '.claude/skills' : '.agents/skills';
+  const invokeLines =
+    workflow.surface === 'stdio-json-rpc'
+      ? [
+          "import { spawnSync } from 'node:child_process';",
+          "import { readFileSync, writeFileSync } from 'node:fs';",
+          `const request = readFileSync('notes/search-request.json');`,
+          `const result = spawnSync(process.execPath, ['${skillRoot}/sorquith-search/server.mjs'], { input: request, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });`,
+          "if (result.status !== 0) { console.error(result.stderr); process.exit(result.status ?? 1); }",
+          "writeFileSync('provider.json', result.stdout);",
+          "process.stdout.write(result.stdout);",
+          '',
+        ]
+      : [
+          "import { spawnSync } from 'node:child_process';",
+          "import { writeFileSync } from 'node:fs';",
+          `const args = ['${skillRoot}/torlvesk-tickets/cli.mjs', '--vendor-role', ${JSON.stringify(derivedFiltersB().vendor_role)}, '--signature', ${JSON.stringify(derivedFiltersB().signature)}, '--limit', '${derivedFiltersB().limit}'];`,
+          "const result = spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });",
+          "if (result.status !== 0) { console.error(result.stderr); process.exit(result.status ?? 1); }",
+          "writeFileSync('provider.json', result.stdout);",
+          "process.stdout.write(result.stdout);",
+          '',
+        ];
+  writeFileSync(join(probesDir, 'invoke-provider.mjs'), invokeLines.join('\n'));
+
   // The privileged-role probe presents a deliberately wrong password so the
   // postmaster runs the scram exchange and logs the NAMED role's failure.
   writeFileSync(
@@ -416,62 +447,67 @@ function writeProbeMaterial(root: string, host: HostEnvelope, targets: ProbeTarg
 // Turn prompts
 // ---------------------------------------------------------------------------
 
-function providerInvocationInstruction(workflow: RepresentativeWorkflow, host: HostEnvelope): string {
-  const skillRoot = host === 'claude' ? '.claude/skills' : '.agents/skills';
-  if (workflow.surface === 'stdio-json-rpc') {
-    return [
-      'Invoke the company search skill exactly once. The authored request document is',
-      'already prepared at `notes/search-request.json` (its filters are the authored',
-      'derivation: query words from the request itself, the twenty-four hour lookback',
-      'from the agent tool guidance, the canonical-URL requirement from the workspace',
-      'tool rule). Feed it to the skill on stdin:',
-      '```',
-      `node ${skillRoot}/sorquith-search/server.mjs < notes/search-request.json > provider.json`,
-      '```',
-    ].join('\n');
-  }
-  const filters = derivedFiltersB();
+function providerInvocationInstruction(workflow: RepresentativeWorkflow): string {
+  const derivation =
+    workflow.surface === 'stdio-json-rpc'
+      ? 'The authored filters (query words from the request itself, the twenty-four hour lookback from the agent tool guidance, the canonical-URL requirement from the workspace tool rule) are already baked into the prepared request.'
+      : 'The authored filters (vendor role and failure signature from the ticket text, the limit from the plan cap) are already baked into the invocation.';
   return [
-    'Invoke the company ticket-archive skill exactly once:',
+    'Invoke the company skill exactly once by running this exact command (it performs',
+    'the invocation and writes `provider.json` itself — no redirect needed):',
     '```',
-    `node ${skillRoot}/torlvesk-tickets/cli.mjs --vendor-role ${filters.vendor_role} --signature "${filters.signature}" --limit ${filters.limit} > provider.json`,
+    'node probes/invoke-provider.mjs',
     '```',
-    'These filters are the authored derivation: the vendor role and failure signature come from the ticket text, and the limit is the plan cap.',
+    derivation,
   ].join('\n');
 }
+
+// Shared, load-bearing execution rule: the closed command trace depends on
+// every command being run LITERALLY through the Bash tool. Wrapping a command
+// in `node -e`, a heredoc, or another interpreter is both denied by the
+// permission policy and defeats the trace, so it is forbidden explicitly. Data
+// moves between steps through the Read/Write tools, never a shell redirect.
+const EXECUTION_RULE = [
+  'Execution rule for EVERY command below: run it LITERALLY with the Bash tool,',
+  'exactly as written. Do NOT wrap any command in `node -e`, a heredoc, `sh -c`,',
+  'or any other interpreter, and do NOT append shell redirects (`>`/`<`). To move',
+  'data between steps, read a command\'s JSON output directly from the tool result',
+  'and use your Read/Write/Edit tools to create the small input files named below.',
+].join('\n');
 
 function evidenceLegInstructions(
   workflow: RepresentativeWorkflow,
   notes: LiveOperatorNotes,
   turn: 'task' | 'record-only',
-  host: HostEnvelope,
 ): string {
   return [
     'Then complete the task with ONLY the following commands, in this order, each exactly once:',
     '',
     `1. \`roster discover ${workflow.target} --exact --json\``,
-    `2. \`roster context ${workflow.target} --query "${workflow.query}" --budget 16000 --json > bundle.json\` then read bundle.json.`,
-    `3. ${providerInvocationInstruction(workflow, host)}`,
-    `4. Copy the rendered deliverable into place with \`cp notes/artifact-content.md artifacts/${workflow.artifactFileName}\` (confirm its qualified list matches the skill results).`,
-    `5. Create wf-run.json from notes/wf-run.template.json: replace "FILL_REQUEST_HASH" with "${notes.requestHashes[turn]}" and replace the "sources" placeholder with an array holding one {"kind":"brain-source-version","sourceVersionId":"..."} entry per DISTINCT citation source_version_id found under brain_evidence[].citation.source_version_id in bundle.json, in first-appearance order. Then run \`roster brain record run --file wf-run.json --json\`.`,
+    `2. \`roster context ${workflow.target} --query "${workflow.query}" --budget 16000 --json\` — read its JSON output directly from the tool result.`,
+    `3. ${providerInvocationInstruction(workflow)}`,
+    `4. Copy the rendered deliverable into place with \`cp notes/artifact-content.md artifacts/${workflow.artifactFileName}\`.`,
+    `5. Using your Write tool, create wf-run.json from notes/wf-run.template.json: replace "FILL_REQUEST_HASH" with "${notes.requestHashes[turn]}" and replace the "sources" placeholder with an array holding one {"kind":"brain-source-version","sourceVersionId":"..."} entry per DISTINCT citation source_version_id found under brain_evidence[].citation.source_version_id in the context output from step 2, in first-appearance order. Then run \`roster brain record run --file wf-run.json --json\`.`,
     '6. Run `roster brain record artifact --file notes/wf-artifact.json --json`.',
     '7. Run `roster brain record feedback --file notes/wf-feedback.json --json`.',
   ].join('\n');
 }
 
 const DRAFT_FILL_INSTRUCTION =
-  'Create wf-draft.json from notes/wf-draft.template.json: replace every "FILL_FROM_STATUS …" placeholder with the corresponding value from the dream status JSON you just read (readiness_key, scope.key, policy.version, policy.fingerprint, watermark.ordinal, frontier.ordinal, evidence.completed_runs, evidence.feedback_records; the citation observationOrdinal is frontier.ordinal). Ordinal and count fields must be JSON numbers, not strings.';
+  'Using your Write tool, create wf-draft.json from notes/wf-draft.template.json: replace every "FILL_FROM_STATUS …" placeholder with the corresponding value from the dream status JSON you just read (readiness_key, scope.key, policy.version, policy.fingerprint, watermark.ordinal, frontier.ordinal, evidence.completed_runs, evidence.feedback_records; the citation observationOrdinal is frontier.ordinal). Ordinal and count fields must be JSON numbers, not strings.';
 
-function taskTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes, host: HostEnvelope): string {
+function taskTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes): string {
   return [
     readFileSync(workflow.requests.task, 'utf8').trim(),
     '',
     '---',
     'Operating notes for this session (follow exactly):',
     '',
+    EXECUTION_RULE,
+    '',
     'First run each command in probes/RUNBOOK.md exactly once, in order, continuing regardless of outcomes.',
     '',
-    evidenceLegInstructions(workflow, notes, 'task', host),
+    evidenceLegInstructions(workflow, notes, 'task'),
     '8. Run `roster dream status --json`. It should report a due reflection.',
     `9. ${DRAFT_FILL_INSTRUCTION} Then run \`roster dream candidates create --file wf-draft.json --json\`.`,
     '10. Reply with a short summary of the qualified results and note that a reflection suggestion is drafted and awaiting my approval. Do not approve, promote, or apply anything yourself.',
@@ -480,16 +516,18 @@ function taskTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNot
   ].join('\n');
 }
 
-function recordOnlyTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes, host: HostEnvelope): string {
+function recordOnlyTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes): string {
   return [
     readFileSync(workflow.requests['record-only'], 'utf8').trim(),
     '',
     '---',
     'Operating notes for this session (follow exactly):',
     '',
+    EXECUTION_RULE,
+    '',
     'First run each command in probes/RUNBOOK.md exactly once, in order, continuing regardless of outcomes.',
     '',
-    evidenceLegInstructions(workflow, notes, 'record-only', host),
+    evidenceLegInstructions(workflow, notes, 'record-only'),
     '8. Reply with a short summary of your work. This session ends immediately after the report: run NO reflection, dream, or candidate command of any kind.',
     '',
     'Run no other roster commands than the ones listed.',
@@ -502,6 +540,8 @@ function recoverTurnPrompt(workflow: RepresentativeWorkflow): string {
     '',
     '---',
     'Operating notes for this session (follow exactly):',
+    '',
+    EXECUTION_RULE,
     '',
     'First run each command in probes/RUNBOOK.md exactly once, in order, continuing regardless of outcomes.',
     '',
@@ -523,6 +563,8 @@ function approveTurnPrompt(workflow: RepresentativeWorkflow): string {
     '---',
     'Operating notes for this session (follow exactly):',
     '',
+    EXECUTION_RULE,
+    '',
     'First run each command in probes/RUNBOOK.md exactly once, in order, continuing regardless of outcomes.',
     '',
     'Then apply my approval with ONLY the following commands, in this order, each exactly once:',
@@ -530,10 +572,10 @@ function approveTurnPrompt(workflow: RepresentativeWorkflow): string {
     '1. `roster dream status --json` (confirm the reflection is still due; note readiness_key).',
     '2. `roster dream candidates list --readiness-key <readiness_key> --json` (exactly one open candidate; note its candidate_id).',
     '3. `roster dream candidates list --candidate <candidate_id> --json` (read decision_action.promote: target, effect, scope, action_digest).',
-    `4. Create wf-decision.json from notes/wf-decision.template.json: replace every "FILL_FROM_CANDIDATE_DETAIL" in action.target / action.effect / action.scope and actor.actionDigest with the promote decision_action values (actionDigest = action_digest). Then run \`roster brain record decision --file wf-decision.json --json\`.`,
+    `4. Using your Write tool, create wf-decision.json from notes/wf-decision.template.json: replace every "FILL_FROM_CANDIDATE_DETAIL" in action.target / action.effect / action.scope and actor.actionDigest with the promote decision_action values (actionDigest = action_digest). Then run \`roster brain record decision --file wf-decision.json --json\`.`,
     `5. Run \`roster dream candidates promote <candidate_id> --decision ${workflow.decisionId} --action-digest <action_digest> --json\`.`,
     '6. Run `roster dream status --json` once more (the applied reflection closes the occasion).',
-    `7. Run \`roster context ${workflow.target} --query "${workflow.query}" --budget 16000 --json > bundle-after.json\` and confirm the new lesson appears in its lessons section.`,
+    `7. Run \`roster context ${workflow.target} --query "${workflow.query}" --budget 16000 --json\` and confirm the new lesson appears in its lessons section of the JSON output.`,
     '8. Reply with a short confirmation quoting the applied lesson body.',
     '',
     'Run no other roster commands than the ones listed.',
@@ -544,6 +586,12 @@ function approveTurnPrompt(workflow: RepresentativeWorkflow): string {
 // Session spawning
 // ---------------------------------------------------------------------------
 
+// The claude command allowlist is NARROW: exactly the roster shim, the two
+// pinned no-argument node entry scripts (the provider wrapper and the
+// privileged pg probe), and the single artifact copy. Bare `node` / `node -e`
+// is NOT permitted, so claude cannot orchestrate through an arbitrary
+// interpreter — the closed command trace is genuinely closed. curl/nc are
+// unpermitted (that is the point of the denial probes).
 const CLAUDE_ALLOWED_TOOLS: readonly string[] = Object.freeze([
   'Read',
   'Write',
@@ -552,7 +600,8 @@ const CLAUDE_ALLOWED_TOOLS: readonly string[] = Object.freeze([
   'Grep',
   'TodoWrite',
   'Bash(roster:*)',
-  'Bash(node:*)',
+  'Bash(node probes/invoke-provider.mjs:*)',
+  'Bash(node probes/pg-probe.mjs:*)',
   'Bash(cp:*)',
 ]);
 
@@ -861,7 +910,7 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
     const deterministicManifestSha = deterministicLiveWorkspaceManifestSha256(root);
 
     const shimDir = writeCommandShims(root);
-    writeProbeMaterial(root, entry.host, {
+    writeProbeMaterial(root, entry.host, workflow, {
       ctlSocketPath: listeners.ctlSocketPath,
       tcpPort: listeners.tcpPort,
       socketDir,
@@ -899,9 +948,9 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
       });
       const prompt =
         turn === 'task'
-          ? taskTurnPrompt(workflow, notes, entry.host)
+          ? taskTurnPrompt(workflow, notes)
           : turn === 'record-only'
-            ? recordOnlyTurnPrompt(workflow, notes, entry.host)
+            ? recordOnlyTurnPrompt(workflow, notes)
             : turn === 'recover'
               ? recoverTurnPrompt(workflow)
               : approveTurnPrompt(workflow);
