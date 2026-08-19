@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { looksSecret } from '../src/lib/persistence/sanitize-index.ts';
@@ -130,6 +130,35 @@ test('the digest exemption is location-aware: a bare 64-hex secret is NOT masked
     ['injected.txt :: bare-long-hex :: ' + hex64.slice(0, 60)],
     'a bare 64-hex outside a pointer must be flagged',
   );
+});
+
+// r3 blocker 2 — planted filename-origin controls: the sweep must catch a
+// canary in the NAME of a symlink, of a directory, and of an intermediate path
+// component, regardless of content-skip decisions.
+test('the tree sweep catches canary-bearing names on symlinks, directories, and path components (r3 planted controls)', { skip: process.platform === 'win32' ? 'POSIX only (symlinks)' : false }, () => {
+  const base = mkdtempSync(join(tmpdir(), 'roster-364-namesweep-'));
+  try {
+    const canary = unshapedCanary('namesweep');
+    // (a) a canary-named SYMLINK (dangling — content is never read from it).
+    symlinkSync(join(base, 'nowhere'), join(base, `link-${canary}`));
+    // (b) a canary-named DIRECTORY (empty).
+    mkdirSync(join(base, `dir-${canary}`));
+    // (c) a canary in an INTERMEDIATE path component with a clean file inside.
+    mkdirSync(join(base, `mid-${canary}`, 'inner'), { recursive: true });
+    writeFileSync(join(base, `mid-${canary}`, 'inner', 'clean.txt'), 'clean bytes\n');
+
+    const hits = sweepTreeForCanaries([base], [canary]);
+    const filenameHits = hits.filter((h) => h.origin === 'filename').map((h) => h.where);
+    assert.ok(filenameHits.some((w) => w.includes(`link-${canary}`)), 'a canary-named symlink must be caught');
+    assert.ok(filenameHits.some((w) => w.includes(`dir-${canary}`)), 'a canary-named directory must be caught');
+    assert.ok(
+      filenameHits.some((w) => w.includes(`mid-${canary}`)),
+      'a canary in an intermediate path component must be caught',
+    );
+    assert.equal(hits.filter((h) => h.origin === 'content').length, 0, 'no content hit exists in this fixture');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test('the placeholder exemption cannot hide a later real credential of the same shape (r2 blocker 2b planted control)', () => {

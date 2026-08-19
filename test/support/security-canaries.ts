@@ -37,9 +37,11 @@ export type CanaryHit = Readonly<{ where: string; canary: string; origin: 'conte
 const MAX_SWEEP_ENTRIES = 20_000;
 const MAX_SWEEP_FILE_BYTES = 32 * 1024 * 1024;
 
-// Bounded, component-wise non-following tree sweep: symlinks are never
-// followed (the repo's read discipline), every regular file's BYTES are
-// searched for every canary sequence, and file NAMES are searched too.
+// Bounded, component-wise non-following tree sweep. r3 blocker 2: the NAME of
+// EVERY directory entry — regular files, symlinks, directories, and therefore
+// every intermediate path component under the swept roots — is checked for
+// canary occurrences BEFORE any skip decision. Skips (symlinks, exclusions,
+// non-regular files) affect CONTENT reading only, never the name check.
 export function sweepTreeForCanaries(
   roots: readonly string[],
   canaries: readonly string[],
@@ -60,18 +62,23 @@ export function sweepTreeForCanaries(
       if ((entries += 1) > MAX_SWEEP_ENTRIES) throw new Error('canary sweep exhausted its entry bound — raise it consciously');
       const p = join(dir, name);
       const label = `${top}/${relative(top, p)}`;
+      // Name check FIRST — unconditionally, for every entry kind. A canary in a
+      // directory name covers the intermediate-path-component case: every
+      // component under the root is itself an entry of its parent.
+      for (const needle of needles) {
+        if (name.includes(needle.canary)) hits.push({ where: label, canary: needle.canary, origin: 'filename' });
+      }
       const st = lstatSync(p);
-      if (st.isSymbolicLink()) continue;
+      if (st.isSymbolicLink()) continue; // never followed; name already checked
       if (st.isDirectory()) {
         walk(p, top);
         continue;
       }
-      if (!st.isFile() || excluded.has(p)) continue;
+      if (!st.isFile() || excluded.has(p)) continue; // content skip only
       if (st.size > MAX_SWEEP_FILE_BYTES) throw new Error(`canary sweep: '${label}' exceeds the file bound`);
       const bytes = readFileSync(p);
       for (const needle of needles) {
         if (bytes.includes(needle.bytes)) hits.push({ where: label, canary: needle.canary, origin: 'content' });
-        if (name.includes(needle.canary)) hits.push({ where: label, canary: needle.canary, origin: 'filename' });
       }
     }
   };
