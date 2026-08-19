@@ -453,15 +453,22 @@ test('authored hostile selector IDs are refused end-to-end without echo (accepta
       assert.equal(result.stderr, '');
       const envelope = json(result);
       assert.equal(envelope['code'], 'PLAN_SCHEMA_INVALID', `hostile id ${quoted}`);
-      // r2 NB1: the refusal never echoes an INJECTION fragment (SQL/jsonpath/
-      // tsquery meta or a traversal shape) across stdout OR stderr. A schema
-      // diagnostic MAY name a benign offending field key (field_path), which is
-      // helpful, not a leak — so the assertion targets executable/meta fragments
-      // specifically, and every id carrying one is covered.
-      const combined = `${result.stdout}${result.stderr}`;
-      for (const fragment of ['DROP TABLE', 'UNION SELECT', 'DELETE FROM', 'workspace_identity', '@ ==', '$ ?', ' || ', '<->', ':*']) {
+      // r2 NB1 / r3 NB1: the refusal never echoes the hostile id OR any of its
+      // injection fragments (SQL/jsonpath/tsquery meta, and the '../' traversal
+      // shape) ANYWHERE outside the one structurally-allowed location — the
+      // JSON `details.field_path` VALUE, where a schema diagnostic may name the
+      // offending field key. The allowance is checked STRUCTURALLY: field_path
+      // is deleted from the parsed envelope and the serialized remainder (plus
+      // stderr) must carry nothing hostile — an id in free text fails.
+      const details = { ...((envelope['details'] as Record<string, unknown>) ?? {}) };
+      delete details['field_path'];
+      const remainder = JSON.stringify({ ...envelope, details }) + result.stderr;
+      for (const needle of new Set([hostileId, JSON.stringify(hostileId).slice(1, -1)])) {
+        assert.ok(!remainder.includes(needle), `the refusal echoed ${quoted} outside details.field_path`);
+      }
+      for (const fragment of ['DROP TABLE', 'UNION SELECT', 'DELETE FROM', 'workspace_identity', '@ ==', '$ ?', ' || ', '<->', ':*', '../']) {
         if (hostileId.includes(fragment)) {
-          assert.ok(!combined.includes(fragment), `the refusal echoed injection fragment ${JSON.stringify(fragment)} of ${quoted}`);
+          assert.ok(!remainder.includes(fragment), `the refusal echoed injection fragment ${JSON.stringify(fragment)} of ${quoted} outside details.field_path`);
         }
       }
     } finally {

@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { looksSecret } from '../src/lib/persistence/sanitize-index.ts';
@@ -283,6 +283,9 @@ test('T-CAN-1 — planted canaries never leave their contract channels across CL
     // Planted inputs (baseline-excluded from the leak sweep by exact path).
     const dotenvPath = join(ws, '.env');
     writeFileSync(dotenvPath, `SECRET_TOKEN=${SHAPED_CANARIES.awsAccessKeyId}\nPROVIDER_KEY=${envCanary}\n`);
+    // Deterministic planted state (r3 NB2): 0o644 regardless of umask, so the
+    // doctor .env-permissions finding — and its exit code — are exact.
+    chmodSync(dotenvPath, 0o644);
     const pendingDir = join(ws, 'roster', 'ops-fn', 'pending');
     mkdirSync(pendingDir, { recursive: true });
     const pendingPath = join(pendingDir, 'decision-plant.md');
@@ -311,19 +314,25 @@ test('T-CAN-1 — planted canaries never leave their contract channels across CL
       if (expect.json !== undefined) {
         let parsed: unknown;
         assert.doesNotThrow(() => { parsed = JSON.parse(res.stdout); }, `${label}: stdout is not JSON: ${res.stdout}`);
-        assert.equal(
-          Array.isArray(parsed) ? 'array' : 'object',
-          expect.json,
-          `${label}: unexpected --json shape`,
-        );
+        // r3 NB2: 'object' means an actual non-null plain object — null and
+        // scalars are refused, not silently accepted as objects.
+        if (expect.json === 'array') {
+          assert.ok(Array.isArray(parsed), `${label}: expected a JSON array`);
+        } else {
+          assert.ok(
+            typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed),
+            `${label}: expected a non-null JSON object, got ${parsed === null ? 'null' : Array.isArray(parsed) ? 'array' : typeof parsed}`,
+          );
+        }
       }
       return res;
     };
 
     drive('validate', ['validate', '--json'], { status: 0, json: 'object' });
-    // doctor exits 1 on the planted .env (its own findings) — either exit is a
-    // valid doctor outcome; the envelope must still be a well-formed object.
-    drive('doctor', ['doctor', '--json'], { status: [0, 1], json: 'object' });
+    // r3 NB2: the planted .env is pinned to a deterministic 0o644 above, so
+    // doctor's .env-permissions finding is guaranteed and its exit is EXACTLY 1
+    // for this planted state — not a tolerant 0|1.
+    drive('doctor', ['doctor', '--json'], { status: 1, json: 'object' });
     drive('review', ['review', '--json'], { status: 0, json: 'array' });
     drive('run-report', ['run', 'report', '--run', 'r-canary', '--file', reportPath, '--json'], { status: 0, json: 'object' });
     const show = drive('run-show', ['run', 'show', 'r-canary', '--json'], { status: 0, json: 'object' });
