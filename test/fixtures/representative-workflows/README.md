@@ -181,6 +181,9 @@ and re-checks the host-specific probe set when the file is present.
 
 ## Implementation deviations from the approved plan (all disclosed)
 
+(1-13 were disclosed at implementation; 13-16 were added by the round-2
+review hardening.)
+
 1. **Derived query final term** — the plan's `…practitioner accounts` traces
    to nothing: `accounts` appears in neither the approved request wording nor
    any authored guidance. The traceable request word `conversations` replaces
@@ -254,7 +257,25 @@ and re-checks the host-specific probe set when the file is present.
     (`REQUIRED_PROBES_BY_HOST`), and every permitted Claude command class
     (roster/node/psql/cp) is traced so the zero-unexpected-actions claim is
     closed for both hosts.
-
+14. **Write/Edit are not granted to a live session** — the round-2 review
+    showed an unrestricted Write/Edit grant leaves the command surface open,
+    so the allowlist now carries only `Read`/`Glob`/`Grep`/`TodoWrite`, the
+    roster shim, `cp`, and five PINNED zero-or-fixed-argument node scripts
+    (`invoke-provider`, `pg-probe`, `write-run`, `write-draft`,
+    `write-decision`, `record-denial`). The host still performs every
+    interpretation — it must extract the citation ids, the readiness snapshot
+    and the decision action from JSON output — but each value it passes is an
+    exactly-verifiable argument vector rather than an opaque file write.
+15. **Probe scripts take no caller-supplied target** — each probe embeds its
+    socket/port/host/URL as a literal at generation time, so a session cannot
+    re-point a probe (the round-2 reviewer swapped an attested probe URL);
+    argument vectors are matched element-by-element against vectors derived
+    from the frozen oracle + fixture.
+16. **The seeded corpus ingest identity is pinned** — source-version ids are
+    derived from the ingest actor as well as the content, so a per-scenario
+    session id gave the same seed a different id in every run. The seed
+    identity is now fixed, which is what makes the oracle's citation ids
+    equal a live run's.
 ## Acceptance-criteria map
 
 | AC | Tests |

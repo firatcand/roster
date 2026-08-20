@@ -1001,6 +1001,17 @@ export const REPRESENTATIVE_WORKFLOW_LINT_TABLES = Object.freeze({
     /^\/fixture_tree_sha256$/u,
     /^\/harness_digests\/[^/]+$/u,
     /^\/oracle_digests\/[^/]+$/u,
+    // The live attestation is built OUT OF declared digests: the static
+    // binding set, each run's per-input digests and end-state digest, each
+    // turn's trace hash, and the content-derived identities a host passed as
+    // command arguments (request hash, cited source-version ids, readiness
+    // key, action digest). Every one is a declared position here, so a digest
+    // anywhere ELSE in the attestation is still an unexpected-digest finding.
+    /^\/bindings\/(?:fixture_tree_sha256|support_closure_sha256|schema_tree_sha256|roster_binary_sha256)$/u,
+    /^\/bindings\/oracle_sha256\/[^/]+$/u,
+    /^\/runs\/\d+\/(?:host_binary_sha256|activation_sha256|workspace_manifest_sha256|deterministic_workspace_manifest_sha256|env_allowlist_sha256|ingest_index_sha256|prep_state_sha256|end_state_digest)$/u,
+    /^\/runs\/\d+\/turns\/\d+\/trace_sha256$/u,
+    /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/argv\/\d+$/u,
   ]),
   commitPointers: Object.freeze([/^\/git\/commit$/u]),
   schemaVocabulary: new Set<string>(),

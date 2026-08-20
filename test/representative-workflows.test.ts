@@ -927,6 +927,15 @@ test('T16: the dated manifest parses under schema v1 and its markdown derives fr
   for (const name of dated) {
     const manifest = JSON.parse(readFileSync(join(docsDir, name), 'utf8')) as Record<string, unknown>;
     assert.equal(manifest['schema_version'], 1);
+    // A checked-in dated report must have been generated from a CLEAN tree:
+    // a dirty-tree manifest is explicitly non-authoritative and must never be
+    // the committed evidence.
+    assert.equal(
+      manifest['authoritative'],
+      true,
+      `${name} was generated from a dirty tree (authoritative=false) and must be regenerated clean`,
+    );
+    assert.equal((manifest['git'] as Record<string, unknown>)['dirty'], false);
     assert.equal(manifest['kind'], 'representative_workflow_manifest');
     assert.equal((manifest['scenarios'] as unknown[]).length, 4);
     const mdPath = join(docsDir, name.replace(/\.json$/u, '.md'));
