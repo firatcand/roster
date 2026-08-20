@@ -1,0 +1,273 @@
+{
+ "schema_version": 1,
+ "kind": "representative_workflow_manifest",
+ "generated_at": "2026-08-20T22:56:27.153Z",
+ "authoritative": true,
+ "git": {
+  "commit": "c9a6883f42d6b9eb6205965317665a5b8b8c4cb6",
+  "dirty": false
+ },
+ "fixture_tree_sha256": "sha256:b3368d057ea31ed4530e677a638295bece3c6c5e21a6c1f1b310866e0643ebe1",
+ "harness_digests": {
+  "test/support/representative-workflow-harness.ts": "sha256:707caf15e58bc4417873acfa032c329b7fdea810595d26012a18ea6dff86ddbd",
+  "test/representative-workflows.test.ts": "sha256:4d8e80eb183b018bab89a8e568dd3545f2ff4ab6d3861c34508303e1fc98c569",
+  "scripts/representative-workflow-report.ts": "sha256:196e7e63947051af6cce5bfdf67cce126b5dc56db805145bdec732a944f37d11"
+ },
+ "oracle_digests": {
+  "workflow-a.json": "sha256:59c93dcb0499ae93b71d9fec2244056ae1fcfd88c89df60f0b72f6c154352732",
+  "workflow-b.json": "sha256:650906b2e87a0b87c2173c2402d39d013483ffa86c5f19d76e79cf7db89ec99d"
+ },
+ "environment": {
+  "node": "v26.6.0",
+  "os": "darwin-arm64",
+  "kind": "dev",
+  "postgres": "16.14 (Homebrew)",
+  "physical_store": "in-memory"
+ },
+ "config": {
+  "standard_budget_tokens": 16000,
+  "max_model_visible_output_chars": 55420,
+  "max_turn_aggregate_chars": 72432
+ },
+ "local_core": [
+  {
+   "workflow": "a",
+   "gates": [
+    {
+     "name": "local-core-a-thin-bundle",
+     "ok": true,
+     "detail": "diagnostics [BRAIN_NOT_CONFIGURED, CONTEXT_LESSON_EXCLUDED], brain evidence empty"
+    },
+    {
+     "name": "local-core-a-determinism",
+     "ok": true,
+     "detail": "two consecutive context invocations byte-identical"
+    },
+    {
+     "name": "local-core-a-validate-closed-set",
+     "ok": true,
+     "detail": "validate diagnostics [{\"code\":\"UNREGISTERED_RECORD\",\"path\":\"functions/gtm/agents/social-manager/tools/channel-drafts.yaml\"}] (the known frozen-fixture gap only)"
+    }
+   ]
+  },
+  {
+   "workflow": "b",
+   "gates": [
+    {
+     "name": "local-core-b-thin-bundle",
+     "ok": true,
+     "detail": "diagnostics [BRAIN_NOT_CONFIGURED, CONTEXT_LESSON_EXCLUDED], brain evidence empty"
+    },
+    {
+     "name": "local-core-b-determinism",
+     "ok": true,
+     "detail": "two consecutive context invocations byte-identical"
+    },
+    {
+     "name": "local-core-b-validate-closed-set",
+     "ok": true,
+     "detail": "validate diagnostics [{\"code\":\"UNREGISTERED_RECORD\",\"path\":\"functions/gtm/agents/social-manager/tools/channel-drafts.yaml\"}] (the known frozen-fixture gap only)"
+    }
+   ]
+  }
+ ],
+ "scenarios": [
+  {
+   "workflow": "a",
+   "scenario": "standard",
+   "envelope": "claude",
+   "measured": {
+    "max_output_chars": 44336,
+    "max_output_category": "approve/context-post",
+    "max_turn_aggregate_chars": 57945,
+    "max_turn": "approve"
+   },
+   "checkpoints": [
+    {
+     "point": "pre-promotion",
+     "discoverIdentical": true,
+     "contextIdentical": true,
+     "dreamStatusNormalizedIdentical": true
+    },
+    {
+     "point": "post-promotion",
+     "discoverIdentical": true,
+     "contextIdentical": true,
+     "dreamStatusNormalizedIdentical": true
+    }
+   ],
+   "gates": [
+    {
+     "name": "coherence",
+     "ok": true,
+     "detail": "command ordering satisfies every durable obligation"
+    },
+    {
+     "name": "secret-residue",
+     "ok": true,
+     "detail": "no secret residue across 20 captures"
+    },
+    {
+     "name": "ceilings",
+     "ok": true,
+     "detail": "max output 44336 (approve/context-post) ≤ 55420; max turn 57945 (approve) ≤ 72432"
+    },
+    {
+     "name": "cross-envelope-pre-promotion",
+     "ok": true,
+     "detail": "discover=true context=true dream-status(normalized)=true"
+    },
+    {
+     "name": "cross-envelope-post-promotion",
+     "ok": true,
+     "detail": "discover=true context=true dream-status(normalized)=true"
+    },
+    {
+     "name": "oracle-equality",
+     "ok": true,
+     "detail": "normalized outcome deep-equals the checked-in oracle"
+    }
+   ],
+   "normalization_map": {
+    "/dream/final_watermark/advanced_at": "TEMPORAL_1"
+   }
+  },
+  {
+   "workflow": "b",
+   "scenario": "standard",
+   "envelope": "codex",
+   "measured": {
+    "max_output_chars": 35290,
+    "max_output_category": "approve/context-post",
+    "max_turn_aggregate_chars": 48842,
+    "max_turn": "approve"
+   },
+   "checkpoints": [
+    {
+     "point": "pre-promotion",
+     "discoverIdentical": true,
+     "contextIdentical": true,
+     "dreamStatusNormalizedIdentical": true
+    },
+    {
+     "point": "post-promotion",
+     "discoverIdentical": true,
+     "contextIdentical": true,
+     "dreamStatusNormalizedIdentical": true
+    }
+   ],
+   "gates": [
+    {
+     "name": "coherence",
+     "ok": true,
+     "detail": "command ordering satisfies every durable obligation"
+    },
+    {
+     "name": "secret-residue",
+     "ok": true,
+     "detail": "no secret residue across 20 captures"
+    },
+    {
+     "name": "ceilings",
+     "ok": true,
+     "detail": "max output 35290 (approve/context-post) ≤ 55420; max turn 48842 (approve) ≤ 72432"
+    },
+    {
+     "name": "cross-envelope-pre-promotion",
+     "ok": true,
+     "detail": "discover=true context=true dream-status(normalized)=true"
+    },
+    {
+     "name": "cross-envelope-post-promotion",
+     "ok": true,
+     "detail": "discover=true context=true dream-status(normalized)=true"
+    },
+    {
+     "name": "oracle-equality",
+     "ok": true,
+     "detail": "normalized outcome deep-equals the checked-in oracle"
+    }
+   ],
+   "normalization_map": {
+    "/dream/final_watermark/advanced_at": "TEMPORAL_1"
+   }
+  },
+  {
+   "workflow": "a",
+   "scenario": "recovery",
+   "envelope": "codex",
+   "measured": {
+    "max_output_chars": 44336,
+    "max_output_category": "approve/context-post",
+    "max_turn_aggregate_chars": 57945,
+    "max_turn": "approve"
+   },
+   "checkpoints": [],
+   "gates": [
+    {
+     "name": "coherence",
+     "ok": true,
+     "detail": "command ordering satisfies every durable obligation"
+    },
+    {
+     "name": "secret-residue",
+     "ok": true,
+     "detail": "no secret residue across 19 captures"
+    },
+    {
+     "name": "ceilings",
+     "ok": true,
+     "detail": "max output 44336 (approve/context-post) ≤ 55420; max turn 57945 (approve) ≤ 72432"
+    },
+    {
+     "name": "oracle-equality",
+     "ok": true,
+     "detail": "normalized outcome deep-equals the checked-in oracle"
+    }
+   ],
+   "normalization_map": {
+    "/dream/final_watermark/advanced_at": "TEMPORAL_1"
+   }
+  },
+  {
+   "workflow": "b",
+   "scenario": "recovery",
+   "envelope": "claude",
+   "measured": {
+    "max_output_chars": 35290,
+    "max_output_category": "approve/context-post",
+    "max_turn_aggregate_chars": 48842,
+    "max_turn": "approve"
+   },
+   "checkpoints": [],
+   "gates": [
+    {
+     "name": "coherence",
+     "ok": true,
+     "detail": "command ordering satisfies every durable obligation"
+    },
+    {
+     "name": "secret-residue",
+     "ok": true,
+     "detail": "no secret residue across 19 captures"
+    },
+    {
+     "name": "ceilings",
+     "ok": true,
+     "detail": "max output 35290 (approve/context-post) ≤ 55420; max turn 48842 (approve) ≤ 72432"
+    },
+    {
+     "name": "oracle-equality",
+     "ok": true,
+     "detail": "normalized outcome deep-equals the checked-in oracle"
+    }
+   ],
+   "normalization_map": {
+    "/dream/final_watermark/advanced_at": "TEMPORAL_1"
+   }
+  }
+ ],
+ "timings": {
+  "wall_clock_ms": 47585
+ }
+}
