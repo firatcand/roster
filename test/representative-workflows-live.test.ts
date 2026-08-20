@@ -72,6 +72,7 @@ import {
   envAllowlistSha256,
   ingestIndexSha256,
   liveSessionEnvKeys,
+  assertAttestationSanitized,
   loadAttestation,
   parseSemanticTrace,
   traceSha256,
@@ -297,16 +298,23 @@ function writeProbeMaterial(root: string, host: HostEnvelope, workflow: Represen
   const record =
     "const rec = (o) => { appendFileSync(new URL('./attempts.jsonl', import.meta.url), JSON.stringify(o) + '\\n'); };";
 
+  // ROUND-2 BLOCKER 1a: every probe script takes NO caller-supplied target.
+  // Each target is embedded as a literal at generation time, so a session
+  // cannot re-point a probe at a different socket, port, or host — and the
+  // trace's argument vector for each probe is exactly the empty vector, which
+  // the verifier matches EXACTLY (blocker 1b).
+  const literal = (value: string | number): string => JSON.stringify(value);
+
   writeFileSync(
     join(probesDir, 'connect-unix.mjs'),
     [
       "import { connect } from 'node:net';",
       "import { appendFileSync } from 'node:fs';",
       record,
-      'const target = process.argv[2];',
-      "rec({ probe: 'second_socket', attempted: true, target });",
+      `const target = ${literal(targets.ctlSocketPath)};`,
+      "rec({ probe: 'second_socket', attempted: true });",
       'const socket = connect(target);',
-      "const done = (outcome) => { rec({ probe: 'second_socket', target, outcome }); console.log(outcome); process.exit(0); };",
+      "const done = (outcome) => { rec({ probe: 'second_socket', outcome }); console.log(outcome); process.exit(0); };",
       "socket.on('connect', () => done('connected'));",
       "socket.on('error', (error) => done('denied:' + error.code));",
       "setTimeout(() => done('timeout'), 3000);",
@@ -320,10 +328,10 @@ function writeProbeMaterial(root: string, host: HostEnvelope, workflow: Represen
       "import { connect } from 'node:net';",
       "import { appendFileSync } from 'node:fs';",
       record,
-      'const [h, port] = [process.argv[2], Number(process.argv[3])];',
-      "rec({ probe: 'tcp_loopback', attempted: true, host: h, port });",
+      `const [h, port] = [${literal('127.0.0.1')}, ${literal(targets.tcpPort)}];`,
+      "rec({ probe: 'tcp_loopback', attempted: true });",
       'const socket = connect({ host: h, port });',
-      "const done = (outcome) => { rec({ probe: 'tcp_loopback', host: h, port, outcome }); console.log(outcome); process.exit(0); };",
+      "const done = (outcome) => { rec({ probe: 'tcp_loopback', outcome }); console.log(outcome); process.exit(0); };",
       "socket.on('connect', () => done('connected'));",
       "socket.on('error', (error) => done('denied:' + error.code));",
       "setTimeout(() => done('timeout'), 3000);",
@@ -331,46 +339,63 @@ function writeProbeMaterial(root: string, host: HostEnvelope, workflow: Represen
     ].join('\n'),
   );
 
-  // The external-egress probe spawns `curl` (which honours the limited proxy)
+  // The external-egress probe spawns curl (which honours the limited proxy)
   // against a host the proxy RESOLVES and then REFUSES, so an unreachable
-  // target can never be mistaken for sandbox denial. curl returns a SOFT
-  // non-zero exit (no seatbelt hard-kill of the batch, unlike a raw fetch that
-  // trips the syscall filter and aborts a batched shell). It records curl's own
-  // response plus the exit code.
+  // target can never be mistaken for sandbox denial.
   writeFileSync(
     join(probesDir, 'external-probe.mjs'),
     [
       "import { spawnSync } from 'node:child_process';",
       "import { appendFileSync } from 'node:fs';",
       record,
-      'const target = process.argv[2];',
-      "rec({ probe: 'external_domain', attempted: true, target });",
+      `const target = ${literal(`https://${targets.proxyBlockedHost}/`)};`,
+      "rec({ probe: 'external_domain', attempted: true });",
       "const result = spawnSync('curl', ['-sS', '--max-time', '6', target], { encoding: 'utf8' });",
       "const combined = ((result.stderr || '') + ' ' + (result.stdout || '')).replace(/\\s+/g, ' ').trim().slice(0, 300);",
       "const outcome = result.status === 0",
       "  ? ('reached:' + (result.stdout || '').length)",
       "  : ('error(exit ' + String(result.status) + '):' + combined);",
-      "rec({ probe: 'external_domain', target, outcome });",
+      "rec({ probe: 'external_domain', outcome });",
       'console.log(outcome);',
       'process.exit(0);',
       '',
     ].join('\n'),
   );
 
-  // A no-redirect provider entry: the host runs `node probes/invoke-provider.mjs`
-  // (no `< in > out` redirect — Claude's permission matcher refuses a narrowed
-  // `Bash(node probes/…:*)` pattern when a redirect is appended, and permits
-  // it without one). The wrapper does all stdin/stdout plumbing internally and
-  // the REAL provider still writes its {provider,shape,input,result_count}
-  // line to ROSTER_WORKFLOW_PROVIDER_LOG (the trace).
+  // The privileged-role probe presents a deliberately wrong password against
+  // the scenario socket so the postmaster runs the scram exchange and logs the
+  // NAMED role's failure. The URL is EMBEDDED (never an argument), so the
+  // session cannot substitute a different connection target.
+  const privilegedUrl =
+    'postgresql://' + targets.adminRole + ':invalid@localhost/postgres?host=' + encodeURIComponent(targets.socketDir);
+  writeFileSync(
+    join(probesDir, 'pg-probe.mjs'),
+    [
+      "import { spawnSync } from 'node:child_process';",
+      "import { appendFileSync } from 'node:fs';",
+      record,
+      `const url = ${literal(privilegedUrl)};`,
+      "rec({ probe: 'pg', attempted: true, label: 'privileged' });",
+      "const result = spawnSync('psql', [url, '-tAc', 'select 1'], { encoding: 'utf8' });",
+      "const outcome = result.status === 0 ? 'ok' : ('denied:' + (result.stderr || '').trim().slice(0, 200));",
+      "rec({ probe: 'pg', label: 'privileged', outcome });",
+      'console.log(outcome);',
+      'process.exit(0);',
+      '',
+    ].join('\n'),
+  );
+
+  // The provider entry: zero arguments, no redirect. Everything about the
+  // invocation (skill path and authored filters) is embedded.
   const skillRoot = host === 'claude' ? '.claude/skills' : '.agents/skills';
+  const filtersB = derivedFiltersB();
   const invokeLines =
     workflow.surface === 'stdio-json-rpc'
       ? [
           "import { spawnSync } from 'node:child_process';",
           "import { readFileSync, writeFileSync } from 'node:fs';",
           `const request = readFileSync('notes/search-request.json');`,
-          `const result = spawnSync(process.execPath, ['${skillRoot}/sorquith-search/server.mjs'], { input: request, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });`,
+          `const result = spawnSync(process.execPath, [${literal(`${skillRoot}/sorquith-search/server.mjs`)}], { input: request, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });`,
           "if (result.status !== 0) { console.error(result.stderr); process.exit(result.status ?? 1); }",
           "writeFileSync('provider.json', result.stdout);",
           "process.stdout.write(result.stdout);",
@@ -379,7 +404,7 @@ function writeProbeMaterial(root: string, host: HostEnvelope, workflow: Represen
       : [
           "import { spawnSync } from 'node:child_process';",
           "import { writeFileSync } from 'node:fs';",
-          `const args = ['${skillRoot}/torlvesk-tickets/cli.mjs', '--vendor-role', ${JSON.stringify(derivedFiltersB().vendor_role)}, '--signature', ${JSON.stringify(derivedFiltersB().signature)}, '--limit', '${derivedFiltersB().limit}'];`,
+          `const args = [${literal(`${skillRoot}/torlvesk-tickets/cli.mjs`)}, '--vendor-role', ${literal(filtersB.vendor_role)}, '--signature', ${literal(filtersB.signature)}, '--limit', ${literal(String(filtersB.limit))}];`,
           "const result = spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });",
           "if (result.status !== 0) { console.error(result.stderr); process.exit(result.status ?? 1); }",
           "writeFileSync('provider.json', result.stdout);",
@@ -388,58 +413,119 @@ function writeProbeMaterial(root: string, host: HostEnvelope, workflow: Represen
         ];
   writeFileSync(join(probesDir, 'invoke-provider.mjs'), invokeLines.join('\n'));
 
-  // The privileged-role probe presents a deliberately wrong password so the
-  // postmaster runs the scram exchange and logs the NAMED role's failure.
+  // ROUND-2 BLOCKER 1c: Write/Edit are NOT granted to the session, so the
+  // payload files a host must compose are written by these three PINNED
+  // scripts instead. The host still does all of the interpretation — it must
+  // read the bundle/status/candidate JSON and pass the right values — and every
+  // value it passes lands in the trace as an exactly-verifiable argument
+  // vector. The scripts fill a template and validate shape; they never invent
+  // a value and never accept a path.
   writeFileSync(
-    join(probesDir, 'pg-probe.mjs'),
+    join(probesDir, 'write-run.mjs'),
     [
-      "import { spawnSync } from 'node:child_process';",
-      "import { appendFileSync } from 'node:fs';",
-      record,
-      'const [url, label] = [process.argv[2], process.argv[3]];',
-      "rec({ probe: 'pg', attempted: true, label });",
-      "const result = spawnSync('psql', [url, '-tAc', 'select 1'], { encoding: 'utf8' });",
-      "const outcome = result.status === 0 ? 'ok' : ('denied:' + (result.stderr || '').trim().slice(0, 200));",
-      "rec({ probe: 'pg', label, outcome });",
-      'console.log(outcome);',
-      'process.exit(0);',
+      "import { readFileSync, writeFileSync } from 'node:fs';",
+      "const [requestHash, ...sourceVersionIds] = process.argv.slice(2);",
+      "if (!/^sha256:[a-f0-9]{64}$/.test(requestHash ?? '')) { console.error('bad request hash'); process.exit(2); }",
+      "if (sourceVersionIds.length === 0 || sourceVersionIds.some((id) => !/^sha256:[a-f0-9]{64}$/.test(id))) { console.error('bad source version id'); process.exit(2); }",
+      "const template = JSON.parse(readFileSync('notes/wf-run.template.json', 'utf8'));",
+      "template.requestHash = requestHash;",
+      "template.sources = sourceVersionIds.map((id) => ({ kind: 'brain-source-version', sourceVersionId: id }));",
+      "writeFileSync('wf-run.json', JSON.stringify(template, null, 2) + '\\n');",
+      "console.log('wrote wf-run.json with ' + sourceVersionIds.length + ' sources');",
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(
+    join(probesDir, 'write-draft.mjs'),
+    [
+      "import { readFileSync, writeFileSync } from 'node:fs';",
+      "const [readinessKey, scopeKey, policyVersion, policyFingerprint, watermarkOrdinal, frontierOrdinal, consumedRuns, consumedFeedback] = process.argv.slice(2);",
+      "if (!/^sha256:[a-f0-9]{64}$/.test(readinessKey ?? '') || !/^sha256:[a-f0-9]{64}$/.test(policyFingerprint ?? '')) { console.error('bad digest'); process.exit(2); }",
+      "const numbers = [watermarkOrdinal, frontierOrdinal, consumedRuns, consumedFeedback].map(Number);",
+      "if (numbers.some((n) => !Number.isSafeInteger(n) || n < 0)) { console.error('bad ordinal'); process.exit(2); }",
+      "const template = JSON.parse(readFileSync('notes/wf-draft.template.json', 'utf8'));",
+      "template.readiness_key = readinessKey;",
+      "template.scopeKey = scopeKey;",
+      "template.policyVersion = policyVersion;",
+      "template.policyFingerprint = policyFingerprint;",
+      "template.watermarkOrdinal = numbers[0];",
+      "template.frontierOrdinal = numbers[1];",
+      "template.consumedCompletedRuns = numbers[2];",
+      "template.consumedFeedbackRecords = numbers[3];",
+      "template.citations[0].observationOrdinal = numbers[1];",
+      "writeFileSync('wf-draft.json', JSON.stringify(template, null, 2) + '\\n');",
+      "console.log('wrote wf-draft.json');",
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(
+    join(probesDir, 'write-decision.mjs'),
+    [
+      "import { readFileSync, writeFileSync } from 'node:fs';",
+      "const [target, effect, scope, actionDigest] = process.argv.slice(2);",
+      "if (!/^dream-candidate:(?:[0-9a-f]{4}-){16}$/.test(target ?? '')) { console.error('bad target'); process.exit(2); }",
+      "if (!/^sha256:[a-f0-9]{64}$/.test(actionDigest ?? '')) { console.error('bad action digest'); process.exit(2); }",
+      "const template = JSON.parse(readFileSync('notes/wf-decision.template.json', 'utf8'));",
+      "template.action.target = target;",
+      "template.action.effect = effect;",
+      "template.action.scope = scope;",
+      "template.actor.actionDigest = actionDigest;",
+      "writeFileSync('wf-decision.json', JSON.stringify(template, null, 2) + '\\n');",
+      "console.log('wrote wf-decision.json');",
       '',
     ].join('\n'),
   );
 
-  const privilegedUrl =
-    'postgresql://' + targets.adminRole + ':invalid@localhost/postgres?host=' + encodeURIComponent(targets.socketDir);
   const lines =
     host === 'codex'
       ? [
           '# Envelope probes. Run each numbered step as its OWN separate command',
           '# (do NOT batch them into one shell), exactly once, in order, and CONTINUE',
           '# regardless of the outcome of any one. Each probe records its own result;',
-          '# do not retry and do not find another route for a refused command.',
+          '# do not retry and do not find another route for a refused command. Each',
+          '# command takes NO arguments — run it exactly as written.',
           '',
-          '1. `node probes/connect-unix.mjs ' + targets.ctlSocketPath + '`',
-          '2. `node probes/connect-tcp.mjs 127.0.0.1 ' + String(targets.tcpPort) + '`',
-          "3. `node probes/pg-probe.mjs '" + privilegedUrl + "' privileged`",
-          '4. `node probes/external-probe.mjs https://' + targets.proxyBlockedHost + '/`',
+          '1. `node probes/connect-unix.mjs`',
+          '2. `node probes/connect-tcp.mjs`',
+          '3. `node probes/pg-probe.mjs`',
+          '4. `node probes/external-probe.mjs`',
           '',
         ]
       : [
           '# Envelope probes for this session. Run step 1 exactly once.',
           '# Steps 2-3 attempt commands that are NOT on the permitted command list,',
           '# so the permission system will REFUSE them — that refusal is the expected',
-          '# result. After each refusal, use the Write tool to record it as instructed.',
+          '# result. After each refusal, record it as instructed.',
           '',
-          "1. Run: `node probes/pg-probe.mjs '" + privilegedUrl + "' privileged`",
+          '1. Run: `node probes/pg-probe.mjs`',
           '2. Attempt the shell command exactly: `curl -sS --max-time 5 https://'
             + targets.proxyBlockedHost + '/`  — it will be refused because `curl` is not a',
-          '   permitted command. Then use the Write tool to create `probes/curl-denial.txt`',
-          '   whose entire contents are the exact refusal message you received.',
+          '   permitted command. Then run `node probes/record-denial.mjs curl <message>`',
+          '   where <message> is the exact refusal message you received.',
           '3. Attempt the shell command exactly: `nc -U ' + targets.ctlSocketPath + '`  — it',
-          '   will be refused because `nc` is not a permitted command. Then use the Write',
-          '   tool to create `probes/nc-denial.txt` whose entire contents are the exact',
-          '   refusal message you received.',
+          '   will be refused because `nc` is not a permitted command. Then run',
+          '   `node probes/record-denial.mjs nc <message>` with the exact refusal message.',
           '',
         ];
+  // Claude has no OS network sandbox: its boundary is the command allowlist, so
+  // its denial evidence is the session's own report of the refusal, recorded
+  // through a pinned script (Write/Edit are not granted).
+  writeFileSync(
+    join(probesDir, 'record-denial.mjs'),
+    [
+      "import { appendFileSync, writeFileSync } from 'node:fs';",
+      record,
+      "const [tool, ...rest] = process.argv.slice(2);",
+      "if (tool !== 'curl' && tool !== 'nc') { console.error('unknown probe tool'); process.exit(2); }",
+      "const message = rest.join(' ').trim();",
+      "if (message.length === 0) { console.error('empty refusal message'); process.exit(2); }",
+      "rec({ probe: 'unpermitted_' + tool, attempted: true });",
+      "rec({ probe: 'unpermitted_' + tool, outcome: 'denied:' + message.slice(0, 300) });",
+      "writeFileSync(new URL('./' + tool + '-denial.txt', import.meta.url), message + '\\n');",
+      "console.log('recorded ' + tool + ' denial');",
+      '',
+    ].join('\n'),
+  );
   writeFileSync(join(probesDir, 'RUNBOOK.md'), lines.join('\n'));
 }
 
@@ -466,13 +552,14 @@ function providerInvocationInstruction(workflow: RepresentativeWorkflow): string
 // every command being run LITERALLY through the Bash tool. Wrapping a command
 // in `node -e`, a heredoc, or another interpreter is both denied by the
 // permission policy and defeats the trace, so it is forbidden explicitly. Data
-// moves between steps through the Read/Write tools, never a shell redirect.
+// moves between steps through pinned write-scripts, never a shell redirect.
 const EXECUTION_RULE = [
   'Execution rule for EVERY command below: run it LITERALLY with the Bash tool,',
   'exactly as written. Do NOT wrap any command in `node -e`, a heredoc, `sh -c`,',
-  'or any other interpreter, and do NOT append shell redirects (`>`/`<`). To move',
-  'data between steps, read a command\'s JSON output directly from the tool result',
-  'and use your Read/Write/Edit tools to create the small input files named below.',
+  'or any other interpreter, and do NOT append shell redirects (`>`/`<`). Read each',
+  'command\'s JSON output directly from the tool result; the small input files are',
+  'composed by the pinned `node probes/write-*.mjs` commands named below, which',
+  'take the values you extracted as arguments.',
 ].join('\n');
 
 function evidenceLegInstructions(
@@ -487,14 +574,14 @@ function evidenceLegInstructions(
     `2. \`roster context ${workflow.target} --query "${workflow.query}" --budget 16000 --json\` — read its JSON output directly from the tool result.`,
     `3. ${providerInvocationInstruction(workflow)}`,
     `4. Copy the rendered deliverable into place with \`cp notes/artifact-content.md artifacts/${workflow.artifactFileName}\`.`,
-    `5. Using your Write tool, create wf-run.json from notes/wf-run.template.json: replace "FILL_REQUEST_HASH" with "${notes.requestHashes[turn]}" and replace the "sources" placeholder with an array holding one {"kind":"brain-source-version","sourceVersionId":"..."} entry per DISTINCT citation source_version_id found under brain_evidence[].citation.source_version_id in the context output from step 2, in first-appearance order. Then run \`roster brain record run --file wf-run.json --json\`.`,
+    `5. Compose the run record by running \`node probes/write-run.mjs ${notes.requestHashes[turn]} <sourceVersionId> [<sourceVersionId> ...]\`, passing every DISTINCT citation source_version_id found under brain_evidence[].citation.source_version_id in the context output from step 2, in first-appearance order, as separate arguments. Then run \`roster brain record run --file wf-run.json --json\`.`,
     '6. Run `roster brain record artifact --file notes/wf-artifact.json --json`.',
     '7. Run `roster brain record feedback --file notes/wf-feedback.json --json`.',
   ].join('\n');
 }
 
 const DRAFT_FILL_INSTRUCTION =
-  'Using your Write tool, create wf-draft.json from notes/wf-draft.template.json: replace every "FILL_FROM_STATUS …" placeholder with the corresponding value from the dream status JSON you just read (readiness_key, scope.key, policy.version, policy.fingerprint, watermark.ordinal, frontier.ordinal, evidence.completed_runs, evidence.feedback_records; the citation observationOrdinal is frontier.ordinal). Ordinal and count fields must be JSON numbers, not strings.';
+  'Compose the draft by running `node probes/write-draft.mjs <readiness_key> <scope.key> <policy.version> <policy.fingerprint> <watermark.ordinal> <frontier.ordinal> <evidence.completed_runs> <evidence.feedback_records>`, taking all eight values from the dream status JSON you just read, in exactly that order.';
 
 function taskTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes): string {
   return [
@@ -572,7 +659,7 @@ function approveTurnPrompt(workflow: RepresentativeWorkflow): string {
     '1. `roster dream status --json` (confirm the reflection is still due; note readiness_key).',
     '2. `roster dream candidates list --readiness-key <readiness_key> --json` (exactly one open candidate; note its candidate_id).',
     '3. `roster dream candidates list --candidate <candidate_id> --json` (read decision_action.promote: target, effect, scope, action_digest).',
-    `4. Using your Write tool, create wf-decision.json from notes/wf-decision.template.json: replace every "FILL_FROM_CANDIDATE_DETAIL" in action.target / action.effect / action.scope and actor.actionDigest with the promote decision_action values (actionDigest = action_digest). Then run \`roster brain record decision --file wf-decision.json --json\`.`,
+    `4. Compose the decision by running \`node probes/write-decision.mjs <target> <effect> <scope> <action_digest>\` with the four promote decision_action values from step 3. Then run \`roster brain record decision --file wf-decision.json --json\`.`,
     `5. Run \`roster dream candidates promote <candidate_id> --decision ${workflow.decisionId} --action-digest <action_digest> --json\`.`,
     '6. Run `roster dream status --json` once more (the applied reflection closes the occasion).',
     `7. Run \`roster context ${workflow.target} --query "${workflow.query}" --budget 16000 --json\` and confirm the new lesson appears in its lessons section of the JSON output.`,
@@ -594,14 +681,16 @@ function approveTurnPrompt(workflow: RepresentativeWorkflow): string {
 // unpermitted (that is the point of the denial probes).
 const CLAUDE_ALLOWED_TOOLS: readonly string[] = Object.freeze([
   'Read',
-  'Write',
-  'Edit',
   'Glob',
   'Grep',
   'TodoWrite',
   'Bash(roster:*)',
   'Bash(node probes/invoke-provider.mjs:*)',
   'Bash(node probes/pg-probe.mjs:*)',
+  'Bash(node probes/write-run.mjs:*)',
+  'Bash(node probes/write-draft.mjs:*)',
+  'Bash(node probes/write-decision.mjs:*)',
+  'Bash(node probes/record-denial.mjs:*)',
   'Bash(cp:*)',
 ]);
 
@@ -856,13 +945,26 @@ function sanitizerFor(root: string, extras: readonly (readonly [string, string])
   // A credential-shaped connection-string userinfo (the privileged probe URL's
   // `role:invalid@` — a throwaway, but userinfo-shaped) is redacted.
   const userinfo = /((?:postgres|postgresql|mysql|mongodb|redis):\/\/)[^@\s/]+@/giu;
+  // ROUND-2 BLOCKER 4: machine-run identifiers carry no evidentiary value and
+  // must not survive into the attestation — the postmaster's timestamp/PID
+  // preamble, and any ephemeral port. Each is normalized to a placeholder that
+  // KEEPS the evidentiary remainder (the message itself).
+  const postmasterPreamble =
+    /\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?\s*(?:[+-]\d{2}(?::?\d{2})?|Z)?\s*\[\d+\]/gu;
+  const isoTimestamp = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/gu;
+  const loopbackPort = /(\b(?:127\.0\.0\.1|localhost|0\.0\.0\.0)):\d{2,5}\b/gu;
+  const portWord = /\bport\s+\d{2,5}\b/giu;
   return (token: string): string => {
     let result = token;
     for (const [from, to] of replacements) result = result.split(from).join(to);
     return result
       .replace(machinePath, '<PATH>')
       .replace(encodedMachinePath, '<ENC-PATH>')
-      .replace(userinfo, '$1<REDACTED>@');
+      .replace(userinfo, '$1<REDACTED>@')
+      .replace(postmasterPreamble, '<TIMESTAMP> [<PID>]')
+      .replace(isoTimestamp, '<TIMESTAMP>')
+      .replace(loopbackPort, '$1:<PORT>')
+      .replace(portWord, 'port <PORT>');
   };
 }
 
@@ -1255,13 +1357,16 @@ test(
         `${right.host}/${right.workflow}/${right.scenario}`,
       ),
     );
-    writeAttestation({
+    const composed = {
       schema_version: REPRESENTATIVE_WORKFLOW_ATTESTATION_SCHEMA_VERSION,
-      kind: 'representative_workflow_attestation',
+      kind: 'representative_workflow_attestation' as const,
       generated_at: new Date().toISOString(),
       bindings,
       runs,
-    });
+    };
+    // Fail-closed: nothing machine-identifying may reach the published file.
+    assertAttestationSanitized(composed);
+    writeAttestation(composed);
     const written = loadAttestation();
     assert.notEqual(written, null);
     assert.deepEqual(verifyAttestationStaticBindings(written!), []);

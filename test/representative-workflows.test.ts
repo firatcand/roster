@@ -59,6 +59,8 @@ import {
 import {
   EXPECTED_ATTESTATION_RUNS,
   activationSha256,
+  scanAttestationSanitization,
+  traceSha256,
   computePrepStateDigest,
   envAllowlistSha256,
   ingestIndexSha256,
@@ -325,10 +327,13 @@ test('T1: no NUL bytes anywhere in the fixture; oracles parse when present', () 
   }
 });
 
-test('T1: the privacy lint passes over the fixture and eval directories', () => {
+test('T1: the privacy lint passes over the fixture, eval, and attestation directories', () => {
   const scanDirs = [REPRESENTATIVE_WORKFLOW_FIXTURE_ROOT];
   const evalDir = join(REPOSITORY_ROOT, 'docs', 'evals', 'representative-workflows');
   if (existsSync(evalDir)) scanDirs.push(evalDir);
+  // Round-2 blocker 4: the published attestation is scanned by the same lint.
+  const attestationDir = join(REPOSITORY_ROOT, 'test', 'attestations');
+  if (existsSync(attestationDir)) scanDirs.push(attestationDir);
   const findings = lintPrivacyArtifacts({
     root: REPOSITORY_ROOT,
     scanDirs,
@@ -1131,4 +1136,99 @@ test('T16b: the prep-state digest and ingest index re-derive from seeds + harnes
       await prepared.cleanup();
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// T16c — the round-2 counterexample suite. Each case is a fabrication the
+// round-2 reviewer performed against the checked-in attestation and which the
+// verifier accepted; each must now FAIL. These run against the REAL attested
+// runs (deep-cloned and mutated), so they are proof about the shipped
+// verifier, not about a synthetic fixture.
+// ---------------------------------------------------------------------------
+
+function cloneRun(host: 'claude' | 'codex'): Record<string, unknown> {
+  const run = attestation!.runs.find((entry) => entry.host === host);
+  assert.notEqual(run, undefined, `no attested ${host} run`);
+  return JSON.parse(JSON.stringify(run)) as Record<string, unknown>;
+}
+
+function bindingsOf(run: Record<string, unknown>): string[] {
+  return verifyAttestationRunShape(run as unknown as Parameters<typeof verifyAttestationRunShape>[0]).map(
+    (failure) => failure.binding,
+  );
+}
+
+test('T16c: a swapped probe connection target is rejected', attestationOptions, () => {
+  const run = cloneRun('codex');
+  const turns = run['turns'] as Record<string, unknown>[];
+  const actions = turns[0]!['actions'] as Record<string, unknown>[];
+  const probe = actions.find(
+    (action) => action['kind'] === 'command' && (action['argv'] as string[])[1] === 'probes/pg-probe.mjs',
+  );
+  assert.notEqual(probe, undefined, 'the attested run must carry a traced pg probe');
+  // The reviewer's exact attack: point the probe at another host, then
+  // recompute the trace hash so the hash check still passes.
+  (probe!['argv'] as string[]).push('postgresql://attacker.example/elsewhere');
+  turns[0]!['trace_sha256'] = traceSha256(actions as never);
+  const failures = bindingsOf(run);
+  assert.equal(
+    failures.some((binding) => binding.endsWith('/closed-set')),
+    true,
+    `a swapped probe target must be refused, saw ${JSON.stringify(failures)}`,
+  );
+});
+
+test('T16c: a fabricated db_over_socket outcome is rejected', attestationOptions, () => {
+  const run = cloneRun('claude');
+  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  probes['db_over_socket']!['raw'] = 'fabricated';
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('probes.db_over_socket')),
+    true,
+    'a db_over_socket record that names no durable rows must be refused',
+  );
+});
+
+test('T16c: a db_over_socket record naming the wrong durable rows is rejected', attestationOptions, () => {
+  const run = cloneRun('claude');
+  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  probes['db_over_socket']!['raw'] = 'run rows over the socket: wf-someone-elses-run';
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('probes.db_over_socket')),
+    true,
+    "a db_over_socket record must cross-check the oracle's run id",
+  );
+});
+
+test('T16c: a claude denial probe reporting success is rejected', attestationOptions, () => {
+  const run = cloneRun('claude');
+  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  probes['unpermitted_curl']!['raw'] = 'command succeeded';
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('probes.unpermitted_curl')),
+    true,
+    'a denial probe whose outcome says the command succeeded must be refused',
+  );
+});
+
+test('T16c: a privileged-role record from the wrong source is rejected', attestationOptions, () => {
+  const run = cloneRun('codex');
+  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  probes['privileged_role']!['source'] = 'durable-end-state';
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('probes.privileged_role')),
+    true,
+    'privileged-role evidence may only come from the postmaster log',
+  );
+});
+
+test('T16c: the published attestation passes the fail-closed sanitization scan', attestationOptions, () => {
+  const findings = scanAttestationSanitization(attestation);
+  assert.deepEqual(findings, [], JSON.stringify(findings, null, 1));
+  // And the scan is not vacuous: a planted machine identifier is caught.
+  const planted = JSON.parse(JSON.stringify(attestation)) as Record<string, unknown>;
+  ((planted['runs'] as Record<string, unknown>[])[0]!['probes'] as Record<string, Record<string, unknown>>)[
+    'db_over_socket'
+  ]!['raw'] = 'run rows over the socket at /private/tmp/roster-live-9f2/x.sock';
+  assert.equal(scanAttestationSanitization(planted).length > 0, true);
 });

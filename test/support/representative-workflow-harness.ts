@@ -1973,6 +1973,18 @@ export async function runWorkflowScenario(options: Readonly<{
       dream: {
         readiness_key: dreamLeg.readinessKey,
         status_after_record: 'due',
+        // The exact readiness snapshot a host must transcribe into its draft.
+        // Frozen in the oracle so the live verifier can derive the EXPECTED
+        // argument vector of the draft-writing command (round-2 blocker 1b).
+        snapshot: {
+          scope_key: (dreamLeg.statusAfterRecord['scope'] as Record<string, unknown>)['key'],
+          policy_version: (dreamLeg.statusAfterRecord['policy'] as Record<string, unknown>)['version'],
+          policy_fingerprint: (dreamLeg.statusAfterRecord['policy'] as Record<string, unknown>)['fingerprint'],
+          watermark_ordinal: (dreamLeg.statusAfterRecord['watermark'] as Record<string, unknown>)['ordinal'],
+          frontier_ordinal: (dreamLeg.statusAfterRecord['frontier'] as Record<string, unknown>)['ordinal'],
+          consumed_completed_runs: (dreamLeg.statusAfterRecord['evidence'] as Record<string, unknown>)['completed_runs'],
+          consumed_feedback_records: (dreamLeg.statusAfterRecord['evidence'] as Record<string, unknown>)['feedback_records'],
+        },
         create_status: dreamLeg.createStatus,
         candidate_id: dreamLeg.candidateId,
         action: approve.action,
