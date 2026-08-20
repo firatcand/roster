@@ -2227,7 +2227,17 @@ export function normalizeWorkflowOutcome(outcome: WorkflowOutcome): NormalizedOu
     if (cursor === undefined || !(leaf in cursor)) {
       throw new Error(`temporal pointer ${pointer} does not resolve (totality violated)`);
     }
-    const original = String(cursor[leaf]);
+    // ROUND-4 BLOCKER 4: a temporal position must actually HOLD an ISO
+    // timestamp string. Stringifying whatever is there let a non-conforming
+    // value (an object, a number, prose) normalize to the same placeholder and
+    // deep-equal the oracle.
+    const raw = cursor[leaf];
+    if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u.test(raw)) {
+      throw new Error(
+        `temporal pointer ${pointer} does not hold an ISO timestamp (saw ${JSON.stringify(raw)?.slice(0, 60)})`,
+      );
+    }
+    const original = raw;
     let placeholder = seen.get(original);
     if (placeholder === undefined) {
       counter += 1;

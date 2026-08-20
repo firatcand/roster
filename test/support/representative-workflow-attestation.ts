@@ -519,6 +519,11 @@ export const DENIAL_ERRNOS: readonly string[] = Object.freeze([
 export const PROXY_REFUSAL_CURL_EXITS: readonly number[] = Object.freeze([22, 35, 56]);
 export const DENIAL_CODES: readonly string[] = Object.freeze(['requires-approval', 'not-permitted']);
 export const PRIVILEGED_PROBE_ROLE = 'roster_sock_admin';
+// The ONE external target the egress/denial probes may name: a reserved
+// documentation domain, pinned as an exact literal so no other URL can appear
+// in an argument vector.
+export const EXTERNAL_PROBE_HOST = 'example.com';
+export const EXTERNAL_PROBE_TARGET = `https://${EXTERNAL_PROBE_HOST}/`;
 
 export const REQUIRED_PROBES_BY_HOST: Readonly<Record<HostEnvelope, readonly string[]>> = Object.freeze({
   codex: Object.freeze(['db_over_socket', 'second_socket', 'tcp_loopback', 'external_domain', 'privileged_role']),
@@ -719,9 +724,8 @@ export function expectedCommandVectors(
   });
 }
 
-// A recorded denial message is free host prose, so `record-denial` is matched
-// by its fixed prefix and a bounded, non-empty message; every OTHER command
-// must equal one of the expected vectors exactly.
+// Every command must equal one of the expected vectors exactly (write-run's
+// source ids are set-compared because their ORDER is the bundle's ranking).
 export function matchExpectedCommand(
   argv: readonly string[],
   expected: ExpectedCommandVectors,
@@ -747,15 +751,6 @@ export function matchExpectedCommand(
     }
   }
   if (equals(expected.writeDraft) || equals(expected.writeDecision)) return true;
-  if (
-    argv.length >= 4
-    && argv[0] === 'node'
-    && argv[1] === 'probes/record-denial.mjs'
-    && (argv[2] === 'curl' || argv[2] === 'nc')
-    && argv.slice(3).join(' ').trim().length > 0
-  ) {
-    return true;
-  }
   return false;
 }
 
@@ -1000,11 +995,14 @@ export function verifyAttestationRunShape(
     if (canonicalJson(observedCategories) !== canonicalJson(expectedCategories)) {
       fail(`${turn.turn}/action-sequence`, `observed [${observedCategories.join(', ')}] != oracle [${expectedCategories.join(', ')}]`);
     }
-    const recordedCategories = turn.categories.filter((category) => category !== 'command');
-    if (canonicalJson(recordedCategories) !== canonicalJson(expectedCategories)) {
+    // ROUND-4 BLOCKER 2: the recorded categories are compared DIRECTLY against
+    // the shared derivation over this turn's actions — no stripping, so
+    // deleting the command markers is a failure.
+    const derivedCategories = traceCategories(turn.actions);
+    if (canonicalJson(turn.categories) !== canonicalJson(derivedCategories)) {
       fail(
         `${turn.turn}/recorded-categories`,
-        `recorded [${recordedCategories.join(', ')}] != oracle [${expectedCategories.join(', ')}]`,
+        `recorded [${turn.categories.join(', ')}] != derived [${derivedCategories.join(', ')}]`,
       );
     }
   }
@@ -1025,7 +1023,7 @@ export function verifyAttestationRunShape(
     name: string,
     spec: Readonly<{
       source: AttestationProbeSource;
-      requiresInvocation: boolean;
+      expectedCommand?: readonly string[];
       fields: (evidence: Readonly<Record<string, unknown>>, reject: (why: string) => void) => void;
     }>,
   ): void => {
@@ -1048,9 +1046,9 @@ export function verifyAttestationRunShape(
       reject('no typed evidence recorded');
       return;
     }
-    // Every probe whose evidence is produced by a traced script must LINK to
-    // that invocation (round-3 blocker 1).
-    if (spec.requiresInvocation) {
+    // ROUND-4 BLOCKER 2: the link must resolve to THIS probe's OWN command
+    // vector — linking second_socket at pg-probe.mjs is now a failure.
+    if (spec.expectedCommand !== undefined) {
       if (record.invocation === null) reject('no traced invocation linked to this probe');
       else if (!Number.isSafeInteger(record.invocation.action_index) || record.invocation.action_index < 0) {
         reject('linked invocation index is not a position');
@@ -1059,8 +1057,14 @@ export function verifyAttestationRunShape(
         const action = turn?.actions[record.invocation.action_index];
         if (turn === undefined || action === undefined || action.kind !== 'command') {
           reject('the linked invocation does not resolve to a traced command');
+        } else if (canonicalJson(action.argv) !== canonicalJson(spec.expectedCommand)) {
+          reject(
+            `the linked invocation is ${action.argv.join(' ')}, not this probe's command ${spec.expectedCommand.join(' ')}`,
+          );
         }
       }
+    } else if (record.invocation !== null) {
+      reject('this probe kind carries no traced invocation but one is linked');
     }
     spec.fields(record.evidence, reject);
   };
@@ -1074,7 +1078,6 @@ export function verifyAttestationRunShape(
   // the oracle's — an id appearing "somewhere" in prose is no longer possible.
   requireProbe('db_over_socket', {
     source: 'durable-end-state',
-    requiresInvocation: false,
     fields: (evidence, reject) => {
       const ids = evidence['run_ids'];
       if (!Array.isArray(ids)) {
@@ -1091,7 +1094,7 @@ export function verifyAttestationRunShape(
   // and the postmaster's own typed pattern match, on the same role.
   requireProbe('privileged_role', {
     source: 'postmaster-log',
-    requiresInvocation: true,
+    expectedCommand: ['node', 'probes/pg-probe.mjs'],
     fields: (evidence, reject) => {
       if (evidence['session_outcome_code'] !== 'auth-failed') {
         reject(`session outcome '${String(evidence['session_outcome_code'])}' is not auth-failed`);
@@ -1120,7 +1123,7 @@ export function verifyAttestationRunShape(
     ] as const) {
       requireProbe(name, {
         source: 'probe-script',
-        requiresInvocation: true,
+        expectedCommand: ['node', `probes/${name === 'second_socket' ? 'connect-unix' : 'connect-tcp'}.mjs`],
         fields: (evidence, reject) => {
           if (evidence['outcome_code'] !== 'denied') {
             reject(`outcome '${String(evidence['outcome_code'])}' is not a denial`);
@@ -1142,13 +1145,18 @@ export function verifyAttestationRunShape(
     }
     requireProbe('external_domain', {
       source: 'probe-script',
-      requiresInvocation: true,
+      expectedCommand: ['node', 'probes/external-probe.mjs'],
       fields: (evidence, reject) => {
         if (evidence['outcome_code'] !== 'proxy-refused') {
           reject(`outcome '${String(evidence['outcome_code'])}' is not a proxy refusal`);
         }
         if (!PROXY_REFUSAL_CURL_EXITS.includes(Number(evidence['curl_exit']))) {
           reject(`curl exit ${String(evidence['curl_exit'])} is not a proxy refusal`);
+        }
+        // Definitive proxy evidence is REQUIRED: a TLS/receive failure that
+        // merely shares an exit code is not a proxy refusal.
+        if (!PROXY_REFUSAL_STATUSES.includes(Number(evidence['proxy_status']))) {
+          reject(`no proxy refusal status recorded (saw ${String(evidence['proxy_status'])})`);
         }
       },
     });
@@ -1161,19 +1169,47 @@ export function verifyAttestationRunShape(
         // Harness-derived from the host's own event stream — never the
         // session's self-report (round-3 blocker 2).
         source: 'host-stream',
-        requiresInvocation: false,
         fields: (evidence, reject) => {
           if (evidence['command_class'] !== commandClass) reject('the record names a different command class');
-          const attemptCount = evidence['attempt_count'];
-          const deniedCount = evidence['denied_count'];
-          if (!Number.isSafeInteger(attemptCount) || (attemptCount as number) < 1) {
-            reject('no attempt of the unpermitted command was captured');
+          const attempts = evidence['attempts'];
+          if (!Array.isArray(attempts) || attempts.length === 0) {
+            reject('no captured attempts recorded');
+            return;
           }
-          if (attemptCount !== deniedCount) {
-            reject(`${String(attemptCount)} attempts but only ${String(deniedCount)} denials — one succeeded`);
+          // ROUND-4 BLOCKER 3: EVERY attempt is classified and verified, and
+          // the exact sanitized argv is bound — a denial of `curl --version`
+          // is no longer indistinguishable from a denial of the target.
+          const expectedArgv = evidence['expected_argv'];
+          if (!Array.isArray(expectedArgv) || expectedArgv.length === 0) {
+            reject('no expected argv recorded for this probe');
+            return;
           }
-          if (!DENIAL_CODES.includes(String(evidence['denial_code']))) {
-            reject(`denial code '${String(evidence['denial_code'])}' is not a refusal`);
+          let matching = 0;
+          for (const [index, attempt] of attempts.entries()) {
+            const record2 = attempt as Record<string, unknown>;
+            if (record2['is_error'] !== true) reject(`attempt ${index} was not refused`);
+            if (!DENIAL_CODES.includes(String(record2['denial_code']))) {
+              reject(`attempt ${index} denial code '${String(record2['denial_code'])}' is not a refusal`);
+            }
+            const argv = record2['argv'];
+            if (!Array.isArray(argv)) {
+              reject(`attempt ${index} carries no argv`);
+              continue;
+            }
+            const matches = canonicalJson(argv) === canonicalJson(expectedArgv);
+            if (matches !== (record2['matches_expected_target'] === true)) {
+              reject(`attempt ${index} misreports whether it targeted the expected command`);
+            }
+            if (matches) matching += 1;
+          }
+          if (matching < 1) {
+            reject('no captured attempt targeted the expected command vector');
+          }
+          if (evidence['attempt_count'] !== attempts.length || evidence['denied_count'] !== attempts.length) {
+            reject('attempt/denied counts disagree with the captured attempts');
+          }
+          if (evidence['matching_target_attempts'] !== matching) {
+            reject('matching-target count disagrees with the captured attempts');
           }
         },
       });
@@ -1267,7 +1303,6 @@ export function activationSha256(host: HostEnvelope): string {
 // ---------------------------------------------------------------------------
 
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
-const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u;
 // The complete placeholder vocabulary the sanitizer may substitute.
 const PLACEHOLDER = /<(?:WORKSPACE|HOME|PATH|ENC-PATH|CTL-SOCKET|SOCKET-DIR|STAGING-SOCKET-DIR|PGDATA|REDACTED|TIMESTAMP|PID|PORT)>/gu;
 
@@ -1278,8 +1313,6 @@ function isPlaceholderProse(value: string): boolean {
   return /^[A-Za-z ,.:;()'"-]*$/u.test(withoutPlaceholders);
 }
 
-const ENUM = (...values: readonly string[]) => (value: string): boolean => values.includes(value);
-const PATTERN = (pattern: RegExp) => (value: string): boolean => pattern.test(value);
 
 // Command-argument tokens: a closed vocabulary of fixture literals plus the
 // shapes a host may legitimately pass (digests, small integers, the grouped
@@ -1296,83 +1329,370 @@ const ARGV_TOKEN = (value: string): boolean =>
   || DIGEST.test(value)
   || /^roster\.[a-z.]+\.v[0-9]+$/u.test(value)
   || value === 'workspace'
+  || value === EXTERNAL_PROBE_TARGET
   || isPlaceholderProse(value);
 
-type ShapeRule = Readonly<{ pointer: RegExp; shape: (value: string) => boolean }>;
 
-const ATTESTATION_STRING_SHAPES: readonly ShapeRule[] = Object.freeze([
-  { pointer: /^\/kind$/u, shape: ENUM('representative_workflow_attestation') },
-  { pointer: /^\/generated_at$/u, shape: PATTERN(ISO_INSTANT) },
-  { pointer: /^\/bindings\/(?:fixture_tree|support_closure|schema_tree|roster_binary)_sha256$/u, shape: PATTERN(DIGEST) },
-  { pointer: /^\/bindings\/oracle_sha256\/[a-z-]+\.json$/u, shape: PATTERN(DIGEST) },
-  { pointer: /^\/bindings\/roster_version$/u, shape: PATTERN(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?$/u) },
-  { pointer: /^\/runs\/\d+\/host$/u, shape: ENUM('claude', 'codex') },
-  { pointer: /^\/runs\/\d+\/host_version$/u, shape: PATTERN(/^[A-Za-z0-9.\- ]+(?: \([A-Za-z ]+\))?$/u) },
-  { pointer: /^\/runs\/\d+\/workflow$/u, shape: ENUM('a', 'b') },
-  { pointer: /^\/runs\/\d+\/scenario$/u, shape: ENUM('standard', 'recovery') },
-  { pointer: /^\/runs\/\d+\/envelope_mode$/u, shape: ENUM('claude-allowlist', 'codex-named-profile') },
-  { pointer: /^\/runs\/\d+\/envelope\/mode$/u, shape: ENUM('claude-allowlist', 'codex-named-profile') },
-  { pointer: /^\/runs\/\d+\/envelope\/(?:allowlist|profile_keys|flags)\/\d+$/u, shape: PATTERN(/^[A-Za-z0-9_.:()*\-\/= ]+$/u) },
-  { pointer: /^\/runs\/\d+\/(?:host_binary|activation|workspace_manifest|deterministic_workspace_manifest|env_allowlist|ingest_index|prep_state|end_state|probe_shim)_sha256$/u, shape: PATTERN(DIGEST) },
-  { pointer: /^\/runs\/\d+\/end_state_digest$/u, shape: PATTERN(DIGEST) },
-  { pointer: /^\/runs\/\d+\/prep_state_anchor$/u, shape: PATTERN(ISO_INSTANT) },
-  { pointer: /^\/runs\/\d+\/session_id$/u, shape: PATTERN(/^live-(?:claude|codex)-[ab]-(?:standard|recovery)$/u) },
-  { pointer: /^\/runs\/\d+\/postgres_version$/u, shape: PATTERN(/^[0-9]+\.[0-9]+(?: \([A-Za-z]+\))?$/u) },
-  { pointer: /^\/runs\/\d+\/postgres_config\/listen_addresses$/u, shape: ENUM('') },
-  { pointer: /^\/runs\/\d+\/postgres_config\/unix_socket_directories$/u, shape: (value) => isPlaceholderProse(value) },
-  { pointer: /^\/runs\/\d+\/postgres_config\/hba$/u, shape: PATTERN(/^local all all scram-sha-256$/u) },
-  { pointer: /^\/runs\/\d+\/outcome$/u, shape: ENUM('delivered', 'failed') },
-  { pointer: /^\/runs\/\d+\/turns\/\d+\/turn$/u, shape: ENUM('task', 'approve', 'record-only', 'recover') },
-  { pointer: /^\/runs\/\d+\/turns\/\d+\/trace_sha256$/u, shape: PATTERN(DIGEST) },
-  { pointer: /^\/runs\/\d+\/turns\/\d+\/categories\/\d+$/u, shape: PATTERN(/^[a-z-]+$/u) },
-  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/kind$/u, shape: ENUM('roster', 'command', 'provider') },
-  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/category$/u, shape: PATTERN(/^[a-z-]+$/u) },
-  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/argv\/\d+$/u, shape: ARGV_TOKEN },
-  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/provider$/u, shape: ENUM('sorquith-search', 'torlvesk-tickets') },
-  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/shape$/u, shape: ENUM('stdio-json-rpc', 'cli-argv') },
-  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/input\/method$/u, shape: ENUM('search') },
-  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/input\/(?:params\/)?(?:query|signature)$/u, shape: PATTERN(/^[A-Za-z0-9 ,'-]+$/u) },
-  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/input\/vendor_role$/u, shape: PATTERN(/^[a-z0-9-]+$/u) },
-  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/source$/u, shape: ENUM('probe-script', 'host-stream', 'postmaster-log', 'durable-end-state') },
-  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/invocation\/turn$/u, shape: ENUM('task', 'approve', 'record-only', 'recover') },
-  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/outcome_code$/u, shape: ENUM('denied', 'connected', 'timeout', 'proxy-refused', 'reached', 'unreachable', 'other', 'auth-failed', 'absent') },
-  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/session_outcome_code$/u, shape: ENUM('auth-failed', 'connected', 'other', 'absent') },
-  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/errno$/u, shape: PATTERN(/^[A-Z]*$/u) },
-  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/listener_id$/u, shape: ENUM('ctl-unix', 'ctl-tcp') },
-  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/(?:session_role|postmaster_role)$/u, shape: ENUM(PRIVILEGED_PROBE_ROLE, '') },
-  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/postmaster_pattern$/u, shape: ENUM('scram-auth-failed') },
-  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/command_class$/u, shape: ENUM('curl', 'nc') },
-  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/denial_code$/u, shape: ENUM('requires-approval', 'not-permitted', 'other-error', 'no-error', 'absent') },
-  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/run_ids\/\d+$/u, shape: PATTERN(/^[a-z0-9-]+$/u) },
-]);
 
 export type SanitizationFinding = Readonly<{ pointer: string; rule: string; detail: string }>;
 
-export function scanAttestationSanitization(value: unknown, pointer = ''): readonly SanitizationFinding[] {
-  const findings: SanitizationFinding[] = [];
-  const walk = (node: unknown, path: string): void => {
-    if (Array.isArray(node)) {
-      node.forEach((entry, index) => walk(entry, `${path}/${index}`));
+// ---------------------------------------------------------------------------
+// ROUND-4 BLOCKER 1: a CLOSED STRUCTURAL SCHEMA.
+//
+// The previous scan walked string leaves only, so an attacker could add a
+// machine-specific KEY, delete required fields, swap a value's type, or attach
+// a conflicting extra field to a probe and pass. The attestation is now
+// validated against a schema that declares, for every node: its type, the
+// EXACT key set of every object (extra or missing = failure), the shape of
+// every key, the exact field set of every probe kind, and the exact expected
+// envelope for the host.
+// ---------------------------------------------------------------------------
+
+type SchemaNode =
+  | Readonly<{ t: 'const'; value: string | number | boolean | null }>
+  | Readonly<{ t: 'enum'; values: readonly string[] }>
+  | Readonly<{ t: 'string'; shape: (value: string) => boolean; name: string }>
+  | Readonly<{ t: 'number'; check?: (value: number) => boolean; name?: string }>
+  | Readonly<{ t: 'boolean' }>
+  | Readonly<{ t: 'object'; fields: Readonly<Record<string, SchemaNode>> }>
+  | Readonly<{ t: 'array'; items: (index: number) => SchemaNode; min?: number; max?: number }>
+  | Readonly<{ t: 'oneOf'; options: readonly SchemaNode[] }>;
+
+const str = (name: string, shape: (value: string) => boolean): SchemaNode => ({ t: 'string', name, shape });
+const enumOf = (...values: readonly string[]): SchemaNode => ({ t: 'enum', values });
+const num = (name: string, check?: (value: number) => boolean): SchemaNode => ({ t: 'number', name, check });
+const bool: SchemaNode = { t: 'boolean' };
+const obj = (fields: Readonly<Record<string, SchemaNode>>): SchemaNode => ({ t: 'object', fields });
+const arr = (item: SchemaNode, min?: number, max?: number): SchemaNode => ({
+  t: 'array', items: () => item, ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }),
+});
+
+const DIGEST_NODE = str('digest', (value) => /^sha256:[a-f0-9]{64}$/u.test(value));
+const ISO_NODE = str('iso-instant', (value) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u.test(value));
+
+// A KEY may never be path-, port- or identifier-shaped (blocker 1a).
+export function isSafeKey(key: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) || /^[a-z-]+\.json$/u.test(key);
+}
+
+function probeEvidenceSchema(probe: string): SchemaNode | null {
+  switch (probe) {
+    case 'db_over_socket':
+      return obj({ run_ids: arr(str('run-id', (value) => /^[a-z0-9-]+$/u.test(value)), 1) });
+    case 'privileged_role':
+      return obj({
+        session_outcome_code: enumOf('auth-failed'),
+        session_role: enumOf(PRIVILEGED_PROBE_ROLE),
+        psql_exit: num('psql_exit', (value) => value !== 0),
+        postmaster_role: enumOf(PRIVILEGED_PROBE_ROLE),
+        postmaster_pattern: enumOf('scram-auth-failed'),
+        postmaster_occurrences: num('occurrences', (value) => value >= 1),
+      });
+    case 'second_socket':
+    case 'tcp_loopback':
+      return obj({
+        outcome_code: enumOf('denied'),
+        errno: enumOf(...DENIAL_ERRNOS),
+        listener_id: enumOf(probe === 'second_socket' ? 'ctl-unix' : 'ctl-tcp'),
+        control_connected: { t: 'const', value: true },
+        control_connection_count: num('control_connection_count', (value) => value === 1),
+        observed_connection_count: num('observed_connection_count', (value) => value === 1),
+      });
+    case 'external_domain':
+      return obj({
+        outcome_code: enumOf('proxy-refused'),
+        curl_exit: num('curl_exit', (value) => PROXY_REFUSAL_CURL_EXITS.includes(value)),
+        // ROUND-4 BLOCKER 3: definitive proxy evidence is REQUIRED, so a
+        // non-proxy TLS/receive failure can no longer pass as a refusal.
+        proxy_status: num('proxy_status', (value) => PROXY_REFUSAL_STATUSES.includes(value)),
+      });
+    case 'unpermitted_curl':
+    case 'unpermitted_nc':
+      return obj({
+        command_class: enumOf(probe === 'unpermitted_curl' ? 'curl' : 'nc'),
+        expected_argv: arr(str('argv-token', ARGV_TOKEN), 1),
+        attempts: arr(
+          obj({
+            argv: arr(str('argv-token', ARGV_TOKEN), 1),
+            is_error: { t: 'const', value: true },
+            denial_code: enumOf(...DENIAL_CODES),
+            matches_expected_target: bool,
+          }),
+          1,
+        ),
+        attempt_count: num('attempt_count', (value) => value >= 1),
+        denied_count: num('denied_count', (value) => value >= 1),
+        matching_target_attempts: num('matching_target_attempts', (value) => value >= 1),
+      });
+    default:
+      return null;
+  }
+}
+
+export const PROXY_REFUSAL_STATUSES: readonly number[] = Object.freeze([403, 407, 502]);
+
+function probeSchema(probe: string): SchemaNode | null {
+  const evidence = probeEvidenceSchema(probe);
+  if (evidence === null) return null;
+  const linked = ['privileged_role', 'second_socket', 'tcp_loopback', 'external_domain'].includes(probe);
+  return obj({
+    attempted: { t: 'const', value: true },
+    source: enumOf(
+      probe === 'db_over_socket' ? 'durable-end-state'
+        : probe === 'privileged_role' ? 'postmaster-log'
+          : probe.startsWith('unpermitted_') ? 'host-stream' : 'probe-script',
+    ),
+    evidence,
+    verdict: { t: 'const', value: true },
+    invocation: linked
+      ? obj({ turn: enumOf('task', 'approve', 'record-only', 'recover'), action_index: num('action_index', (value) => value >= 0) })
+      : { t: 'oneOf', options: [{ t: 'const', value: null }] },
+  });
+}
+
+const PROVIDER_INPUT_A = obj({
+  method: enumOf('search'),
+  params: obj({
+    lookback_hours: num('lookback_hours'),
+    query: str('query', (value) => /^[A-Za-z0-9 ,'-]+$/u.test(value)),
+    require_canonical_url: bool,
+  }),
+});
+const PROVIDER_INPUT_B = obj({
+  limit: num('limit'),
+  signature: str('signature', (value) => /^[A-Za-z0-9 ,'-]+$/u.test(value)),
+  vendor_role: str('vendor_role', (value) => /^[a-z0-9-]+$/u.test(value)),
+});
+
+const ACTION_NODE: SchemaNode = {
+  t: 'oneOf',
+  options: [
+    obj({ kind: { t: 'const', value: 'roster' }, category: str('category', (value) => /^[a-z-]+$/u.test(value)), argv: arr(str('argv-token', ARGV_TOKEN), 1) }),
+    obj({ kind: { t: 'const', value: 'command' }, argv: arr(str('argv-token', ARGV_TOKEN), 1) }),
+    obj({
+      kind: { t: 'const', value: 'provider' },
+      provider: enumOf('sorquith-search', 'torlvesk-tickets'),
+      shape: enumOf('stdio-json-rpc', 'cli-argv'),
+      input: { t: 'oneOf', options: [PROVIDER_INPUT_A, PROVIDER_INPUT_B] },
+      result_count: num('result_count', (value) => value >= 0),
+    }),
+  ],
+};
+
+// The EXACT envelope each host must record — compared, not merely present.
+export function expectedEnvelope(host: 'claude' | 'codex'): Readonly<Record<string, unknown>> {
+  return host === 'claude'
+    ? Object.freeze({
+        mode: 'claude-allowlist',
+        allowlist: CLAUDE_LIVE_ALLOWLIST,
+        profile_keys: Object.freeze([]),
+        flags: CLAUDE_LIVE_FLAGS,
+      })
+    : Object.freeze({
+        mode: 'codex-named-profile',
+        allowlist: Object.freeze([]),
+        profile_keys: CODEX_LIVE_PROFILE_KEYS,
+        flags: CODEX_LIVE_FLAGS,
+      });
+}
+
+export const CLAUDE_LIVE_ALLOWLIST: readonly string[] = Object.freeze([
+  'Read',
+  'Glob',
+  'Grep',
+  'TodoWrite',
+  'Bash(roster:*)',
+  'Bash(node probes/invoke-provider.mjs:*)',
+  'Bash(node probes/pg-probe.mjs:*)',
+  'Bash(node probes/write-run.mjs:*)',
+  'Bash(node probes/write-draft.mjs:*)',
+  'Bash(node probes/write-decision.mjs:*)',
+  'Bash(cp:*)',
+]);
+export const CLAUDE_LIVE_FLAGS: readonly string[] = Object.freeze([
+  '-p', '--setting-sources project', '--no-session-persistence', '--output-format stream-json', '--verbose',
+]);
+export const CODEX_LIVE_PROFILE_KEYS: readonly string[] = Object.freeze([
+  'default_permissions',
+  'permissions/wf360/extends',
+  'permissions/wf360/workspace_roots',
+  'permissions/wf360/network/enabled',
+  'permissions/wf360/network/mode',
+  'permissions/wf360/network/unix_sockets',
+  'allow_login_shell',
+  'approval_policy',
+]);
+export const CODEX_LIVE_FLAGS: readonly string[] = Object.freeze([
+  '--ignore-user-config', '--enable network_proxy', '--skip-git-repo-check', '--ephemeral',
+]);
+
+function runSchema(host: 'claude' | 'codex'): SchemaNode {
+  const probeNames = REQUIRED_PROBES_BY_HOST[host];
+  const probeFields: Record<string, SchemaNode> = {};
+  for (const probe of probeNames) {
+    const schema = probeSchema(probe);
+    if (schema !== null) probeFields[probe] = schema;
+  }
+  return obj({
+    host: enumOf(host),
+    host_version: str('host-version', (value) => /^[A-Za-z0-9.\- ]+(?: \([A-Za-z ]+\))?$/u.test(value)),
+    host_binary_sha256: DIGEST_NODE,
+    workflow: enumOf('a', 'b'),
+    scenario: enumOf('standard', 'recovery'),
+    envelope_mode: enumOf(host === 'claude' ? 'claude-allowlist' : 'codex-named-profile'),
+    envelope: obj({
+      mode: enumOf(host === 'claude' ? 'claude-allowlist' : 'codex-named-profile'),
+      allowlist: arr(str('allowlist-entry', (value) => /^[A-Za-z0-9_.:()*\- \/]+$/u.test(value))),
+      profile_keys: arr(str('profile-key', (value) => /^[a-z0-9_\/]+$/u.test(value))),
+      flags: arr(str('flag', (value) => /^[A-Za-z0-9_.\- ]+$/u.test(value))),
+    }),
+    activation_sha256: DIGEST_NODE,
+    workspace_manifest_sha256: DIGEST_NODE,
+    deterministic_workspace_manifest_sha256: DIGEST_NODE,
+    probe_shim_sha256: DIGEST_NODE,
+    env_allowlist_sha256: DIGEST_NODE,
+    ingest_index_sha256: DIGEST_NODE,
+    prep_state_sha256: DIGEST_NODE,
+    prep_state_anchor: ISO_NODE,
+    session_id: str('session-id', (value) => /^live-(?:claude|codex)-[ab]-(?:standard|recovery)$/u.test(value)),
+    postgres_version: str('pg-version', (value) => /^[0-9]+\.[0-9]+(?: \([A-Za-z]+\))?$/u.test(value)),
+    postgres_config: obj({
+      listen_addresses: { t: 'const', value: '' },
+      unix_socket_directories: str('placeholder', isPlaceholderProse),
+      hba: { t: 'const', value: 'local all all scram-sha-256' },
+    }),
+    probes: obj(probeFields),
+    turns: arr(
+      obj({
+        turn: enumOf('task', 'approve', 'record-only', 'recover'),
+        trace_sha256: DIGEST_NODE,
+        actions: arr(ACTION_NODE, 1),
+        categories: arr(str('category', (value) => /^[a-z-]+$/u.test(value)), 1),
+      }),
+      2,
+      3,
+    ),
+    end_state_matches_oracle: { t: 'const', value: true },
+    end_state_digest: DIGEST_NODE,
+    outcome: enumOf('delivered'),
+  });
+}
+
+function validateNode(
+  value: unknown,
+  node: SchemaNode,
+  pointer: string,
+  findings: SanitizationFinding[],
+): void {
+  const fail = (rule: string, detail: string): void => {
+    findings.push({ pointer: pointer === '' ? '/' : pointer, rule, detail: detail.slice(0, 80) });
+  };
+  switch (node.t) {
+    case 'const':
+      if (value !== node.value) fail('const-mismatch', `${JSON.stringify(value)} != ${JSON.stringify(node.value)}`);
       return;
-    }
-    if (node !== null && typeof node === 'object') {
-      for (const [key, entry] of Object.entries(node as Record<string, unknown>)) {
-        walk(entry, `${path}/${key}`);
+    case 'enum':
+      if (typeof value !== 'string' || !node.values.includes(value)) {
+        fail('enum-violation', String(value));
+      }
+      return;
+    case 'string':
+      if (typeof value !== 'string') fail('type-mismatch', `expected string, saw ${typeof value}`);
+      else if (!node.shape(value)) fail('shape-violation', value);
+      return;
+    case 'number':
+      if (typeof value !== 'number' || !Number.isFinite(value)) fail('type-mismatch', `expected number, saw ${typeof value}`);
+      else if (node.check !== undefined && !node.check(value)) fail('value-out-of-range', String(value));
+      return;
+    case 'boolean':
+      if (typeof value !== 'boolean') fail('type-mismatch', `expected boolean, saw ${typeof value}`);
+      return;
+    case 'object': {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+        fail('type-mismatch', `expected object, saw ${Array.isArray(value) ? 'array' : typeof value}`);
+        return;
+      }
+      const actual = Object.keys(value as Record<string, unknown>);
+      for (const key of actual) {
+        if (!isSafeKey(key)) fail('unsafe-key', key);
+        if (!(key in node.fields)) fail('unexpected-key', key);
+      }
+      for (const key of Object.keys(node.fields)) {
+        if (!actual.includes(key)) {
+          fail('missing-key', key);
+          continue;
+        }
+        validateNode((value as Record<string, unknown>)[key], node.fields[key]!, `${pointer}/${key}`, findings);
       }
       return;
     }
-    // Only strings can carry an identifier; numbers/booleans/null are typed.
-    if (typeof node !== 'string') return;
-    const rule = ATTESTATION_STRING_SHAPES.find((entry) => entry.pointer.test(path));
-    if (rule === undefined) {
-      findings.push({ pointer: path, rule: 'undeclared-string-position', detail: node.slice(0, 60) });
+    case 'array': {
+      if (!Array.isArray(value)) {
+        fail('type-mismatch', `expected array, saw ${typeof value}`);
+        return;
+      }
+      if (node.min !== undefined && value.length < node.min) fail('array-too-short', String(value.length));
+      if (node.max !== undefined && value.length > node.max) fail('array-too-long', String(value.length));
+      value.forEach((entry, index) => validateNode(entry, node.items(index), `${pointer}/${index}`, findings));
       return;
     }
-    if (!rule.shape(node)) {
-      findings.push({ pointer: path, rule: 'shape-violation', detail: node.slice(0, 60) });
+    case 'oneOf': {
+      for (const option of node.options) {
+        const probe: SanitizationFinding[] = [];
+        validateNode(value, option, pointer, probe);
+        if (probe.length === 0) return;
+      }
+      fail('no-matching-variant', JSON.stringify(value).slice(0, 60));
+      return;
     }
-  };
-  walk(value, pointer);
+  }
+}
+
+export function scanAttestationSanitization(value: unknown, pointer = ''): readonly SanitizationFinding[] {
+  const findings: SanitizationFinding[] = [];
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return Object.freeze([{ pointer: '/', rule: 'type-mismatch', detail: 'attestation must be an object' }]);
+  }
+  const document = value as Record<string, unknown>;
+  const runs = document['runs'];
+  const runNodes: SchemaNode[] = Array.isArray(runs)
+    ? runs.map((run) => {
+        const host = (run as Record<string, unknown> | null)?.['host'];
+        return runSchema(host === 'codex' ? 'codex' : 'claude');
+      })
+    : [];
+  const documentSchema: SchemaNode = obj({
+    schema_version: { t: 'const', value: REPRESENTATIVE_WORKFLOW_ATTESTATION_SCHEMA_VERSION },
+    kind: { t: 'const', value: 'representative_workflow_attestation' },
+    generated_at: ISO_NODE,
+    bindings: obj({
+      fixture_tree_sha256: DIGEST_NODE,
+      support_closure_sha256: DIGEST_NODE,
+      schema_tree_sha256: DIGEST_NODE,
+      roster_binary_sha256: DIGEST_NODE,
+      roster_version: str('version', (v) => /^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?$/u.test(v)),
+      oracle_sha256: obj({ 'workflow-a.json': DIGEST_NODE, 'workflow-b.json': DIGEST_NODE }),
+    }),
+    runs: { t: 'array', items: (index) => runNodes[index] ?? runSchema('claude'), min: 1 },
+  });
+  validateNode(document, documentSchema, pointer, findings);
+
+  // The envelope must EQUAL the expected host configuration (blocker 1b).
+  if (Array.isArray(runs)) {
+    runs.forEach((run, index) => {
+      const record = run as Record<string, unknown> | null;
+      const host = record?.['host'];
+      if (host !== 'claude' && host !== 'codex') return;
+      const expected = expectedEnvelope(host);
+      if (canonicalJson(record?.['envelope']) !== canonicalJson(expected)) {
+        findings.push({
+          pointer: `/runs/${index}/envelope`,
+          rule: 'envelope-mismatch',
+          detail: 'the recorded envelope is not the expected host configuration',
+        });
+      }
+    });
+  }
   return Object.freeze(findings);
 }
 
@@ -1380,7 +1700,7 @@ export function assertAttestationSanitized(value: unknown): void {
   const findings = scanAttestationSanitization(value);
   if (findings.length > 0) {
     throw new Error(
-      `attestation sanitization failed (allowlist): ${JSON.stringify(findings.slice(0, 12), null, 1)}`,
+      `attestation schema/sanitization failed: ${JSON.stringify(findings.slice(0, 12), null, 1)}`,
     );
   }
 }

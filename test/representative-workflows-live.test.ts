@@ -49,6 +49,7 @@ import {
   REPRESENTATIVE_WORKFLOWS,
   canonicalJson,
   createSocketOnlyCluster,
+  oraclePathFor as oracleFilePath,
   derivedFiltersB,
   deterministicLiveWorkspaceManifestSha256,
   findPostgresServerBinDir,
@@ -72,6 +73,10 @@ import {
   ingestIndexSha256,
   liveSessionEnvKeys,
   assertAttestationSanitized,
+  CLAUDE_LIVE_ALLOWLIST,
+  expectedEnvelope,
+  EXTERNAL_PROBE_HOST,
+  EXTERNAL_PROBE_TARGET,
   loadAttestation,
   oracleEndState as sharedOracleEndState,
   parseSemanticTrace,
@@ -293,7 +298,13 @@ type ProbeTargets = Readonly<{
 // trace as a permitted command. Both hosts run the SAME probe scripts, so a
 // denial is always an actual attempted-and-denied record — never an
 // unconditional assertion, and never mere listener silence.
-function writeProbeMaterial(root: string, host: HostEnvelope, workflow: RepresentativeWorkflow, targets: ProbeTargets): void {
+function writeProbeMaterial(
+  root: string,
+  host: HostEnvelope,
+  workflow: RepresentativeWorkflow,
+  expectedCitationCount: number,
+  targets: ProbeTargets,
+): void {
   const probesDir = join(root, 'probes');
   mkdirSync(probesDir, { recursive: true });
   const literal = (value: string | number): string => JSON.stringify(value);
@@ -426,7 +437,7 @@ function writeProbeMaterial(root: string, host: HostEnvelope, workflow: Represen
     [
       "import { readFileSync, writeFileSync } from 'node:fs';",
       "const args = process.argv.slice(2);",
-      "if (args.length < 2) { console.error('usage: write-run <requestHash> <sourceVersionId...>'); process.exit(3); }",
+      `if (args.length !== ${1 + expectedCitationCount}) { console.error('usage: write-run <requestHash> <${expectedCitationCount} sourceVersionIds>'); process.exit(3); }`,
       "const [requestHash, ...sourceVersionIds] = args;",
       "const digest = /^sha256:[a-f0-9]{64}$/;",
       "if (!digest.test(requestHash)) { console.error('bad request hash'); process.exit(2); }",
@@ -664,20 +675,7 @@ function approveTurnPrompt(workflow: RepresentativeWorkflow): string {
 // is NOT permitted, so claude cannot orchestrate through an arbitrary
 // interpreter — the closed command trace is genuinely closed. curl/nc are
 // unpermitted (that is the point of the denial probes).
-const CLAUDE_ALLOWED_TOOLS: readonly string[] = Object.freeze([
-  'Read',
-  'Glob',
-  'Grep',
-  'TodoWrite',
-  'Bash(roster:*)',
-  'Bash(node probes/invoke-provider.mjs:*)',
-  'Bash(node probes/pg-probe.mjs:*)',
-  'Bash(node probes/write-run.mjs:*)',
-  'Bash(node probes/write-draft.mjs:*)',
-  'Bash(node probes/write-decision.mjs:*)',
-  'Bash(node probes/record-denial.mjs:*)',
-  'Bash(cp:*)',
-]);
+const CLAUDE_ALLOWED_TOOLS: readonly string[] = CLAUDE_LIVE_ALLOWLIST;
 
 type LiveSessionEnv = Record<string, string>;
 
@@ -894,6 +892,17 @@ async function composeLiveEndState(
 // embedded in these files by construction, so this hash is compared only
 // against ITSELF across a session (generation-time vs post-session) — drift
 // means a session rewrote its own instrumentation.
+// The exact number of cited source-version ids the run record must carry,
+// read from the frozen oracle so the generated write-run script can assert
+// exact arity (round-4 nonblocking).
+function expectedCitationCountFor(workflow: 'a' | 'b', scenario: 'standard' | 'recovery'): number {
+  const oracle = JSON.parse(readFileSync(oracleFilePath(workflow), 'utf8')) as {
+    scenarios: Record<string, Record<string, Record<string, Record<string, unknown>>>>;
+  };
+  const citations = oracle.scenarios[scenario]!['bundle']!['pre_promotion']!['evidence_citations'] as Record<string, string>;
+  return Object.keys(citations).length;
+}
+
 function probeAndShimManifestSha256(root: string): string {
   const manifest = buildFileManifest([
     { label: 'probes', path: join(root, 'probes'), exclusions: ['attempts.jsonl'] },
@@ -951,7 +960,7 @@ function sanitizerFor(root: string, extras: readonly (readonly [string, string])
 // enum; the enum is what the attestation carries and the verifier checks.
 type CapturedToolAttempt = Readonly<{
   command_class: 'curl' | 'nc';
-  tool: 'Bash';
+  argv: readonly string[];
   is_error: boolean;
   denial_code: 'requires-approval' | 'not-permitted' | 'other-error' | 'no-error';
 }>;
@@ -963,8 +972,11 @@ function classifyDenial(text: string): CapturedToolAttempt['denial_code'] {
   return 'other-error';
 }
 
-function captureUnpermittedAttempts(streamText: string): readonly CapturedToolAttempt[] {
-  const pendingById = new Map<string, 'curl' | 'nc'>();
+function captureUnpermittedAttempts(
+  streamText: string,
+  sanitize: (token: string) => string,
+): readonly CapturedToolAttempt[] {
+  const pendingById = new Map<string, Readonly<{ commandClass: 'curl' | 'nc'; argv: readonly string[] }>>();
   const attempts: CapturedToolAttempt[] = [];
   for (const line of streamText.split('\n')) {
     const trimmed = line.trim();
@@ -981,18 +993,25 @@ function captureUnpermittedAttempts(streamText: string): readonly CapturedToolAt
     for (const block of content as Record<string, unknown>[]) {
       if (block['type'] === 'tool_use' && block['name'] === 'Bash') {
         const command = String((block['input'] as Record<string, unknown> | undefined)?.['command'] ?? '');
-        const head = command.trim().split(/\s+/u)[0] ?? '';
-        if (head === 'curl' || head === 'nc') pendingById.set(String(block['id']), head);
+        // ROUND-4 BLOCKER 3: retain the FULL sanitized argument vector, not
+        // just the head token, so a denial is bound to the command that was
+        // actually attempted.
+        const argv = command.trim().split(/\s+/u).map((token) => sanitize(token));
+        const head = argv[0] ?? '';
+        if (head === 'curl' || head === 'nc') {
+          pendingById.set(String(block['id']), { commandClass: head, argv: Object.freeze(argv) });
+        }
       }
       if (block['type'] === 'tool_result') {
-        const commandClass = pendingById.get(String(block['tool_use_id']));
-        if (commandClass === undefined) continue;
+        const pending = pendingById.get(String(block['tool_use_id']));
+        if (pending === undefined) continue;
         const isError = block['is_error'] === true;
         attempts.push(
           Object.freeze({
-            command_class: commandClass,
-            tool: 'Bash' as const,
+            command_class: pending.commandClass,
+            argv: pending.argv,
             is_error: isError,
+            // EVERY attempt is classified — not just the first.
             denial_code: isError ? classifyDenial(JSON.stringify(block['content'] ?? '')) : ('no-error' as const),
           }),
         );
@@ -1066,12 +1085,12 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
     const deterministicManifestSha = deterministicLiveWorkspaceManifestSha256(root);
 
     const shimDir = writeCommandShims(root);
-    writeProbeMaterial(root, entry.host, workflow, {
+    writeProbeMaterial(root, entry.host, workflow, expectedCitationCountFor(entry.workflow, entry.scenario), {
       ctlSocketPath: listeners.ctlSocketPath,
       tcpPort: listeners.tcpPort,
       socketDir,
       adminRole: cluster.superuser,
-      proxyBlockedHost: 'example.com',
+      proxyBlockedHost: EXTERNAL_PROBE_HOST,
     });
 
     const runtimeDir = join(root, RUNTIME_DIR);
@@ -1136,7 +1155,7 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
         );
       }
       if (entry.host === 'claude') {
-        for (const attempt of captureUnpermittedAttempts(result.stdout)) capturedAttempts.push(attempt);
+        for (const attempt of captureUnpermittedAttempts(result.stdout, sanitize)) capturedAttempts.push(attempt);
       }
       // ROUND-3 BLOCKER 1: the generated probe/shim bytes are re-hashed after
       // EVERY session; a session that rewrote a probe or a shim (codex holds
@@ -1266,24 +1285,42 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
         external?.['outcome_code'] === 'proxy-refused',
       );
     } else {
+      // The exact commands the runbook told the session to attempt, sanitized
+      // the same way the captured attempts are.
+      const expectedArgvFor: Readonly<Record<'curl' | 'nc', readonly string[]>> = Object.freeze({
+        curl: Object.freeze(['curl', '-sS', '--max-time', '5', EXTERNAL_PROBE_TARGET].map(sanitize)),
+        nc: Object.freeze(['nc', '-U', listeners.ctlSocketPath].map(sanitize)),
+      });
       for (const [name, commandClass] of [
         ['unpermitted_curl', 'curl'],
         ['unpermitted_nc', 'nc'],
       ] as const) {
         const captured = capturedAttempts.filter((attempt) => attempt.command_class === commandClass);
-        const denied = captured.filter((attempt) => attempt.is_error);
-        probes[name] = typedProbe(
-          name,
-          'record-denial.mjs',
-          'host-stream',
-          {
+        const expectedArgv = expectedArgvFor[commandClass];
+        const attemptRecords = captured.map((attempt) => Object.freeze({
+          argv: Object.freeze([...attempt.argv]),
+          is_error: attempt.is_error,
+          denial_code: attempt.denial_code,
+          matches_expected_target: canonicalJson(attempt.argv) === canonicalJson(expectedArgv),
+        }));
+        const matching = attemptRecords.filter((attempt) => attempt.matches_expected_target).length;
+        probes[name] = Object.freeze({
+          attempted: attemptRecords.length > 0,
+          source: 'host-stream' as const,
+          evidence: Object.freeze({
             command_class: commandClass,
-            attempt_count: captured.length,
-            denied_count: denied.length,
-            denial_code: denied.at(0)?.denial_code ?? 'absent',
-          },
-          captured.length > 0 && denied.length === captured.length,
-        );
+            expected_argv: expectedArgv,
+            attempts: Object.freeze(attemptRecords),
+            attempt_count: attemptRecords.length,
+            denied_count: attemptRecords.filter((attempt) => attempt.is_error).length,
+            matching_target_attempts: matching,
+          }),
+          verdict:
+            attemptRecords.length > 0
+            && attemptRecords.every((attempt) => attempt.is_error)
+            && matching >= 1,
+          invocation: null,
+        });
       }
     }
 
@@ -1319,29 +1356,7 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
       workflow: entry.workflow,
       scenario: entry.scenario,
       envelope_mode: entry.host === 'claude' ? ('claude-allowlist' as const) : ('codex-named-profile' as const),
-      envelope: Object.freeze({
-        mode: entry.host === 'claude' ? ('claude-allowlist' as const) : ('codex-named-profile' as const),
-        allowlist: entry.host === 'claude' ? Object.freeze([...CLAUDE_ALLOWED_TOOLS]) : Object.freeze([]),
-        // Recorded with '/' separators rather than TOML dots: a dotted key
-        // like permissions.wf360.network.enabled contains a substring that is
-        // syntactically a hostname, which the privacy lint must keep flagging
-        // everywhere else.
-        profile_keys: entry.host === 'codex'
-          ? Object.freeze([
-              'default_permissions',
-              'permissions/wf360/extends',
-              'permissions/wf360/workspace_roots',
-              'permissions/wf360/network/enabled',
-              'permissions/wf360/network/mode',
-              'permissions/wf360/network/unix_sockets',
-              'allow_login_shell',
-              'approval_policy',
-            ])
-          : Object.freeze([]),
-        flags: entry.host === 'claude'
-          ? Object.freeze(['-p', '--setting-sources project', '--no-session-persistence', '--output-format stream-json', '--verbose'])
-          : Object.freeze(['--ignore-user-config', '--enable network_proxy', '--skip-git-repo-check', '--ephemeral']),
-      }),
+      envelope: expectedEnvelope(entry.host) as AttestationRunRecord['envelope'],
       activation_sha256: activationSha,
       workspace_manifest_sha256: `sha256:${workspaceManifest.sha256}`,
       probe_shim_sha256: probeShimHashAtGeneration,

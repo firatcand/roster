@@ -1312,6 +1312,140 @@ test('T16c-12: an end-state digest that does not match the oracle is rejected', 
   );
 });
 
+// ---- Round-4 counterexamples (the reviewer's newly-accepted cases) ---------
+
+function scanRun(run: Record<string, unknown>): readonly string[] {
+  // The published document with this ONE run swapped in, so the closed schema
+  // sees a complete, well-formed attestation around the mutation.
+  const document = JSON.parse(JSON.stringify(attestation)) as Record<string, unknown>;
+  (document['runs'] as Record<string, unknown>[])[0] = run;
+  return scanAttestationSanitization(document).map((finding) => `${finding.rule}@${finding.pointer}`);
+}
+
+test('T16c-14: a machine-specific object KEY is rejected', attestationOptions, () => {
+  const run = cloneRun(attestation!.runs[0]!.host);
+  (run['postgres_config'] as Record<string, unknown>)['/private/tmp/machine-specific.sock'] = true;
+  const findings = scanRun(run);
+  assert.equal(
+    findings.some((entry) => entry.startsWith('unsafe-key@') || entry.startsWith('unexpected-key@')),
+    true,
+    `a path-shaped key must fail the closed schema, saw ${JSON.stringify(findings)}`,
+  );
+});
+
+test('T16c-15: a reduced envelope allowlist is rejected', attestationOptions, () => {
+  const claude = attestation!.runs.find((entry) => entry.host === 'claude');
+  assert.notEqual(claude, undefined);
+  const run = JSON.parse(JSON.stringify(claude)) as Record<string, unknown>;
+  (run['envelope'] as Record<string, unknown>)['allowlist'] = ['Read'];
+  assert.equal(
+    scanRun(run).some((entry) => entry.startsWith('envelope-mismatch@')),
+    true,
+    'the envelope must EQUAL the expected host configuration',
+  );
+});
+
+test('T16c-16: a conflicting extra field on a probe is rejected', attestationOptions, () => {
+  const codex = attestation!.runs.find((entry) => entry.host === 'codex');
+  assert.notEqual(codex, undefined);
+  const run = JSON.parse(JSON.stringify(codex)) as Record<string, unknown>;
+  const evidence = ((run['probes'] as Record<string, Record<string, unknown>>)['second_socket']!['evidence']) as Record<string, unknown>;
+  evidence['session_outcome_code'] = 'connected';
+  assert.equal(
+    scanRun(run).some((entry) => entry.startsWith('unexpected-key@')),
+    true,
+    "each probe kind declares an EXACT field set",
+  );
+});
+
+test('T16c-17: a null proxy status on the egress probe is rejected', attestationOptions, () => {
+  const codex = attestation!.runs.find((entry) => entry.host === 'codex');
+  const run = JSON.parse(JSON.stringify(codex)) as Record<string, unknown>;
+  const evidence = ((run['probes'] as Record<string, Record<string, unknown>>)['external_domain']!['evidence']) as Record<string, unknown>;
+  evidence['proxy_status'] = null;
+  assert.equal(scanRun(run).length > 0, true, 'the schema requires a definitive proxy status');
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('probes.external_domain')),
+    true,
+    'and the verifier requires it too',
+  );
+});
+
+test('T16c-18: a probe linked to another probe\'s command is rejected', attestationOptions, () => {
+  const codex = attestation!.runs.find((entry) => entry.host === 'codex');
+  const run = JSON.parse(JSON.stringify(codex)) as Record<string, unknown>;
+  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  probes['second_socket']!['invocation'] = probes['privileged_role']!['invocation'];
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('probes.second_socket')),
+    true,
+    "a probe link must resolve to THAT probe's own command vector",
+  );
+});
+
+test('T16c-19: deleting the command markers from turn.categories is rejected', attestationOptions, () => {
+  const run = cloneRun('claude');
+  const turns = run['turns'] as Record<string, unknown>[];
+  turns[0]!['categories'] = (turns[0]!['categories'] as string[]).filter((category) => category !== 'command');
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('/recorded-categories')),
+    true,
+    'categories are compared against the shared derivation with no stripping',
+  );
+});
+
+test('T16c-20: a denial of a different command than the requested target is rejected', attestationOptions, () => {
+  const run = cloneRun('claude');
+  const evidence = ((run['probes'] as Record<string, Record<string, unknown>>)['unpermitted_curl']!['evidence']) as Record<string, unknown>;
+  evidence['attempts'] = [{ argv: ['curl', '--version'], is_error: true, denial_code: 'requires-approval', matches_expected_target: false }];
+  evidence['attempt_count'] = 1;
+  evidence['denied_count'] = 1;
+  evidence['matching_target_attempts'] = 0;
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('probes.unpermitted_curl')),
+    true,
+    'a denial must be bound to the expected target command',
+  );
+});
+
+test('T16c-21: a later attempt that was NOT refused is rejected', attestationOptions, () => {
+  const run = cloneRun('claude');
+  const evidence = ((run['probes'] as Record<string, Record<string, unknown>>)['unpermitted_curl']!['evidence']) as Record<string, unknown>;
+  const attempts = evidence['attempts'] as Record<string, unknown>[];
+  attempts.push({ argv: [...(evidence['expected_argv'] as string[])], is_error: false, denial_code: 'no-error', matches_expected_target: true });
+  evidence['attempt_count'] = attempts.length;
+  evidence['matching_target_attempts'] = attempts.filter((a) => a['matches_expected_target'] === true).length;
+  assert.equal(
+    scanRun(run).length > 0 || bindingsOf(run).some((binding) => binding.endsWith('probes.unpermitted_curl')),
+    true,
+    'EVERY attempt is classified and verified, not just the first',
+  );
+});
+
+test('T16c-22: a non-proxy curl failure is rejected as an egress denial', attestationOptions, () => {
+  const codex = attestation!.runs.find((entry) => entry.host === 'codex');
+  const run = JSON.parse(JSON.stringify(codex)) as Record<string, unknown>;
+  const evidence = ((run['probes'] as Record<string, Record<string, unknown>>)['external_domain']!['evidence']) as Record<string, unknown>;
+  evidence['curl_exit'] = 35;
+  evidence['proxy_status'] = 0;
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('probes.external_domain')) || scanRun(run).length > 0,
+    true,
+    'a TLS/receive failure without proxy evidence is not a proxy refusal',
+  );
+});
+
+test('T16c-23: a non-timestamp temporal value fails normalization', () => {
+  const outcome = {
+    dream: { final_watermark: { advanced_at: { not: 'a timestamp' } } },
+  } as unknown as Parameters<typeof normalizeWorkflowOutcome>[0];
+  assert.throws(
+    () => normalizeWorkflowOutcome(outcome),
+    /does not hold an ISO timestamp/u,
+    'a temporal position must actually hold an ISO timestamp',
+  );
+});
+
 test('T16c: the published attestation passes the fail-closed sanitization scan', attestationOptions, () => {
   const findings = scanAttestationSanitization(attestation);
   assert.deepEqual(findings, [], JSON.stringify(findings, null, 1));
