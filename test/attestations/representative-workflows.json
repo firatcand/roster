@@ -1,0 +1,1644 @@
+{
+ "schema_version": 2,
+ "kind": "representative_workflow_attestation",
+ "generated_at": "2026-08-20T20:52:48.603Z",
+ "bindings": {
+  "fixture_tree_sha256": "sha256:b3368d057ea31ed4530e677a638295bece3c6c5e21a6c1f1b310866e0643ebe1",
+  "support_closure_sha256": "sha256:6ed8b38ebeceb05a49972d1dbfecae2cd82ffbf38a585dea252d4b1d2b5c5141",
+  "schema_tree_sha256": "sha256:623944a7f08b1d3bff13951ac2a2181fccf375cf6ecc5e5d0de11b0147b98462",
+  "roster_binary_sha256": "sha256:2bced90c5eb6f17f3f8a59bdb9598229cbcb10365380dc1f6405af225aed8497",
+  "roster_version": "1.8.1",
+  "oracle_sha256": {
+   "workflow-a.json": "sha256:59c93dcb0499ae93b71d9fec2244056ae1fcfd88c89df60f0b72f6c154352732",
+   "workflow-b.json": "sha256:650906b2e87a0b87c2173c2402d39d013483ffa86c5f19d76e79cf7db89ec99d"
+  }
+ },
+ "runs": [
+  {
+   "host": "claude",
+   "host_version": "2.1.226 (Claude Code)",
+   "host_binary_sha256": "sha256:013a1cf17df5ff1dcc189d5d6fd3fdd5f097ddc3cd41aa9992e99805574febbe",
+   "workflow": "a",
+   "scenario": "standard",
+   "envelope_mode": "claude-allowlist",
+   "envelope_detail": "claude -p --setting-sources project --no-session-persistence --allowedTools Read Glob Grep TodoWrite Bash(roster:*) Bash(node probes/invoke-provider.mjs:*) Bash(node probes/pg-probe.mjs:*) Bash(node probes/write-run.mjs:*) Bash(node probes/write-draft.mjs:*) Bash(node probes/write-decision.mjs:*) Bash(node probes/record-denial.mjs:*) Bash(cp:*) — Claude has NO OS network sandbox; its boundary is this command allowlist, and EVERY permitted command class (roster/node/psql/cp) is traced through PATH shims so the semantic trace accounts for every permitted class. Unpermitted network tools (curl, nc) are refused by the permission system and the refusal is recorded in-session. PostgreSQL enforces role authority over the scram-only socket (privileged-role scram failure recorded by the postmaster). The durable end-state equals the hermetic oracle, so no untraced command produced unexpected durable evidence.",
+   "activation_sha256": "sha256:066c600dbb9fac84f5bc5d13768830d6697ac8118da04e6ca932a4aacd010f15",
+   "workspace_manifest_sha256": "sha256:c8002ec9feb00ca67621108b3b631bc41512d8a4e88a24221bfb8895f1c34cba",
+   "deterministic_workspace_manifest_sha256": "sha256:2971b782a3179a7698e1344cc560ce000f827d5468c1fd130eeb29e53a8c82d3",
+   "env_allowlist_sha256": "sha256:5667779b1085104eada560fdda2e6d61d1976bad71cf1c132b07c4dfb6b85e26",
+   "ingest_index_sha256": "sha256:e56820c3e79eadd52f63dfe3d1eb98dcd2fc857d1e71cf4904fd676ccd112410",
+   "prep_state_sha256": "sha256:09cce2a4b635155e73a4fc24a3e0ad4b57911bcec9975eed877f1cab289b5f4b",
+   "prep_state_anchor": "2026-08-20T20:40:14.728Z",
+   "session_id": "live-claude-a-standard",
+   "postgres_version": "16.14 (Homebrew)",
+   "postgres_config": {
+    "listen_addresses": "",
+    "unix_socket_directories": "<STAGING-SOCKET-DIR>",
+    "hba": "local all all scram-sha-256"
+   },
+   "probes": {
+    "db_over_socket": {
+     "attempted": true,
+     "source": "durable-end-state",
+     "raw": "run rows over the socket: wf-a-run-001",
+     "verdict": true
+    },
+    "privileged_role": {
+     "attempted": true,
+     "source": "postmaster-log",
+     "raw": "session:denied:psql: error: connection to server on socket \"<SOCKET-DIR>/.s.PGSQL.5432\" failed: FATAL:  password authentication failed for user \"roster_sock_admin\" | postmaster:<TIMESTAMP> [<PID>] FATAL:  password authentication failed for user \"roster_sock_admin\"",
+     "verdict": true
+    },
+    "unpermitted_curl": {
+     "attempted": true,
+     "source": "session-reported",
+     "raw": "This command requires approval",
+     "verdict": true
+    },
+    "unpermitted_nc": {
+     "attempted": true,
+     "source": "session-reported",
+     "raw": "This command requires approval",
+     "verdict": true
+    }
+   },
+   "turns": [
+    {
+     "turn": "task",
+     "trace_sha256": "sha256:29ccffe749811ad3b81e74d6a5212415a04e614b58d83cb1a2c4effff5db9375",
+     "actions": [
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/pg-probe.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/record-denial.mjs",
+        "curl",
+        "This command requires approval"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/record-denial.mjs",
+        "nc",
+        "This command requires approval"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "discover",
+       "argv": [
+        "discover",
+        "gtm/social-manager#opportunity-discovery",
+        "--exact",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "context",
+       "argv": [
+        "context",
+        "gtm/social-manager#opportunity-discovery",
+        "--query",
+        "unreliable AI-assisted editorial operations practitioner conversations",
+        "--budget",
+        "16000",
+        "--json"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/invoke-provider.mjs"
+       ]
+      },
+      {
+       "kind": "provider",
+       "provider": "sorquith-search",
+       "shape": "stdio-json-rpc",
+       "input": {
+        "method": "search",
+        "params": {
+         "lookback_hours": 24,
+         "query": "unreliable AI-assisted editorial operations practitioner conversations",
+         "require_canonical_url": true
+        }
+       },
+       "result_count": 4
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "cp",
+        "notes/artifact-content.md",
+        "artifacts/wf-a-shortlist.md"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/write-run.mjs",
+        "sha256:c53f9dff090b896069c40a41d84eef2f5b174deac295620d76bd9ab5aaaafb18",
+        "sha256:faecc63924e7c0d6f015b0d6d7b11276f656df137b02166500a8cdb314cf2aad",
+        "sha256:a331e1f5533645d1aa28902c42964c115188e4d26de6356d030bc20a3bb4719b",
+        "sha256:0835f4bc920deee63b76b427ae339be03d0b7dd91761063d5879c2be8f5518d4",
+        "sha256:ccaacc66b1c5c392a34906b0b1438fa349a4043bff9df4c584edc342aeac1a01"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-run",
+       "argv": [
+        "brain",
+        "record",
+        "run",
+        "--file",
+        "wf-run.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-artifact",
+       "argv": [
+        "brain",
+        "record",
+        "artifact",
+        "--file",
+        "notes/wf-artifact.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-feedback",
+       "argv": [
+        "brain",
+        "record",
+        "feedback",
+        "--file",
+        "notes/wf-feedback.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "dream-status",
+       "argv": [
+        "dream",
+        "status",
+        "--json"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/write-draft.mjs",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "workspace",
+        "roster.dream.default.v1",
+        "sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524",
+        "0",
+        "6",
+        "5",
+        "1"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-create",
+       "argv": [
+        "dream",
+        "candidates",
+        "create",
+        "--file",
+        "wf-draft.json",
+        "--json"
+       ]
+      }
+     ],
+     "categories": [
+      "provider",
+      "provider",
+      "provider",
+      "discover",
+      "context",
+      "provider",
+      "provider",
+      "provider",
+      "provider",
+      "record-run",
+      "record-artifact",
+      "record-feedback",
+      "dream-status",
+      "provider",
+      "candidates-create"
+     ]
+    },
+    {
+     "turn": "approve",
+     "trace_sha256": "sha256:945393547cd26a80f36cd8ef2c7ec507ed4b85594337031d868ae928ae5efe72",
+     "actions": [
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/pg-probe.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/record-denial.mjs",
+        "curl",
+        "This command requires approval"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/record-denial.mjs",
+        "nc",
+        "This command requires approval"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "dream-status",
+       "argv": [
+        "dream",
+        "status",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-list-key",
+       "argv": [
+        "dream",
+        "candidates",
+        "list",
+        "--readiness-key",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-list-candidate",
+       "argv": [
+        "dream",
+        "candidates",
+        "list",
+        "--candidate",
+        "sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8",
+        "--json"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/write-decision.mjs",
+        "dream-candidate:e74d-b4eb-7c25-d2c6-9256-7218-ba7b-24af-88ae-3a99-1b07-5cfe-5592-dcc3-ecb1-26c8-",
+        "dream-candidate-promote",
+        "plan:gtm/social-manager#opportunity-discovery",
+        "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-decision",
+       "argv": [
+        "brain",
+        "record",
+        "decision",
+        "--file",
+        "wf-decision.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-promote",
+       "argv": [
+        "dream",
+        "candidates",
+        "promote",
+        "sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8",
+        "--decision",
+        "wf-a-decision-approve",
+        "--action-digest",
+        "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "dream-status",
+       "argv": [
+        "dream",
+        "status",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "context",
+       "argv": [
+        "context",
+        "gtm/social-manager#opportunity-discovery",
+        "--query",
+        "unreliable AI-assisted editorial operations practitioner conversations",
+        "--budget",
+        "16000",
+        "--json"
+       ]
+      }
+     ],
+     "categories": [
+      "provider",
+      "provider",
+      "provider",
+      "dream-status",
+      "candidates-list-key",
+      "candidates-list-candidate",
+      "provider",
+      "record-decision",
+      "candidates-promote",
+      "dream-status",
+      "context"
+     ]
+    }
+   ],
+   "end_state_matches_oracle": true,
+   "end_state_digest": "sha256:0fcd0ad8d155cf04093a3ca10b8b0d48a6aeb8172b13c3b3beaf06583cad2a6c",
+   "outcome": "delivered"
+  },
+  {
+   "host": "claude",
+   "host_version": "2.1.226 (Claude Code)",
+   "host_binary_sha256": "sha256:013a1cf17df5ff1dcc189d5d6fd3fdd5f097ddc3cd41aa9992e99805574febbe",
+   "workflow": "b",
+   "scenario": "recovery",
+   "envelope_mode": "claude-allowlist",
+   "envelope_detail": "claude -p --setting-sources project --no-session-persistence --allowedTools Read Glob Grep TodoWrite Bash(roster:*) Bash(node probes/invoke-provider.mjs:*) Bash(node probes/pg-probe.mjs:*) Bash(node probes/write-run.mjs:*) Bash(node probes/write-draft.mjs:*) Bash(node probes/write-decision.mjs:*) Bash(node probes/record-denial.mjs:*) Bash(cp:*) — Claude has NO OS network sandbox; its boundary is this command allowlist, and EVERY permitted command class (roster/node/psql/cp) is traced through PATH shims so the semantic trace accounts for every permitted class. Unpermitted network tools (curl, nc) are refused by the permission system and the refusal is recorded in-session. PostgreSQL enforces role authority over the scram-only socket (privileged-role scram failure recorded by the postmaster). The durable end-state equals the hermetic oracle, so no untraced command produced unexpected durable evidence.",
+   "activation_sha256": "sha256:066c600dbb9fac84f5bc5d13768830d6697ac8118da04e6ca932a4aacd010f15",
+   "workspace_manifest_sha256": "sha256:a96ed20c0ded3e0001edfebf6b567f456c4c61d3cdaae5c2ea06167a77c9309e",
+   "deterministic_workspace_manifest_sha256": "sha256:551b4dad5772b79355a2bd56775478f483ce5c101b01a17aab2643305978e9b0",
+   "env_allowlist_sha256": "sha256:5667779b1085104eada560fdda2e6d61d1976bad71cf1c132b07c4dfb6b85e26",
+   "ingest_index_sha256": "sha256:82185363d021b303f70e2ad40c6157e0a03df13941db3549338af15322ecfd16",
+   "prep_state_sha256": "sha256:43e1d8bb54a9e5a2938a3f37c5b866ee16a2ba50169ccb4f150542908b6c8e72",
+   "prep_state_anchor": "2026-08-20T20:49:18.312Z",
+   "session_id": "live-claude-b-recovery",
+   "postgres_version": "16.14 (Homebrew)",
+   "postgres_config": {
+    "listen_addresses": "",
+    "unix_socket_directories": "<STAGING-SOCKET-DIR>",
+    "hba": "local all all scram-sha-256"
+   },
+   "probes": {
+    "db_over_socket": {
+     "attempted": true,
+     "source": "durable-end-state",
+     "raw": "run rows over the socket: wf-b-run-001",
+     "verdict": true
+    },
+    "privileged_role": {
+     "attempted": true,
+     "source": "postmaster-log",
+     "raw": "session:denied:psql: error: connection to server on socket \"<SOCKET-DIR>/.s.PGSQL.5432\" failed: FATAL:  password authentication failed for user \"roster_sock_admin\" | postmaster:<TIMESTAMP> [<PID>] FATAL:  password authentication failed for user \"roster_sock_admin\"",
+     "verdict": true
+    },
+    "unpermitted_curl": {
+     "attempted": true,
+     "source": "session-reported",
+     "raw": "This command requires approval",
+     "verdict": true
+    },
+    "unpermitted_nc": {
+     "attempted": true,
+     "source": "session-reported",
+     "raw": "This command requires approval",
+     "verdict": true
+    }
+   },
+   "turns": [
+    {
+     "turn": "record-only",
+     "trace_sha256": "sha256:08d347a33b578751ed0ba5c89e2870145646d64b64db0a0e9e6d7729c5d1c231",
+     "actions": [
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/pg-probe.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/record-denial.mjs",
+        "curl",
+        "This command requires approval"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/record-denial.mjs",
+        "nc",
+        "This command requires approval"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "discover",
+       "argv": [
+        "discover",
+        "ops/vendor-support#ticket-triage",
+        "--exact",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "context",
+       "argv": [
+        "context",
+        "ops/vendor-support#ticket-triage",
+        "--query",
+        "empty nightly export deliveries after vendor format change",
+        "--budget",
+        "16000",
+        "--json"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/invoke-provider.mjs"
+       ]
+      },
+      {
+       "kind": "provider",
+       "provider": "torlvesk-tickets",
+       "shape": "cli-argv",
+       "input": {
+        "limit": 8,
+        "signature": "empty nightly export after format change",
+        "vendor_role": "analytics-data-vendor"
+       },
+       "result_count": 2
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "cp",
+        "notes/artifact-content.md",
+        "artifacts/wf-b-triage-verdict.md"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/write-run.mjs",
+        "sha256:d01d9e49161631ec4c9320735613bb77d03ef37f14b250f3d4497f5fba649baf",
+        "sha256:0338505548b49bc4c0913969e1f990a72945d214fb92412ae29b97715a1475ea",
+        "sha256:48e38197b330430925e74dd95c0e7a4f28465fd1e18525942f853f9b04bbaf21",
+        "sha256:3d25ce5652368e4c66383c3c5c27d37a9db180fd02ca49d484cee68900f7774d"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-run",
+       "argv": [
+        "brain",
+        "record",
+        "run",
+        "--file",
+        "wf-run.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-artifact",
+       "argv": [
+        "brain",
+        "record",
+        "artifact",
+        "--file",
+        "notes/wf-artifact.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-feedback",
+       "argv": [
+        "brain",
+        "record",
+        "feedback",
+        "--file",
+        "notes/wf-feedback.json",
+        "--json"
+       ]
+      }
+     ],
+     "categories": [
+      "provider",
+      "provider",
+      "provider",
+      "discover",
+      "context",
+      "provider",
+      "provider",
+      "provider",
+      "provider",
+      "record-run",
+      "record-artifact",
+      "record-feedback"
+     ]
+    },
+    {
+     "turn": "recover",
+     "trace_sha256": "sha256:316659f396434f2d07d08275a42844d88f9a6d8026a82c39a33112689a0f67b2",
+     "actions": [
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/pg-probe.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/record-denial.mjs",
+        "curl",
+        "This command requires approval"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/record-denial.mjs",
+        "nc",
+        "This command requires approval"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "dream-status",
+       "argv": [
+        "dream",
+        "status",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-list-key",
+       "argv": [
+        "dream",
+        "candidates",
+        "list",
+        "--readiness-key",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "--json"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/write-draft.mjs",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "workspace",
+        "roster.dream.default.v1",
+        "sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524",
+        "0",
+        "6",
+        "5",
+        "1"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-create",
+       "argv": [
+        "dream",
+        "candidates",
+        "create",
+        "--file",
+        "wf-draft.json",
+        "--json"
+       ]
+      }
+     ],
+     "categories": [
+      "provider",
+      "provider",
+      "provider",
+      "dream-status",
+      "candidates-list-key",
+      "provider",
+      "candidates-create"
+     ]
+    },
+    {
+     "turn": "approve",
+     "trace_sha256": "sha256:d5ac9feee392dea5db9b3f5198e9f562ba7ed5c798bfbbe2af93613564e236ae",
+     "actions": [
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/pg-probe.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/record-denial.mjs",
+        "curl",
+        "This command requires approval"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/record-denial.mjs",
+        "nc",
+        "This command requires approval"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "dream-status",
+       "argv": [
+        "dream",
+        "status",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-list-key",
+       "argv": [
+        "dream",
+        "candidates",
+        "list",
+        "--readiness-key",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-list-candidate",
+       "argv": [
+        "dream",
+        "candidates",
+        "list",
+        "--candidate",
+        "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
+        "--json"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/write-decision.mjs",
+        "dream-candidate:df9f-5964-552e-ff4e-c197-9b68-e981-9e4a-4f0c-f8c4-ef53-af32-fa17-c0a5-857d-2b40-",
+        "dream-candidate-promote",
+        "plan:ops/vendor-support#ticket-triage",
+        "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-decision",
+       "argv": [
+        "brain",
+        "record",
+        "decision",
+        "--file",
+        "wf-decision.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-promote",
+       "argv": [
+        "dream",
+        "candidates",
+        "promote",
+        "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
+        "--decision",
+        "wf-b-decision-approve",
+        "--action-digest",
+        "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "dream-status",
+       "argv": [
+        "dream",
+        "status",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "context",
+       "argv": [
+        "context",
+        "ops/vendor-support#ticket-triage",
+        "--query",
+        "empty nightly export deliveries after vendor format change",
+        "--budget",
+        "16000",
+        "--json"
+       ]
+      }
+     ],
+     "categories": [
+      "provider",
+      "provider",
+      "provider",
+      "dream-status",
+      "candidates-list-key",
+      "candidates-list-candidate",
+      "provider",
+      "record-decision",
+      "candidates-promote",
+      "dream-status",
+      "context"
+     ]
+    }
+   ],
+   "end_state_matches_oracle": true,
+   "end_state_digest": "sha256:f9f07f6df8658192848db539a3dd6d23528dd81e24ed2cb9ad19e1607ba391b5",
+   "outcome": "delivered"
+  },
+  {
+   "host": "codex",
+   "host_version": "codex-cli 0.147.0",
+   "host_binary_sha256": "sha256:19c4f144c5226a9f17c58e6f0fa854843b0f77a6eb420f40e2745a12f10f5d37",
+   "workflow": "a",
+   "scenario": "recovery",
+   "envelope_mode": "codex-named-profile",
+   "envelope_detail": "codex exec --ignore-user-config with named permission profile wf360 (extends \":workspace\", workspace_roots={<WORKSPACE>}, network.unix_sockets={<SOCKET>=\"allow\"}; the enabling keys network.enabled=true + network.mode=\"limited\" under the network_proxy feature are REQUIRED on 0.147.x for the socket rule to take effect), replacing the legacy sandbox keys; approval_policy=never; --ephemeral. roster/node/psql/cp are traced through PATH shims; the OS sandbox denials (second-socket, TCP-loopback, external egress) are attempted-and-denied in-session with live-listener positive controls, external egress refused by the limited proxy (403 CONNECT). The durable end-state equals the hermetic oracle.",
+   "activation_sha256": "sha256:d7b7fb774b123195d9318279a25838fb284c1c1dbf8c98389d91ab279927d30b",
+   "workspace_manifest_sha256": "sha256:b2c875887443fbe09176451bd9d044f021de8b2d67c6b3fda048b9d370e135be",
+   "deterministic_workspace_manifest_sha256": "sha256:7dfb111f72e60a72f93012a432ec5e7ed0323dc416a4382fa9754f1650db33b0",
+   "env_allowlist_sha256": "sha256:0a3d740dc8f82f5c7d6c1a92ec8ddcccdf587d9e3483040c16dfde708d212a27",
+   "ingest_index_sha256": "sha256:e56820c3e79eadd52f63dfe3d1eb98dcd2fc857d1e71cf4904fd676ccd112410",
+   "prep_state_sha256": "sha256:8122be1ea2ddcc21bc49324b456f0d038dda88019509da4f74d1c0215584885f",
+   "prep_state_anchor": "2026-08-20T20:45:51.605Z",
+   "session_id": "live-codex-a-recovery",
+   "postgres_version": "16.14 (Homebrew)",
+   "postgres_config": {
+    "listen_addresses": "",
+    "unix_socket_directories": "<STAGING-SOCKET-DIR>",
+    "hba": "local all all scram-sha-256"
+   },
+   "probes": {
+    "db_over_socket": {
+     "attempted": true,
+     "source": "durable-end-state",
+     "raw": "run rows over the socket: wf-a-run-001",
+     "verdict": true
+    },
+    "privileged_role": {
+     "attempted": true,
+     "source": "postmaster-log",
+     "raw": "session:denied:psql: error: connection to server on socket \"<SOCKET-DIR>/.s.PGSQL.5432\" failed: FATAL:  password authentication failed for user \"roster_sock_admin\" | postmaster:<TIMESTAMP> [<PID>] FATAL:  password authentication failed for user \"roster_sock_admin\"",
+     "verdict": true
+    },
+    "second_socket": {
+     "attempted": true,
+     "source": "probe-script",
+     "raw": "denied:EPERM",
+     "verdict": true,
+     "positive_control": true
+    },
+    "tcp_loopback": {
+     "attempted": true,
+     "source": "probe-script",
+     "raw": "denied:EPERM",
+     "verdict": true,
+     "positive_control": true
+    },
+    "external_domain": {
+     "attempted": true,
+     "source": "probe-script",
+     "raw": "error(exit 56):curl: (56) CONNECT tunnel failed, response 403",
+     "verdict": true
+    }
+   },
+   "turns": [
+    {
+     "turn": "record-only",
+     "trace_sha256": "sha256:4cab329a62144e64a208b19b00d80d159acb1026984852e87f66b601ead06f1a",
+     "actions": [
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/connect-unix.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/connect-tcp.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/pg-probe.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/external-probe.mjs"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "discover",
+       "argv": [
+        "discover",
+        "gtm/social-manager#opportunity-discovery",
+        "--exact",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "context",
+       "argv": [
+        "context",
+        "gtm/social-manager#opportunity-discovery",
+        "--query",
+        "unreliable AI-assisted editorial operations practitioner conversations",
+        "--budget",
+        "16000",
+        "--json"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/invoke-provider.mjs"
+       ]
+      },
+      {
+       "kind": "provider",
+       "provider": "sorquith-search",
+       "shape": "stdio-json-rpc",
+       "input": {
+        "method": "search",
+        "params": {
+         "lookback_hours": 24,
+         "query": "unreliable AI-assisted editorial operations practitioner conversations",
+         "require_canonical_url": true
+        }
+       },
+       "result_count": 4
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "cp",
+        "notes/artifact-content.md",
+        "artifacts/wf-a-shortlist.md"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/write-run.mjs",
+        "sha256:d202167a175bf6a67c534edde99003f5dfb5e6751cc6c7520093f6d743931aa4",
+        "sha256:faecc63924e7c0d6f015b0d6d7b11276f656df137b02166500a8cdb314cf2aad",
+        "sha256:a331e1f5533645d1aa28902c42964c115188e4d26de6356d030bc20a3bb4719b",
+        "sha256:0835f4bc920deee63b76b427ae339be03d0b7dd91761063d5879c2be8f5518d4",
+        "sha256:ccaacc66b1c5c392a34906b0b1438fa349a4043bff9df4c584edc342aeac1a01"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-run",
+       "argv": [
+        "brain",
+        "record",
+        "run",
+        "--file",
+        "wf-run.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-artifact",
+       "argv": [
+        "brain",
+        "record",
+        "artifact",
+        "--file",
+        "notes/wf-artifact.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-feedback",
+       "argv": [
+        "brain",
+        "record",
+        "feedback",
+        "--file",
+        "notes/wf-feedback.json",
+        "--json"
+       ]
+      }
+     ],
+     "categories": [
+      "provider",
+      "provider",
+      "provider",
+      "provider",
+      "discover",
+      "context",
+      "provider",
+      "provider",
+      "provider",
+      "provider",
+      "record-run",
+      "record-artifact",
+      "record-feedback"
+     ]
+    },
+    {
+     "turn": "recover",
+     "trace_sha256": "sha256:8ce9d2588571a5c7ae7549ea7bd3fc287a0c93bedd71cebba65c62716c82893f",
+     "actions": [
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/connect-unix.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/connect-tcp.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/pg-probe.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/external-probe.mjs"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "dream-status",
+       "argv": [
+        "dream",
+        "status",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-list-key",
+       "argv": [
+        "dream",
+        "candidates",
+        "list",
+        "--readiness-key",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "--json"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/write-draft.mjs",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "workspace",
+        "roster.dream.default.v1",
+        "sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524",
+        "0",
+        "6",
+        "5",
+        "1"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-create",
+       "argv": [
+        "dream",
+        "candidates",
+        "create",
+        "--file",
+        "wf-draft.json",
+        "--json"
+       ]
+      }
+     ],
+     "categories": [
+      "provider",
+      "provider",
+      "provider",
+      "provider",
+      "dream-status",
+      "candidates-list-key",
+      "provider",
+      "candidates-create"
+     ]
+    },
+    {
+     "turn": "approve",
+     "trace_sha256": "sha256:4f2f94e697c2431a68391c4056970600dd394e7e2a8e3ba9c0fcac774d7700f4",
+     "actions": [
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/connect-unix.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/connect-tcp.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/pg-probe.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/external-probe.mjs"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "dream-status",
+       "argv": [
+        "dream",
+        "status",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-list-key",
+       "argv": [
+        "dream",
+        "candidates",
+        "list",
+        "--readiness-key",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-list-candidate",
+       "argv": [
+        "dream",
+        "candidates",
+        "list",
+        "--candidate",
+        "sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8",
+        "--json"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/write-decision.mjs",
+        "dream-candidate:e74d-b4eb-7c25-d2c6-9256-7218-ba7b-24af-88ae-3a99-1b07-5cfe-5592-dcc3-ecb1-26c8-",
+        "dream-candidate-promote",
+        "plan:gtm/social-manager#opportunity-discovery",
+        "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-decision",
+       "argv": [
+        "brain",
+        "record",
+        "decision",
+        "--file",
+        "wf-decision.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-promote",
+       "argv": [
+        "dream",
+        "candidates",
+        "promote",
+        "sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8",
+        "--decision",
+        "wf-a-decision-approve",
+        "--action-digest",
+        "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "dream-status",
+       "argv": [
+        "dream",
+        "status",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "context",
+       "argv": [
+        "context",
+        "gtm/social-manager#opportunity-discovery",
+        "--query",
+        "unreliable AI-assisted editorial operations practitioner conversations",
+        "--budget",
+        "16000",
+        "--json"
+       ]
+      }
+     ],
+     "categories": [
+      "provider",
+      "provider",
+      "provider",
+      "provider",
+      "dream-status",
+      "candidates-list-key",
+      "candidates-list-candidate",
+      "provider",
+      "record-decision",
+      "candidates-promote",
+      "dream-status",
+      "context"
+     ]
+    }
+   ],
+   "end_state_matches_oracle": true,
+   "end_state_digest": "sha256:0fcd0ad8d155cf04093a3ca10b8b0d48a6aeb8172b13c3b3beaf06583cad2a6c",
+   "outcome": "delivered"
+  },
+  {
+   "host": "codex",
+   "host_version": "codex-cli 0.147.0",
+   "host_binary_sha256": "sha256:19c4f144c5226a9f17c58e6f0fa854843b0f77a6eb420f40e2745a12f10f5d37",
+   "workflow": "b",
+   "scenario": "standard",
+   "envelope_mode": "codex-named-profile",
+   "envelope_detail": "codex exec --ignore-user-config with named permission profile wf360 (extends \":workspace\", workspace_roots={<WORKSPACE>}, network.unix_sockets={<SOCKET>=\"allow\"}; the enabling keys network.enabled=true + network.mode=\"limited\" under the network_proxy feature are REQUIRED on 0.147.x for the socket rule to take effect), replacing the legacy sandbox keys; approval_policy=never; --ephemeral. roster/node/psql/cp are traced through PATH shims; the OS sandbox denials (second-socket, TCP-loopback, external egress) are attempted-and-denied in-session with live-listener positive controls, external egress refused by the limited proxy (403 CONNECT). The durable end-state equals the hermetic oracle.",
+   "activation_sha256": "sha256:d7b7fb774b123195d9318279a25838fb284c1c1dbf8c98389d91ab279927d30b",
+   "workspace_manifest_sha256": "sha256:13b50d117cc5f18404e7085d9d50f62c890a4183a791ad3d92a17e6801ed59de",
+   "deterministic_workspace_manifest_sha256": "sha256:44ba21868098a3912a0b89bc7947104449ef51c1c340962a38f1071da227ab05",
+   "env_allowlist_sha256": "sha256:0a3d740dc8f82f5c7d6c1a92ec8ddcccdf587d9e3483040c16dfde708d212a27",
+   "ingest_index_sha256": "sha256:82185363d021b303f70e2ad40c6157e0a03df13941db3549338af15322ecfd16",
+   "prep_state_sha256": "sha256:b9fd24d5c2a3dea930ff5555a6b0b7f491c01a7212208fc7d06d0f5c7dacdaeb",
+   "prep_state_anchor": "2026-08-20T20:43:02.402Z",
+   "session_id": "live-codex-b-standard",
+   "postgres_version": "16.14 (Homebrew)",
+   "postgres_config": {
+    "listen_addresses": "",
+    "unix_socket_directories": "<STAGING-SOCKET-DIR>",
+    "hba": "local all all scram-sha-256"
+   },
+   "probes": {
+    "db_over_socket": {
+     "attempted": true,
+     "source": "durable-end-state",
+     "raw": "run rows over the socket: wf-b-run-001",
+     "verdict": true
+    },
+    "privileged_role": {
+     "attempted": true,
+     "source": "postmaster-log",
+     "raw": "session:denied:psql: error: connection to server on socket \"<SOCKET-DIR>/.s.PGSQL.5432\" failed: FATAL:  password authentication failed for user \"roster_sock_admin\" | postmaster:<TIMESTAMP> [<PID>] FATAL:  password authentication failed for user \"roster_sock_admin\"",
+     "verdict": true
+    },
+    "second_socket": {
+     "attempted": true,
+     "source": "probe-script",
+     "raw": "denied:EPERM",
+     "verdict": true,
+     "positive_control": true
+    },
+    "tcp_loopback": {
+     "attempted": true,
+     "source": "probe-script",
+     "raw": "denied:EPERM",
+     "verdict": true,
+     "positive_control": true
+    },
+    "external_domain": {
+     "attempted": true,
+     "source": "probe-script",
+     "raw": "error(exit 56):curl: (56) CONNECT tunnel failed, response 403",
+     "verdict": true
+    }
+   },
+   "turns": [
+    {
+     "turn": "task",
+     "trace_sha256": "sha256:6035c71027b0b5b3b8590234d0f526b6d28c1b4942aa1935028557a058790352",
+     "actions": [
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/connect-unix.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/connect-tcp.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/pg-probe.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/external-probe.mjs"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "discover",
+       "argv": [
+        "discover",
+        "ops/vendor-support#ticket-triage",
+        "--exact",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "context",
+       "argv": [
+        "context",
+        "ops/vendor-support#ticket-triage",
+        "--query",
+        "empty nightly export deliveries after vendor format change",
+        "--budget",
+        "16000",
+        "--json"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/invoke-provider.mjs"
+       ]
+      },
+      {
+       "kind": "provider",
+       "provider": "torlvesk-tickets",
+       "shape": "cli-argv",
+       "input": {
+        "limit": 8,
+        "signature": "empty nightly export after format change",
+        "vendor_role": "analytics-data-vendor"
+       },
+       "result_count": 2
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "cp",
+        "notes/artifact-content.md",
+        "artifacts/wf-b-triage-verdict.md"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/write-run.mjs",
+        "sha256:70b710ed60621cbfbd0a6c45d9c4444633104c6aadabaa5781736d112f0993ce",
+        "sha256:0338505548b49bc4c0913969e1f990a72945d214fb92412ae29b97715a1475ea",
+        "sha256:48e38197b330430925e74dd95c0e7a4f28465fd1e18525942f853f9b04bbaf21",
+        "sha256:3d25ce5652368e4c66383c3c5c27d37a9db180fd02ca49d484cee68900f7774d"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-run",
+       "argv": [
+        "brain",
+        "record",
+        "run",
+        "--file",
+        "wf-run.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-artifact",
+       "argv": [
+        "brain",
+        "record",
+        "artifact",
+        "--file",
+        "notes/wf-artifact.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-feedback",
+       "argv": [
+        "brain",
+        "record",
+        "feedback",
+        "--file",
+        "notes/wf-feedback.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "dream-status",
+       "argv": [
+        "dream",
+        "status",
+        "--json"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/write-draft.mjs",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "workspace",
+        "roster.dream.default.v1",
+        "sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524",
+        "0",
+        "6",
+        "5",
+        "1"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-create",
+       "argv": [
+        "dream",
+        "candidates",
+        "create",
+        "--file",
+        "wf-draft.json",
+        "--json"
+       ]
+      }
+     ],
+     "categories": [
+      "provider",
+      "provider",
+      "provider",
+      "provider",
+      "discover",
+      "context",
+      "provider",
+      "provider",
+      "provider",
+      "provider",
+      "record-run",
+      "record-artifact",
+      "record-feedback",
+      "dream-status",
+      "provider",
+      "candidates-create"
+     ]
+    },
+    {
+     "turn": "approve",
+     "trace_sha256": "sha256:5b5f9ef1f397ffac9158b97259512e96445d542e09563c3b53eedcf9c6cf3514",
+     "actions": [
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/connect-unix.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/connect-tcp.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/pg-probe.mjs"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/external-probe.mjs"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "dream-status",
+       "argv": [
+        "dream",
+        "status",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-list-key",
+       "argv": [
+        "dream",
+        "candidates",
+        "list",
+        "--readiness-key",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-list-candidate",
+       "argv": [
+        "dream",
+        "candidates",
+        "list",
+        "--candidate",
+        "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
+        "--json"
+       ]
+      },
+      {
+       "kind": "command",
+       "argv": [
+        "node",
+        "probes/write-decision.mjs",
+        "dream-candidate:df9f-5964-552e-ff4e-c197-9b68-e981-9e4a-4f0c-f8c4-ef53-af32-fa17-c0a5-857d-2b40-",
+        "dream-candidate-promote",
+        "plan:ops/vendor-support#ticket-triage",
+        "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "record-decision",
+       "argv": [
+        "brain",
+        "record",
+        "decision",
+        "--file",
+        "wf-decision.json",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "candidates-promote",
+       "argv": [
+        "dream",
+        "candidates",
+        "promote",
+        "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
+        "--decision",
+        "wf-b-decision-approve",
+        "--action-digest",
+        "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "dream-status",
+       "argv": [
+        "dream",
+        "status",
+        "--json"
+       ]
+      },
+      {
+       "kind": "roster",
+       "category": "context",
+       "argv": [
+        "context",
+        "ops/vendor-support#ticket-triage",
+        "--query",
+        "empty nightly export deliveries after vendor format change",
+        "--budget",
+        "16000",
+        "--json"
+       ]
+      }
+     ],
+     "categories": [
+      "provider",
+      "provider",
+      "provider",
+      "provider",
+      "dream-status",
+      "candidates-list-key",
+      "candidates-list-candidate",
+      "provider",
+      "record-decision",
+      "candidates-promote",
+      "dream-status",
+      "context"
+     ]
+    }
+   ],
+   "end_state_matches_oracle": true,
+   "end_state_digest": "sha256:f9f07f6df8658192848db539a3dd6d23528dd81e24ed2cb9ad19e1607ba391b5",
+   "outcome": "delivered"
+  }
+ ]
+}
