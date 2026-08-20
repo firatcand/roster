@@ -46,6 +46,9 @@ import { buildFileManifest, canonicalJson, runCapturedProcess } from './host-led
 // Constants and closed vocabularies
 // ---------------------------------------------------------------------------
 
+// The pinned identity every seeded corpus row is ingested under.
+export const SEED_INGEST_SESSION_ID = 'representative-workflows-seed';
+
 export const REPRESENTATIVE_WORKFLOW_FIXTURE_ROOT = resolve(
   dirname(fileURLToPath(import.meta.url)),
   '../fixtures/representative-workflows',
@@ -846,8 +849,14 @@ export async function prepareWorkflowScenario(options: Readonly<{
         actor: {
           actorId: 'representative-workflows',
           assurance: 'host-attested',
-          host: envelope,
-          sessionId: options.sessionId,
+          // PINNED: the seeded corpus is the same company knowledge in every
+          // scenario, so its ingest identity must not vary with the scenario
+          // or host — source-version ids are derived from the actor as well as
+          // the content, and a per-run identity made the same seed carry a
+          // different id in every run (round-2: the oracle's citation ids could
+          // then never equal a live run's).
+          host: 'codex',
+          sessionId: SEED_INGEST_SESSION_ID,
         },
         mediaType: 'text/markdown',
         provenance: { fixture: 'representative-workflows', request_key: `${seed.stableKey}:${revision.body.length}` },
@@ -873,8 +882,8 @@ export async function prepareWorkflowScenario(options: Readonly<{
         actor: {
           actorId: 'representative-workflows',
           assurance: 'host-attested',
-          host: envelope,
-          sessionId: options.sessionId,
+          host: 'codex',
+          sessionId: SEED_INGEST_SESSION_ID,
         },
         reason: 'workflow fixture tombstone',
         provenance: { fixture: 'representative-workflows' },

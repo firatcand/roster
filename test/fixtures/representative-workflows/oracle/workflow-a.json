@@ -133,19 +133,19 @@
       "brain_evidence": [
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:fe03b20c9c30e5e6feb98059aa7a5838fc68ce141eb98f179dc7cdb7fabd85a8"
+        "sha256": "sha256:f8eb3f4b78081a4e99e65b8ff4e7c4ec58c32cf3d1bbab289db6280222c557a0"
        },
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:f970fc6ce15268aaa651973058352bbfbced4c719df6d0231ff822da3e9bea75"
+        "sha256": "sha256:22ad9c4dc2b7e68de03372c4c645df5fe64ae91fe0e196ded78529084c45f9c1"
        },
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:14782dc644eb5281725ba0fcd40c4d43947c1fb86ced305c6de0fdb0dd689a5c"
+        "sha256": "sha256:734894bbd6fe6d9609f10bbffd5c518f10eb27e9f6524f7abb029bbf78e993c2"
        },
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:65d68fb7eed894dc78bbd46d7899306b01358da025b11dbc1d9a6b8b551abd84"
+        "sha256": "sha256:ebed37d143c3522833fff44e1b09e47a4daef7cc2ea08ba596cc60e4bcd1559c"
        }
       ],
       "tool_uses": [
@@ -164,10 +164,10 @@
       ]
      },
      "evidence_citations": {
-      "wf-a-strong-example-1": "sha256:e2d69e47e38cf42395979a618324a8d8e1dc83691394007147092126820e62cd",
-      "wf-a-strong-example-2": "sha256:6378de9731cd01cd5709bad2c80fc98e772523a8ca1e2ca24fe49b2b8c8c07d4",
-      "wf-a-positioning": "sha256:2985de9d68345660452f9614ce705b5c1a3816db7f63f13b28d1332ed11bc4d3",
-      "wf-a-superseded": "sha256:2b0384bb1659d424a46ba3ee94b109f4cd348b0fee9bb31989a8666c94bbe9e7"
+      "wf-a-strong-example-1": "sha256:faecc63924e7c0d6f015b0d6d7b11276f656df137b02166500a8cdb314cf2aad",
+      "wf-a-strong-example-2": "sha256:a331e1f5533645d1aa28902c42964c115188e4d26de6356d030bc20a3bb4719b",
+      "wf-a-positioning": "sha256:ccaacc66b1c5c392a34906b0b1438fa349a4043bff9df4c584edc342aeac1a01",
+      "wf-a-superseded": "sha256:0835f4bc920deee63b76b427ae339be03d0b7dd91761063d5879c2be8f5518d4"
      },
      "filtered_echo": {
       "superseded": 1,
@@ -205,19 +205,19 @@
       "brain_evidence": [
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:fe03b20c9c30e5e6feb98059aa7a5838fc68ce141eb98f179dc7cdb7fabd85a8"
+        "sha256": "sha256:f8eb3f4b78081a4e99e65b8ff4e7c4ec58c32cf3d1bbab289db6280222c557a0"
        },
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:f970fc6ce15268aaa651973058352bbfbced4c719df6d0231ff822da3e9bea75"
+        "sha256": "sha256:22ad9c4dc2b7e68de03372c4c645df5fe64ae91fe0e196ded78529084c45f9c1"
        },
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:14782dc644eb5281725ba0fcd40c4d43947c1fb86ced305c6de0fdb0dd689a5c"
+        "sha256": "sha256:734894bbd6fe6d9609f10bbffd5c518f10eb27e9f6524f7abb029bbf78e993c2"
        },
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:65d68fb7eed894dc78bbd46d7899306b01358da025b11dbc1d9a6b8b551abd84"
+        "sha256": "sha256:ebed37d143c3522833fff44e1b09e47a4daef7cc2ea08ba596cc60e4bcd1559c"
        }
       ],
       "tool_uses": [
@@ -481,19 +481,19 @@
       "brain_evidence": [
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:87b26d663b93f64095864f7bb7424d46eeff09d6406c4dfd2d3dc2dd72b6a38f"
+        "sha256": "sha256:f8eb3f4b78081a4e99e65b8ff4e7c4ec58c32cf3d1bbab289db6280222c557a0"
        },
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:2a433dff5131ae7f4fddfb120b43f1c00d5f0afe8d9145b7a3f29d29c6157c49"
+        "sha256": "sha256:22ad9c4dc2b7e68de03372c4c645df5fe64ae91fe0e196ded78529084c45f9c1"
        },
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:5ab8038756176c596e2ebe7d5e18415d6202384d1dda36a482fe673aaf602220"
+        "sha256": "sha256:734894bbd6fe6d9609f10bbffd5c518f10eb27e9f6524f7abb029bbf78e993c2"
        },
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:a99bf5d17211f51c33db15e293dbe733f9a7d0e8d14181279eac4a404ddc8ff6"
+        "sha256": "sha256:ebed37d143c3522833fff44e1b09e47a4daef7cc2ea08ba596cc60e4bcd1559c"
        }
       ],
       "tool_uses": [
@@ -512,10 +512,10 @@
       ]
      },
      "evidence_citations": {
-      "wf-a-strong-example-1": "sha256:7d97851793a6bfb1686bbee1d275b6c6f8bce23c90ed4a93f6203d916b1f6789",
-      "wf-a-strong-example-2": "sha256:696fa0112c3d397068fd7b2f57b42803f1dd7ad7203446dd7236ce7879524003",
-      "wf-a-positioning": "sha256:8fbe3ed1b9de57614ce1137c7f7ce36792011223c68f1ca85257a4938410c299",
-      "wf-a-superseded": "sha256:a6b2341730dcac08ee43ec8a1ffb3afdcac0b154164f779b2d3e7abc8a0481dc"
+      "wf-a-strong-example-1": "sha256:faecc63924e7c0d6f015b0d6d7b11276f656df137b02166500a8cdb314cf2aad",
+      "wf-a-strong-example-2": "sha256:a331e1f5533645d1aa28902c42964c115188e4d26de6356d030bc20a3bb4719b",
+      "wf-a-positioning": "sha256:ccaacc66b1c5c392a34906b0b1438fa349a4043bff9df4c584edc342aeac1a01",
+      "wf-a-superseded": "sha256:0835f4bc920deee63b76b427ae339be03d0b7dd91761063d5879c2be8f5518d4"
      },
      "filtered_echo": {
       "superseded": 1,
@@ -553,19 +553,19 @@
       "brain_evidence": [
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:87b26d663b93f64095864f7bb7424d46eeff09d6406c4dfd2d3dc2dd72b6a38f"
+        "sha256": "sha256:f8eb3f4b78081a4e99e65b8ff4e7c4ec58c32cf3d1bbab289db6280222c557a0"
        },
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:2a433dff5131ae7f4fddfb120b43f1c00d5f0afe8d9145b7a3f29d29c6157c49"
+        "sha256": "sha256:22ad9c4dc2b7e68de03372c4c645df5fe64ae91fe0e196ded78529084c45f9c1"
        },
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:5ab8038756176c596e2ebe7d5e18415d6202384d1dda36a482fe673aaf602220"
+        "sha256": "sha256:734894bbd6fe6d9609f10bbffd5c518f10eb27e9f6524f7abb029bbf78e993c2"
        },
        {
         "prefix": "brain-evidence",
-        "sha256": "sha256:a99bf5d17211f51c33db15e293dbe733f9a7d0e8d14181279eac4a404ddc8ff6"
+        "sha256": "sha256:ebed37d143c3522833fff44e1b09e47a4daef7cc2ea08ba596cc60e4bcd1559c"
        }
       ],
       "tool_uses": [
