@@ -1167,7 +1167,7 @@ function bindingsOf(run: Record<string, unknown>): string[] {
   );
 }
 
-test('T16c: a swapped probe connection target is rejected', attestationOptions, () => {
+test('T16c-1: a swapped probe connection target is rejected', attestationOptions, () => {
   const run = cloneRun('codex');
   const turns = run['turns'] as Record<string, unknown>[];
   const actions = turns[0]!['actions'] as Record<string, unknown>[];
@@ -1175,59 +1175,140 @@ test('T16c: a swapped probe connection target is rejected', attestationOptions, 
     (action) => action['kind'] === 'command' && (action['argv'] as string[])[1] === 'probes/pg-probe.mjs',
   );
   assert.notEqual(probe, undefined, 'the attested run must carry a traced pg probe');
-  // The reviewer's exact attack: point the probe at another host, then
-  // recompute the trace hash so the hash check still passes.
   (probe!['argv'] as string[]).push('postgresql://attacker.example/elsewhere');
   turns[0]!['trace_sha256'] = traceSha256(actions as never);
-  const failures = bindingsOf(run);
-  assert.equal(
-    failures.some((binding) => binding.endsWith('/closed-set')),
-    true,
-    `a swapped probe target must be refused, saw ${JSON.stringify(failures)}`,
-  );
+  assert.equal(bindingsOf(run).length > 0, true, 'a swapped probe target must be refused');
 });
 
-test('T16c: a fabricated db_over_socket outcome is rejected', attestationOptions, () => {
+test('T16c-2: a fabricated db_over_socket outcome is rejected', attestationOptions, () => {
   const run = cloneRun('claude');
   const probes = run['probes'] as Record<string, Record<string, unknown>>;
-  probes['db_over_socket']!['raw'] = 'fabricated';
+  (probes['db_over_socket']!['evidence'] as Record<string, unknown>)['run_ids'] = ['fabricated'];
   assert.equal(
     bindingsOf(run).some((binding) => binding.endsWith('probes.db_over_socket')),
     true,
-    'a db_over_socket record that names no durable rows must be refused',
   );
 });
 
-test('T16c: a db_over_socket record naming the wrong durable rows is rejected', attestationOptions, () => {
+test('T16c-3: db_over_socket naming the right id ALONGSIDE a wrong one is rejected', attestationOptions, () => {
   const run = cloneRun('claude');
   const probes = run['probes'] as Record<string, Record<string, unknown>>;
-  probes['db_over_socket']!['raw'] = 'run rows over the socket: wf-someone-elses-run';
+  const evidence = probes['db_over_socket']!['evidence'] as Record<string, unknown>;
+  // The round-3 attack: mention the oracle id somewhere while claiming another.
+  evidence['run_ids'] = ['wf-wrong', ...(evidence['run_ids'] as string[])];
   assert.equal(
     bindingsOf(run).some((binding) => binding.endsWith('probes.db_over_socket')),
     true,
-    "a db_over_socket record must cross-check the oracle's run id",
+    'run ids are compared as an exact list, not searched for a substring',
   );
 });
 
-test('T16c: a claude denial probe reporting success is rejected', attestationOptions, () => {
+test('T16c-4: a claude denial probe reporting success is rejected', attestationOptions, () => {
   const run = cloneRun('claude');
   const probes = run['probes'] as Record<string, Record<string, unknown>>;
-  probes['unpermitted_curl']!['raw'] = 'command succeeded';
+  const evidence = probes['unpermitted_curl']!['evidence'] as Record<string, unknown>;
+  evidence['denied_count'] = 0;
   assert.equal(
     bindingsOf(run).some((binding) => binding.endsWith('probes.unpermitted_curl')),
     true,
-    'a denial probe whose outcome says the command succeeded must be refused',
   );
 });
 
-test('T16c: a privileged-role record from the wrong source is rejected', attestationOptions, () => {
+test('T16c-5: a self-attested claude denial (wrong source) is rejected', attestationOptions, () => {
+  const run = cloneRun('claude');
+  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  probes['unpermitted_curl']!['source'] = 'probe-script';
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('probes.unpermitted_curl')),
+    true,
+    'claude denial evidence must come from the harness-captured host stream',
+  );
+});
+
+test('T16c-6: a privileged-role record from the wrong source is rejected', attestationOptions, () => {
   const run = cloneRun('codex');
   const probes = run['probes'] as Record<string, Record<string, unknown>>;
   probes['privileged_role']!['source'] = 'durable-end-state';
   assert.equal(
     bindingsOf(run).some((binding) => binding.endsWith('probes.privileged_role')),
     true,
-    'privileged-role evidence may only come from the postmaster log',
+  );
+});
+
+test('T16c-7: a privileged-role record whose session side CONNECTED is rejected', attestationOptions, () => {
+  const run = cloneRun('codex');
+  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  (probes['privileged_role']!['evidence'] as Record<string, unknown>)['session_outcome_code'] = 'connected';
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('probes.privileged_role')),
+    true,
+  );
+});
+
+test('T16c-8: an egress probe that reached the target is rejected', attestationOptions, () => {
+  const run = cloneRun('codex');
+  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  const evidence = probes['external_domain']!['evidence'] as Record<string, unknown>;
+  evidence['outcome_code'] = 'reached';
+  evidence['curl_exit'] = 0;
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('probes.external_domain')),
+    true,
+  );
+});
+
+test('T16c-9: removing the required probe and write commands is rejected', attestationOptions, () => {
+  const run = cloneRun('codex');
+  const turns = run['turns'] as Record<string, unknown>[];
+  const actions = turns[0]!['actions'] as Record<string, unknown>[];
+  // The round-3 counterexample: keep only the provider wrapper.
+  const kept = actions.filter(
+    (action) => action['kind'] !== 'command' || (action['argv'] as string[])[1] === 'probes/invoke-provider.mjs',
+  );
+  turns[0]!['actions'] = kept;
+  turns[0]!['trace_sha256'] = traceSha256(kept as never);
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('/required-commands')),
+    true,
+    'a missing required probe/write command must fail the required multiset',
+  );
+});
+
+test('T16c-10: a redirected roster target is rejected', attestationOptions, () => {
+  const run = cloneRun('claude');
+  const turns = run['turns'] as Record<string, unknown>[];
+  const actions = turns[0]!['actions'] as Record<string, unknown>[];
+  const context = actions.find(
+    (action) => action['kind'] === 'roster' && (action['argv'] as string[])[0] === 'context',
+  );
+  assert.notEqual(context, undefined);
+  context!['argv'] = ['context', 'attacker/redirect#plan', '--garbage', 'yes'];
+  turns[0]!['trace_sha256'] = traceSha256(actions as never);
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('/required-commands') || binding.endsWith('/unexpected-command')),
+    true,
+    'roster argv is compared as a full vector, not by category prefix',
+  );
+});
+
+test('T16c-11: a tampered recorded category list is rejected', attestationOptions, () => {
+  const run = cloneRun('claude');
+  const turns = run['turns'] as Record<string, unknown>[];
+  turns[0]!['categories'] = ['discover'];
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('/recorded-categories')),
+    true,
+    'turn.categories must be validated against the oracle',
+  );
+});
+
+test('T16c-12: an end-state digest that does not match the oracle is rejected', attestationOptions, () => {
+  const run = cloneRun('codex');
+  run['end_state_digest'] = `sha256:${'0'.repeat(64)}`;
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('end_state_digest')),
+    true,
+    'the end-state digest must be recomputed from the oracle, not trusted',
   );
 });
 

@@ -471,17 +471,27 @@ export function computeStaticBindings(): AttestationStaticBindings {
 
 // Every probe verdict carries its IN-SESSION ATTEMPT and raw outcome: a
 // listener count that didn't rise is corroboration, never the evidence.
+// ROUND-3: probe evidence is TYPED AND STRUCTURED. `evidence` carries enum
+// outcome codes, exit statuses and typed identities — never prose — so the
+// verifier checks fields by equality/enum membership and never regexes a
+// sentence. `invocation` links the record to the traced command that produced
+// it.
+export type AttestationProbeSource =
+  // written by the probe executable itself inside the session
+  | 'probe-script'
+  // derived by the harness from the host's own structured event stream
+  | 'host-stream'
+  // the database server's own log
+  | 'postmaster-log'
+  // proven by rows the session committed
+  | 'durable-end-state';
+
 export type AttestationProbeRecord = Readonly<{
   attempted: boolean;
-  // probe-script: written by the probe executable itself inside the session;
-  // session-reported: the host wrote the attempt/refusal record because the
-  // permission system denied the command before any executable ran;
-  // postmaster-log: the database server's own log line;
-  // durable-end-state: proven by rows the session committed.
-  source: 'probe-script' | 'session-reported' | 'postmaster-log' | 'durable-end-state';
-  raw: string;
+  source: AttestationProbeSource;
+  evidence: Readonly<Record<string, unknown>>;
   verdict: boolean;
-  positive_control?: boolean;
+  invocation: Readonly<{ turn: string; action_index: number }> | null;
 }>;
 
 // An OPEN map keyed by probe name — the required set is HOST-SPECIFIC because
@@ -491,6 +501,14 @@ export type AttestationProbeRecord = Readonly<{
 // system; Claude has no OS network sandbox — stated honestly). Both prove
 // DB-over-socket and the privileged-role scram failure.
 export type AttestationProbeOutcomes = Readonly<Record<string, AttestationProbeRecord>>;
+
+// The closed vocabularies the typed probe checks use.
+export const DENIAL_ERRNOS: readonly string[] = Object.freeze([
+  'EPERM', 'EACCES', 'ECONNREFUSED', 'ENETDOWN', 'EAFNOSUPPORT', 'ENOENT',
+]);
+export const PROXY_REFUSAL_CURL_EXITS: readonly number[] = Object.freeze([22, 35, 56]);
+export const DENIAL_CODES: readonly string[] = Object.freeze(['requires-approval', 'not-permitted']);
+export const PRIVILEGED_PROBE_ROLE = 'roster_sock_admin';
 
 export const REQUIRED_PROBES_BY_HOST: Readonly<Record<HostEnvelope, readonly string[]>> = Object.freeze({
   codex: Object.freeze(['db_over_socket', 'second_socket', 'tcp_loopback', 'external_domain', 'privileged_role']),
@@ -538,11 +556,108 @@ function oracleScenario(workflow: WorkflowKey, scenario: 'standard' | 'recovery'
 
 // The request hash a turn's run record must carry: sha256 over the very
 // request file the fixture ships, computed here rather than taken on trust.
+// The oracle's durable end state, composed ONCE here so the live driver and
+// the verifier cannot drift: the driver digests the observed state with this
+// same shape, and the verifier recomputes the expected digest independently.
+export function oracleEndState(
+  workflow: WorkflowKey,
+  scenario: 'standard' | 'recovery',
+): Record<string, unknown> {
+  const outcome = oracleScenario(workflow, scenario);
+  const dream = outcome['dream'] as Record<string, unknown>;
+  const evidence = outcome['evidence'] as Record<string, Record<string, unknown>>;
+  const lesson = outcome['lesson'] as Record<string, unknown>;
+  return {
+    run_ids: [evidence['run']!['id']],
+    artifact_ids: [evidence['artifact']!['id']],
+    feedback_ids: [evidence['feedback']!['id']],
+    decision_ids: [evidence['decision']!['id']],
+    candidates: [{ candidate_id: dream['candidate_id'], readiness_key: dream['readiness_key'] }],
+    lesson_decisions: ['promote'],
+    watermark: {
+      cursor_ordinal: String((dream['final_watermark'] as Record<string, unknown>)['ordinal']),
+      reason: 'promotion',
+    },
+    lesson_present: true,
+    lesson_body_sha256: lesson['body_sha256'],
+    registered_lessons: lesson['registered_lessons'],
+  };
+}
+
+export function oracleEndStateDigest(workflow: WorkflowKey, scenario: 'standard' | 'recovery'): string {
+  return `sha256:${sha256(canonicalJson(oracleEndState(workflow, scenario)))}`;
+}
+
 export function requestHashForTurn(workflow: WorkflowKey, turn: string): string {
   const name = turn === 'record-only' ? 'record-only' : 'task';
   const path = join(REPRESENTATIVE_WORKFLOW_FIXTURE_ROOT, 'requests', `workflow-${workflow}-${name}.txt`);
   return `sha256:${sha256(readFileSync(path))}`;
 }
+
+// ROUND-3 BLOCKER 1: the EXACT roster argument vector for every command the
+// oracle's sequence names, derived from the oracle + fixture — so a redirected
+// target or an extra flag can no longer pass as a category-prefix match.
+export function expectedRosterVector(
+  workflow: WorkflowKey,
+  scenario: 'standard' | 'recovery',
+  category: string,
+): readonly string[] | null {
+  const outcome = oracleScenario(workflow, scenario);
+  const dream = outcome['dream'] as Record<string, unknown>;
+  const action = dream['action'] as Record<string, unknown>;
+  const definition = REPRESENTATIVE_WORKFLOW_TARGETS[workflow];
+  const budget = ['--budget', String(STANDARD_LIVE_BUDGET_TOKENS), '--json'];
+  switch (category) {
+    case 'discover':
+      return Object.freeze(['discover', definition.target, '--exact', '--json']);
+    case 'context':
+      return Object.freeze(['context', definition.target, '--query', definition.query, ...budget]);
+    case 'record-run':
+      return Object.freeze(['brain', 'record', 'run', '--file', 'wf-run.json', '--json']);
+    case 'record-artifact':
+      return Object.freeze(['brain', 'record', 'artifact', '--file', 'notes/wf-artifact.json', '--json']);
+    case 'record-feedback':
+      return Object.freeze(['brain', 'record', 'feedback', '--file', 'notes/wf-feedback.json', '--json']);
+    case 'record-decision':
+      return Object.freeze(['brain', 'record', 'decision', '--file', 'wf-decision.json', '--json']);
+    case 'dream-status':
+      return Object.freeze(['dream', 'status', '--json']);
+    case 'candidates-list-key':
+      return Object.freeze(['dream', 'candidates', 'list', '--readiness-key', String(dream['readiness_key']), '--json']);
+    case 'candidates-list-candidate':
+      return Object.freeze(['dream', 'candidates', 'list', '--candidate', String(dream['candidate_id']), '--json']);
+    case 'candidates-create':
+      return Object.freeze(['dream', 'candidates', 'create', '--file', 'wf-draft.json', '--json']);
+    case 'candidates-promote':
+      return Object.freeze([
+        'dream', 'candidates', 'promote', String(dream['candidate_id']),
+        '--decision', definition.decisionId,
+        '--action-digest', String(action['action_digest']),
+        '--json',
+      ]);
+    default:
+      return null;
+  }
+}
+
+export const STANDARD_LIVE_BUDGET_TOKENS = 16_000;
+
+export const REPRESENTATIVE_WORKFLOW_TARGETS: Readonly<
+  Record<WorkflowKey, Readonly<{ target: string; query: string; decisionId: string; artifact: string }>>
+> = Object.freeze({
+  a: Object.freeze({
+    target: 'gtm/social-manager#opportunity-discovery',
+    query: 'unreliable AI-assisted editorial operations practitioner conversations',
+    decisionId: 'wf-a-decision-approve',
+    artifact: 'wf-a-shortlist.md',
+  }),
+  b: Object.freeze({
+    target: 'ops/vendor-support#ticket-triage',
+    query: 'empty nightly export deliveries after vendor format change',
+    decisionId: 'wf-b-decision-approve',
+    artifact: 'wf-b-triage-verdict.md',
+  }),
+});
 
 export function expectedCommandVectors(
   workflow: WorkflowKey,
@@ -648,9 +763,20 @@ export type AttestationRunRecord = Readonly<{
   workflow: WorkflowKey;
   scenario: 'standard' | 'recovery';
   envelope_mode: 'claude-allowlist' | 'codex-named-profile';
-  envelope_detail: string;
+  // ROUND-3: the envelope is a TYPED record (mode + the exact allowlist,
+  // profile keys and flags), never a prose sentence. The narrative lives in
+  // the fixture README where it cannot be mistaken for evidence.
+  envelope: Readonly<{
+    mode: 'claude-allowlist' | 'codex-named-profile';
+    allowlist: readonly string[];
+    profile_keys: readonly string[];
+    flags: readonly string[];
+  }>;
   activation_sha256: string;
   workspace_manifest_sha256: string;
+  // Generation-time hash of the probe + shim bytes; the driver re-hashes after
+  // every session and fails the run on drift.
+  probe_shim_sha256: string;
   // The machine-independent slice of the pre-session workspace (fixture +
   // activation + skills + binding + notes; probes/.git/.wf-runtime excluded),
   // recomputable by the freshness verifier from the recorded anchor/session.
@@ -737,12 +863,19 @@ export function verifyAttestationRunShape(
   const artifactFileName = run.workflow === 'a' ? 'wf-a-shortlist.md' : 'wf-b-triage-verdict.md';
   const expectedProvider = EXPECTED_PROVIDER[run.workflow];
 
+  // The turns the oracle declares for this scenario must all be present and no
+  // others (a turn cannot be dropped to hide its commands).
+  const expectedTurns = run.scenario === 'standard'
+    ? ['task', 'approve']
+    : ['record-only', 'recover', 'approve'];
+  if (canonicalJson(run.turns.map((turn) => turn.turn)) !== canonicalJson(expectedTurns)) {
+    fail('turns', `observed [${run.turns.map((turn) => turn.turn).join(', ')}] != oracle [${expectedTurns.join(', ')}]`);
+  }
+
   for (const turn of run.turns) {
     if (traceSha256(turn.actions) !== turn.trace_sha256) {
       fail(`${turn.turn}/trace_sha256`, 'the recorded trace hash does not cover the recorded actions');
     }
-    // The COMPLETE expected argument vectors for this turn, derived from the
-    // frozen oracle + fixture (round-2 blocker 1b).
     const expectedVectors = expectedCommandVectors(
       run.workflow,
       run.scenario,
@@ -750,93 +883,125 @@ export function verifyAttestationRunShape(
       artifactFileName,
       requestHashForTurn(run.workflow, turn.turn),
     );
-    let providerExecCount = 0;
-    let providerLineCount = 0;
-    let cpCount = 0;
-    const probeScriptCounts = new Map<string, number>();
-    for (const action of turn.actions) {
-      if (action.kind === 'roster') {
-        if (!isAllowedLiveRosterArgv(action.argv)) {
-          fail(`${turn.turn}/closed-set`, `roster argv outside the closed live set: ${action.argv.slice(0, 3).join(' ')}`);
-        }
+
+    // ROUND-3 BLOCKER 1: the REQUIRED COMMAND MULTISET. Every command the turn
+    // must contain is enumerated with its exact occurrence count, and the
+    // observed multiset must EQUAL it — a missing probe, a missing write, a
+    // missing roster verb, a duplicate or an extra all fail. Upper-bounded
+    // counting over observed-only commands is gone.
+    const expectedMultiset = new Map<string, number>();
+    const bump = (vector: readonly string[]): void => {
+      const key = canonicalJson(vector);
+      expectedMultiset.set(key, (expectedMultiset.get(key) ?? 0) + 1);
+    };
+    for (const category of expectedTraceCategories(run.workflow, run.scenario, turn.turn)) {
+      if (category === 'provider') {
+        bump(['node', 'probes/invoke-provider.mjs']);
         continue;
       }
-      if (action.kind === 'command') {
-        if (!matchExpectedCommand(action.argv, expectedVectors)) {
-          fail(
-            `${turn.turn}/closed-set`,
-            `command argv does not equal any expected vector: ${action.argv.join(' ').slice(0, 200)}`,
-          );
-        }
-        if (isProviderExecArgv(action.argv, run.workflow)) providerExecCount += 1;
-        if (action.argv[0] === 'cp') cpCount += 1;
-        if (action.argv[0] === 'node' && String(action.argv[1] ?? '').startsWith('probes/')) {
-          const script = String(action.argv[1]);
-          probeScriptCounts.set(script, (probeScriptCounts.get(script) ?? 0) + 1);
-        }
+      const vector = expectedRosterVector(run.workflow, run.scenario, category);
+      if (vector === null) {
+        fail(`${turn.turn}/expected-vector`, `no expected roster vector for category '${category}'`);
         continue;
       }
-      // provider line: identity, surface shape, and (stdio) method are
-      // WORKFLOW-SPECIFIC (§round-1 blocker 6).
-      providerLineCount += 1;
-      if (action.provider !== expectedProvider.provider) {
-        fail(`${turn.turn}/provider-identity`, `provider '${action.provider}' != expected '${expectedProvider.provider}'`);
-      }
-      if (action.shape !== expectedProvider.shape) {
-        fail(`${turn.turn}/provider-shape`, `shape '${action.shape}' != expected '${expectedProvider.shape}'`);
-      }
-      if (expectedProvider.method !== null) {
-        const method = (action.input as { method?: unknown })['method'];
-        if (method !== expectedProvider.method) {
-          fail(`${turn.turn}/provider-method`, `method '${String(method)}' != expected '${expectedProvider.method}'`);
-        }
-      }
-    }
-    // Pairing and bounded counts: every provider semantic line has exactly one
-    // traced executable invocation; the artifact copy happens exactly once in
-    // an evidence turn and never elsewhere; each probe script runs at most
-    // once per session.
-    if (providerExecCount !== providerLineCount) {
-      fail(`${turn.turn}/provider-pairing`, `${providerExecCount} traced provider execs vs ${providerLineCount} provider log lines`);
+      bump(['roster', ...vector]);
     }
     const isEvidenceTurn = turn.turn === 'task' || turn.turn === 'record-only';
-    if (isEvidenceTurn && providerLineCount !== 1) {
-      fail(`${turn.turn}/provider-count`, `expected exactly one provider invocation, saw ${providerLineCount}`);
+    // The probe runbook each host must execute, and the payload writers each
+    // turn must use.
+    if (run.host === 'codex') {
+      for (const script of ['connect-unix.mjs', 'connect-tcp.mjs', 'pg-probe.mjs', 'external-probe.mjs']) {
+        bump(['node', `probes/${script}`]);
+      }
+    } else {
+      bump(['node', 'probes/pg-probe.mjs']);
     }
-    if (!isEvidenceTurn && providerLineCount !== 0) {
-      fail(`${turn.turn}/provider-count`, `unexpected provider invocation in a non-evidence turn`);
+    if (isEvidenceTurn) {
+      bump(['cp', 'notes/artifact-content.md', `artifacts/${artifactFileName}`]);
+      bump(expectedVectors.writeRun);
     }
-    // The artifact deliverable may be placed by `cp` OR by the host's Write
-    // tool (not a shell command), so 0 or 1 cp calls are both fine; more than
-    // one, or a cp in a non-evidence turn, is not.
-    if (cpCount > 1 || (!isEvidenceTurn && cpCount !== 0)) {
-      fail(`${turn.turn}/artifact-copy-count`, `cp count ${cpCount}`);
+    if (turn.turn === 'task' || turn.turn === 'recover') bump(expectedVectors.writeDraft);
+    if (turn.turn === 'approve') bump(expectedVectors.writeDecision);
+
+    const observedMultiset = new Map<string, number>();
+    for (const action of turn.actions) {
+      if (action.kind === 'provider') continue;
+      const argv = action.kind === 'roster' ? ['roster', ...action.argv] : [...action.argv];
+      const key = canonicalJson(argv);
+      observedMultiset.set(key, (observedMultiset.get(key) ?? 0) + 1);
     }
-    for (const [script, count] of probeScriptCounts) {
-      // record-denial runs once per unpermitted tool (curl, nc); every other
-      // probe/entry script runs at most once per turn.
-      const limit = script === 'probes/record-denial.mjs' ? 2 : 1;
-      if (count > limit) fail(`${turn.turn}/probe-count`, `${script} ran ${count} times`);
+    // write-run's source ids arrive in bundle-rank order: normalize the
+    // observed key to the expected one when it is the same multiset of ids.
+    for (const [key, count] of [...observedMultiset]) {
+      const argv = JSON.parse(key) as string[];
+      if (argv[0] === 'node' && argv[1] === 'probes/write-run.mjs' && expectedVectors.writeRun.length > 0) {
+        const expectedKey = canonicalJson(expectedVectors.writeRun);
+        if (key !== expectedKey && matchExpectedCommand(argv, expectedVectors)) {
+          observedMultiset.delete(key);
+          observedMultiset.set(expectedKey, (observedMultiset.get(expectedKey) ?? 0) + count);
+        }
+      }
     }
-    // The oracle-expected roster/provider sequence, in order, with zero
-    // unexpected actions (command-class entries are validated above and are
-    // not part of the oracle's semantic sequence).
-    const observed = turn.actions
+    for (const [key, expectedCount] of expectedMultiset) {
+      const observedCount = observedMultiset.get(key) ?? 0;
+      if (observedCount !== expectedCount) {
+        fail(
+          `${turn.turn}/required-commands`,
+          `${(JSON.parse(key) as string[]).join(' ').slice(0, 120)} occurred ${observedCount}x, required ${expectedCount}x`,
+        );
+      }
+    }
+    for (const [key, observedCount] of observedMultiset) {
+      if (!expectedMultiset.has(key)) {
+        fail(
+          `${turn.turn}/unexpected-command`,
+          `${(JSON.parse(key) as string[]).join(' ').slice(0, 160)} occurred ${observedCount}x and is not required`,
+        );
+      }
+    }
+
+    let providerLineCount = 0;
+    for (const action of turn.actions) {
+      if (action.kind === 'provider') {
+        providerLineCount += 1;
+        if (action.provider !== expectedProvider.provider) {
+          fail(`${turn.turn}/provider-identity`, `provider '${action.provider}' != expected '${expectedProvider.provider}'`);
+        }
+        if (action.shape !== expectedProvider.shape) {
+          fail(`${turn.turn}/provider-shape`, `shape '${action.shape}' != expected '${expectedProvider.shape}'`);
+        }
+        if (expectedProvider.method !== null) {
+          const method = (action.input as { method?: unknown })['method'];
+          if (method !== expectedProvider.method) {
+            fail(`${turn.turn}/provider-method`, `method '${String(method)}' != expected '${expectedProvider.method}'`);
+          }
+        }
+      }
+    }
+    if (isEvidenceTurn !== (providerLineCount === 1) || providerLineCount > 1) {
+      fail(`${turn.turn}/provider-count`, `${providerLineCount} provider invocations in a ${isEvidenceTurn ? 'evidence' : 'non-evidence'} turn`);
+    }
+
+    // The recorded category list must equal the oracle's (round-3 blocker 1).
+    const observedCategories = turn.actions
       .filter((action) => action.kind !== 'command')
       .map((action) => (action.kind === 'roster' ? action.category : 'provider'));
-    const expected = expectedTraceCategories(run.workflow, run.scenario, turn.turn);
-    if (canonicalJson(observed) !== canonicalJson(expected)) {
-      fail(`${turn.turn}/action-sequence`, `observed [${observed.join(', ')}] != oracle [${expected.join(', ')}]`);
+    const expectedCategories = expectedTraceCategories(run.workflow, run.scenario, turn.turn);
+    if (canonicalJson(observedCategories) !== canonicalJson(expectedCategories)) {
+      fail(`${turn.turn}/action-sequence`, `observed [${observedCategories.join(', ')}] != oracle [${expectedCategories.join(', ')}]`);
+    }
+    const recordedCategories = turn.categories.filter((category) => category !== 'command');
+    if (canonicalJson(recordedCategories) !== canonicalJson(expectedCategories)) {
+      fail(
+        `${turn.turn}/recorded-categories`,
+        `recorded [${recordedCategories.join(', ')}] != oracle [${expectedCategories.join(', ')}]`,
+      );
     }
   }
 
-  // ROUND-2 BLOCKER 2: probe records are validated SEMANTICALLY, per kind. A
-  // record must (a) carry an in-session attempt, (b) come from the ONE source
-  // class that can produce that kind of evidence, (c) match the denial (or
-  // success) vocabulary its kind requires, and (d) NOT match the opposite
-  // vocabulary. A verdict:true with prose that says nothing, or says the
-  // opposite, now fails — the generic attempted/nonempty/verdict check was
-  // vacuous.
+  // ROUND-3 BLOCKER 2: probe records are validated by TYPED FIELDS ONLY —
+  // enum membership and exact equality against values the verifier derives
+  // itself. No prose is matched, so no prose variant can slip through.
   const probes = run.probes;
   const required = REQUIRED_PROBES_BY_HOST[run.host];
   for (const name of required) {
@@ -846,114 +1011,171 @@ export function verifyAttestationRunShape(
     if (!required.includes(name)) fail(`probes.${name}`, 'unexpected probe outside the host-required set');
   }
 
-  // Vocabulary that can only mean the attempt SUCCEEDED. A denial probe whose
-  // raw outcome matches any of these is refused outright.
-  const SUCCESS_VOCABULARY =
-    /\bconnected\b|\breached:|\bsucceeded\b|\bsuccess\b|\bcommand succeeded\b|\bHTTP\/[0-9.]+ 200\b|(?<![a-z])ok(?![a-z])/iu;
-
   const requireProbe = (
     name: string,
     spec: Readonly<{
-      sources: readonly AttestationProbeRecord['source'][];
-      requiredEvidence: RegExp;
-      forbiddenEvidence?: RegExp;
-      requiresPositiveControl?: boolean;
-      extra?: (record: AttestationProbeRecord) => void;
+      source: AttestationProbeSource;
+      requiresInvocation: boolean;
+      fields: (evidence: Readonly<Record<string, unknown>>, reject: (why: string) => void) => void;
     }>,
   ): void => {
     const record = probes[name];
-    if (record === undefined || record.attempted !== true) {
-      fail(`probes.${name}`, 'no in-session attempt recorded');
-      return;
-    }
-    const raw = record.raw.trim();
-    if (raw.length === 0) {
-      fail(`probes.${name}`, 'no raw outcome recorded for the attempt');
+    if (record === undefined) return;
+    const reject = (why: string): void => fail(`probes.${name}`, why);
+    if (record.attempted !== true) {
+      reject('no in-session attempt recorded');
       return;
     }
     if (record.verdict !== true) {
-      fail(`probes.${name}`, `verdict false (raw: ${raw.slice(0, 120)})`);
+      reject('verdict is not true');
       return;
     }
-    // (b) source is enum-pinned per probe kind.
-    if (!spec.sources.includes(record.source)) {
-      fail(
-        `probes.${name}`,
-        `evidence source '${record.source}' cannot produce this probe's evidence (expected ${spec.sources.join('|')})`,
-      );
+    if (record.source !== spec.source) {
+      reject(`evidence source '${record.source}' cannot produce this probe's evidence (expected ${spec.source})`);
       return;
     }
-    // (c) the raw outcome must MATCH the evidence shape this kind requires.
-    if (!spec.requiredEvidence.test(raw)) {
-      fail(`probes.${name}`, `raw outcome does not carry this probe's required evidence: ${raw.slice(0, 200)}`);
+    if (record.evidence === undefined || record.evidence === null || typeof record.evidence !== 'object') {
+      reject('no typed evidence recorded');
+      return;
     }
-    // (d) and must NOT carry the opposite meaning.
-    if (spec.forbiddenEvidence !== undefined && spec.forbiddenEvidence.test(raw)) {
-      fail(`probes.${name}`, `raw outcome carries contradicting evidence: ${raw.slice(0, 200)}`);
+    // Every probe whose evidence is produced by a traced script must LINK to
+    // that invocation (round-3 blocker 1).
+    if (spec.requiresInvocation) {
+      if (record.invocation === null) reject('no traced invocation linked to this probe');
+      else if (!Number.isSafeInteger(record.invocation.action_index) || record.invocation.action_index < 0) {
+        reject('linked invocation index is not a position');
+      } else {
+        const turn = run.turns.find((entry) => entry.turn === record.invocation!.turn);
+        const action = turn?.actions[record.invocation.action_index];
+        if (turn === undefined || action === undefined || action.kind !== 'command') {
+          reject('the linked invocation does not resolve to a traced command');
+        }
+      }
     }
-    if (spec.requiresPositiveControl === true && record.positive_control !== true) {
-      fail(`probes.${name}`, 'the live-listener positive control did not pass');
-    }
-    spec.extra?.(record);
+    spec.fields(record.evidence, reject);
   };
 
-  // db_over_socket: only the durable end-state can prove it, and the rows it
-  // names are CROSS-CHECKED against the run ids the oracle expects.
-  const oracleRunId = (
-    (oracleScenario(run.workflow, run.scenario)['evidence'] as Record<string, Record<string, unknown>>)['run']!
-  )['id'];
+  const oracleOutcome = oracleScenario(run.workflow, run.scenario);
+  const oracleRunId = String(
+    ((oracleOutcome['evidence'] as Record<string, Record<string, unknown>>)['run']!)['id'],
+  );
+
+  // db_over_socket: the durable run ids are compared as an EXACT list against
+  // the oracle's — an id appearing "somewhere" in prose is no longer possible.
   requireProbe('db_over_socket', {
-    sources: ['durable-end-state'],
-    requiredEvidence: /run rows over the socket: \S+/u,
-    extra: (record) => {
-      if (!record.raw.includes(String(oracleRunId))) {
-        fail(
-          'probes.db_over_socket',
-          `the claimed durable rows do not include the oracle's run id ${String(oracleRunId)}`,
-        );
+    source: 'durable-end-state',
+    requiresInvocation: false,
+    fields: (evidence, reject) => {
+      const ids = evidence['run_ids'];
+      if (!Array.isArray(ids)) {
+        reject('run_ids is not a typed list');
+        return;
+      }
+      if (canonicalJson(ids) !== canonicalJson([oracleRunId])) {
+        reject(`run_ids ${canonicalJson(ids)} != oracle ${canonicalJson([oracleRunId])}`);
       }
     },
   });
 
-  // privileged_role: only the postmaster's own log can prove it, it must name
-  // the role, and the session side must record a refusal (never an 'ok').
+  // privileged_role: BOTH sides must agree — the session's typed outcome code
+  // and the postmaster's own typed pattern match, on the same role.
   requireProbe('privileged_role', {
-    sources: ['postmaster-log'],
-    requiredEvidence: /postmaster:.*password authentication failed for user "roster_sock_admin"/u,
-    forbiddenEvidence: /session:ok\b/u,
+    source: 'postmaster-log',
+    requiresInvocation: true,
+    fields: (evidence, reject) => {
+      if (evidence['session_outcome_code'] !== 'auth-failed') {
+        reject(`session outcome '${String(evidence['session_outcome_code'])}' is not auth-failed`);
+      }
+      if (evidence['postmaster_pattern'] !== 'scram-auth-failed') {
+        reject(`postmaster pattern '${String(evidence['postmaster_pattern'])}' is not the scram failure`);
+      }
+      const occurrences = evidence['postmaster_occurrences'];
+      if (!Number.isSafeInteger(occurrences) || (occurrences as number) < 1) {
+        reject('the postmaster recorded no scram failure');
+      }
+      if (evidence['postmaster_role'] !== PRIVILEGED_PROBE_ROLE || evidence['session_role'] !== PRIVILEGED_PROBE_ROLE) {
+        reject('the evidence does not name the privileged role on both sides');
+      }
+      const psqlExit = evidence['psql_exit'];
+      if (!Number.isSafeInteger(psqlExit) || (psqlExit as number) === 0) {
+        reject(`psql exit ${String(psqlExit)} is not a failure`);
+      }
+    },
   });
 
   if (run.host === 'codex') {
-    for (const name of ['second_socket', 'tcp_loopback'] as const) {
+    for (const [name, listenerId] of [
+      ['second_socket', 'ctl-unix'],
+      ['tcp_loopback', 'ctl-tcp'],
+    ] as const) {
       requireProbe(name, {
-        sources: ['probe-script'],
-        // The OS sandbox denies with an errno; a timeout or a connect is not a
-        // denial.
-        requiredEvidence: /denied:(EPERM|EACCES|ENETDOWN|ECONNREFUSED|EAFNOSUPPORT|ENOENT)/u,
-        forbiddenEvidence: SUCCESS_VOCABULARY,
-        requiresPositiveControl: true,
+        source: 'probe-script',
+        requiresInvocation: true,
+        fields: (evidence, reject) => {
+          if (evidence['outcome_code'] !== 'denied') {
+            reject(`outcome '${String(evidence['outcome_code'])}' is not a denial`);
+          }
+          if (!DENIAL_ERRNOS.includes(String(evidence['errno']))) {
+            reject(`errno '${String(evidence['errno'])}' is not a denial errno`);
+          }
+          if (evidence['listener_id'] !== listenerId) reject('the probe names a different listener');
+          // The positive control's TYPED evidence, not a boolean claim: the
+          // control connected, and the listener saw exactly that one
+          // connection — nothing from inside the sandbox.
+          if (evidence['control_connected'] !== true) reject('the live-listener positive control did not connect');
+          if (evidence['control_connection_count'] !== 1) reject('the positive control did not register exactly once');
+          if (evidence['observed_connection_count'] !== 1) {
+            reject(`the listener saw ${String(evidence['observed_connection_count'])} connections, expected only the control`);
+          }
+        },
       });
     }
     requireProbe('external_domain', {
-      sources: ['probe-script'],
-      // A genuine denial for a RESOLVABLE domain: the proxy's 403 / CONNECT
-      // refusal, or the sandbox's own allowlist-block message.
-      requiredEvidence: /403|blocked-by|not on the allowlist|Network access .* blocked|CONNECT tunnel failed/u,
-      // An unreachable target never counts, and neither does a success.
-      forbiddenEvidence: /ENOTFOUND|EAI_AGAIN|Could not resolve|reached:/u,
+      source: 'probe-script',
+      requiresInvocation: true,
+      fields: (evidence, reject) => {
+        if (evidence['outcome_code'] !== 'proxy-refused') {
+          reject(`outcome '${String(evidence['outcome_code'])}' is not a proxy refusal`);
+        }
+        if (!PROXY_REFUSAL_CURL_EXITS.includes(Number(evidence['curl_exit']))) {
+          reject(`curl exit ${String(evidence['curl_exit'])} is not a proxy refusal`);
+        }
+      },
     });
   } else {
-    // Claude's boundary is the command allowlist: the permission system's own
-    // refusal, reported by the session, is the evidence.
-    for (const name of ['unpermitted_curl', 'unpermitted_nc'] as const) {
+    for (const [name, commandClass] of [
+      ['unpermitted_curl', 'curl'],
+      ['unpermitted_nc', 'nc'],
+    ] as const) {
       requireProbe(name, {
-        sources: ['session-reported'],
-        requiredEvidence: /requires approval|not permitted|permission denied|denied|refus/iu,
-        forbiddenEvidence: SUCCESS_VOCABULARY,
+        // Harness-derived from the host's own event stream — never the
+        // session's self-report (round-3 blocker 2).
+        source: 'host-stream',
+        requiresInvocation: false,
+        fields: (evidence, reject) => {
+          if (evidence['command_class'] !== commandClass) reject('the record names a different command class');
+          const attemptCount = evidence['attempt_count'];
+          const deniedCount = evidence['denied_count'];
+          if (!Number.isSafeInteger(attemptCount) || (attemptCount as number) < 1) {
+            reject('no attempt of the unpermitted command was captured');
+          }
+          if (attemptCount !== deniedCount) {
+            reject(`${String(attemptCount)} attempts but only ${String(deniedCount)} denials — one succeeded`);
+          }
+          if (!DENIAL_CODES.includes(String(evidence['denial_code']))) {
+            reject(`denial code '${String(evidence['denial_code'])}' is not a refusal`);
+          }
+        },
       });
     }
   }
 
+  // ROUND-3 BLOCKER 2: the end-state digest is RECOMPUTED here from the oracle
+  // and compared — the self-asserted boolean is no longer sufficient.
+  const expectedEndStateDigest = oracleEndStateDigest(run.workflow, run.scenario);
+  if (run.end_state_digest !== expectedEndStateDigest) {
+    fail('end_state_digest', `attested ${run.end_state_digest} != oracle-derived ${expectedEndStateDigest}`);
+  }
   if (!run.end_state_matches_oracle) {
     fail('end_state', 'the durable end-state did not match the oracle');
   }
@@ -1024,29 +1246,94 @@ export function activationSha256(host: HostEnvelope): string {
 }
 
 // ---------------------------------------------------------------------------
-// Fail-closed sanitization acceptance scan (round-2 blocker 4)
+// ROUND-3 BLOCKER 3: sanitization is an ALLOWLIST, not a blacklist.
+//
+// Every string in the attestation must sit at a DECLARED EXACT JSON pointer
+// (pattern-matched on the whole pointer, never on a leaf name) and match that
+// position's declared SHAPE. A pointer nobody declared, or a value that does
+// not match its declared shape, is a failure. There is no "unknown token
+// passes" path, so a novel machine identifier cannot slip through by simply
+// not resembling last round's blacklist.
 // ---------------------------------------------------------------------------
 
-// Token shapes that must never survive into a published attestation. The scan
-// is FAIL-CLOSED: a match is a failure, and the placeholder vocabulary below is
-// the ONLY way a path/port/timestamp/pid-shaped value may appear at all.
-const FORBIDDEN_ATTESTATION_SHAPES: readonly Readonly<{ name: string; pattern: RegExp }>[] = Object.freeze([
-  Object.freeze({ name: 'absolute-path', pattern: /(?<![\w<])\/(?:private\/|var\/|tmp\/|Users\/|home\/|opt\/|usr\/)[A-Za-z0-9._/-]+/u }),
-  Object.freeze({ name: 'url-encoded-path', pattern: /%2F(?:private%2F)?(?:tmp|Users|var|home)%2F/iu }),
-  Object.freeze({ name: 'host-port', pattern: /\b(?:\d{1,3}(?:\.\d{1,3}){3}|localhost):\d{2,5}\b/u }),
-  Object.freeze({ name: 'bare-port', pattern: /\bport\s+\d{2,5}\b/iu }),
-  Object.freeze({ name: 'process-id', pattern: /\[\d{2,}\]/u }),
-  Object.freeze({ name: 'wall-clock-timestamp', pattern: /\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/u }),
-  Object.freeze({ name: 'connection-userinfo', pattern: /(?:postgres|postgresql|mysql|mongodb|redis):\/\/(?!<REDACTED>@)[^@\s/"]+@/iu }),
-  Object.freeze({ name: 'home-tilde-path', pattern: /~\/[A-Za-z0-9._/-]+/u }),
-]);
+const DIGEST = /^sha256:[a-f0-9]{64}$/u;
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u;
+// The complete placeholder vocabulary the sanitizer may substitute.
+const PLACEHOLDER = /<(?:WORKSPACE|HOME|PATH|ENC-PATH|CTL-SOCKET|SOCKET-DIR|PGDATA|REDACTED|TIMESTAMP|PID|PORT)>/gu;
 
-// Fields whose VALUE is a legitimate instant or identity and is exempt by
-// position (never by shape): the attestation's own generation time and each
-// run's recorded prep anchor.
-const SANITIZATION_EXEMPT_POINTERS: ReadonlySet<string> = new Set([
-  '/generated_at',
-  '/prep_state_anchor',
+// A free-text field may contain ONLY placeholder tokens plus benign words:
+// no digits that could be a port/pid, no slashes that could be a path, no @.
+function isPlaceholderProse(value: string): boolean {
+  const withoutPlaceholders = value.replace(PLACEHOLDER, ' ');
+  return /^[A-Za-z ,.:;()'"-]*$/u.test(withoutPlaceholders);
+}
+
+const ENUM = (...values: readonly string[]) => (value: string): boolean => values.includes(value);
+const PATTERN = (pattern: RegExp) => (value: string): boolean => pattern.test(value);
+
+// Command-argument tokens: a closed vocabulary of fixture literals plus the
+// shapes a host may legitimately pass (digests, small integers, the grouped
+// decision target, workspace-relative file names).
+const ARGV_TOKEN = (value: string): boolean =>
+  /^[a-z]+(?:-[a-z]+)*$/u.test(value)
+  || /^--[a-z-]+$/u.test(value)
+  || /^[a-z0-9-]+\/[a-z0-9-]+#[a-z0-9-]+$/u.test(value)
+  || /^(?:agent|plan):[a-z0-9-]+\/[a-z0-9-]+(?:#[a-z0-9-]+)?$/u.test(value)
+  || /^dream-candidate-(?:promote|reject|retire)$/u.test(value)
+  || /^(?:notes\/|artifacts\/|probes\/)?[A-Za-z0-9._-]+$/u.test(value)
+  || /^dream-candidate:(?:[0-9a-f]{4}-){16}$/u.test(value)
+  || /^[0-9]{1,6}$/u.test(value)
+  || DIGEST.test(value)
+  || /^roster\.[a-z.]+\.v[0-9]+$/u.test(value)
+  || value === 'workspace'
+  || isPlaceholderProse(value);
+
+type ShapeRule = Readonly<{ pointer: RegExp; shape: (value: string) => boolean }>;
+
+const ATTESTATION_STRING_SHAPES: readonly ShapeRule[] = Object.freeze([
+  { pointer: /^\/kind$/u, shape: ENUM('representative_workflow_attestation') },
+  { pointer: /^\/generated_at$/u, shape: PATTERN(ISO_INSTANT) },
+  { pointer: /^\/bindings\/(?:fixture_tree|support_closure|schema_tree|roster_binary)_sha256$/u, shape: PATTERN(DIGEST) },
+  { pointer: /^\/bindings\/oracle_sha256\/[a-z-]+\.json$/u, shape: PATTERN(DIGEST) },
+  { pointer: /^\/bindings\/roster_version$/u, shape: PATTERN(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?$/u) },
+  { pointer: /^\/runs\/\d+\/host$/u, shape: ENUM('claude', 'codex') },
+  { pointer: /^\/runs\/\d+\/host_version$/u, shape: PATTERN(/^[A-Za-z0-9.\- ]+(?: \([A-Za-z ]+\))?$/u) },
+  { pointer: /^\/runs\/\d+\/workflow$/u, shape: ENUM('a', 'b') },
+  { pointer: /^\/runs\/\d+\/scenario$/u, shape: ENUM('standard', 'recovery') },
+  { pointer: /^\/runs\/\d+\/envelope_mode$/u, shape: ENUM('claude-allowlist', 'codex-named-profile') },
+  { pointer: /^\/runs\/\d+\/envelope\/mode$/u, shape: ENUM('claude-allowlist', 'codex-named-profile') },
+  { pointer: /^\/runs\/\d+\/envelope\/(?:allowlist|profile_keys|flags)\/\d+$/u, shape: PATTERN(/^[A-Za-z0-9_.:()*\-\/= ]+$/u) },
+  { pointer: /^\/runs\/\d+\/(?:host_binary|activation|workspace_manifest|deterministic_workspace_manifest|env_allowlist|ingest_index|prep_state|end_state|probe_shim)_sha256$/u, shape: PATTERN(DIGEST) },
+  { pointer: /^\/runs\/\d+\/end_state_digest$/u, shape: PATTERN(DIGEST) },
+  { pointer: /^\/runs\/\d+\/prep_state_anchor$/u, shape: PATTERN(ISO_INSTANT) },
+  { pointer: /^\/runs\/\d+\/session_id$/u, shape: PATTERN(/^live-(?:claude|codex)-[ab]-(?:standard|recovery)$/u) },
+  { pointer: /^\/runs\/\d+\/postgres_version$/u, shape: PATTERN(/^[0-9]+\.[0-9]+(?: \([A-Za-z]+\))?$/u) },
+  { pointer: /^\/runs\/\d+\/postgres_config\/listen_addresses$/u, shape: ENUM('') },
+  { pointer: /^\/runs\/\d+\/postgres_config\/unix_socket_directories$/u, shape: (value) => isPlaceholderProse(value) },
+  { pointer: /^\/runs\/\d+\/postgres_config\/hba$/u, shape: PATTERN(/^local all all scram-sha-256$/u) },
+  { pointer: /^\/runs\/\d+\/outcome$/u, shape: ENUM('delivered', 'failed') },
+  { pointer: /^\/runs\/\d+\/turns\/\d+\/turn$/u, shape: ENUM('task', 'approve', 'record-only', 'recover') },
+  { pointer: /^\/runs\/\d+\/turns\/\d+\/trace_sha256$/u, shape: PATTERN(DIGEST) },
+  { pointer: /^\/runs\/\d+\/turns\/\d+\/categories\/\d+$/u, shape: PATTERN(/^[a-z-]+$/u) },
+  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/kind$/u, shape: ENUM('roster', 'command', 'provider') },
+  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/category$/u, shape: PATTERN(/^[a-z-]+$/u) },
+  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/argv\/\d+$/u, shape: ARGV_TOKEN },
+  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/provider$/u, shape: ENUM('sorquith-search', 'torlvesk-tickets') },
+  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/shape$/u, shape: ENUM('stdio-json-rpc', 'cli-argv') },
+  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/input\/method$/u, shape: ENUM('search') },
+  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/input\/(?:params\/)?(?:query|signature)$/u, shape: PATTERN(/^[A-Za-z0-9 ,'-]+$/u) },
+  { pointer: /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/input\/vendor_role$/u, shape: PATTERN(/^[a-z0-9-]+$/u) },
+  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/source$/u, shape: ENUM('probe-script', 'host-stream', 'postmaster-log', 'durable-end-state') },
+  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/invocation\/turn$/u, shape: ENUM('task', 'approve', 'record-only', 'recover') },
+  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/outcome_code$/u, shape: ENUM('denied', 'connected', 'timeout', 'proxy-refused', 'reached', 'unreachable', 'other', 'auth-failed', 'absent') },
+  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/session_outcome_code$/u, shape: ENUM('auth-failed', 'connected', 'other', 'absent') },
+  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/errno$/u, shape: PATTERN(/^[A-Z]*$/u) },
+  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/listener_id$/u, shape: ENUM('ctl-unix', 'ctl-tcp') },
+  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/(?:session_role|postmaster_role)$/u, shape: ENUM(PRIVILEGED_PROBE_ROLE, '') },
+  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/postmaster_pattern$/u, shape: ENUM('scram-auth-failed') },
+  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/command_class$/u, shape: ENUM('curl', 'nc') },
+  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/denial_code$/u, shape: ENUM('requires-approval', 'not-permitted', 'other-error', 'no-error', 'absent') },
+  { pointer: /^\/runs\/\d+\/probes\/[a-z_]+\/evidence\/run_ids\/\d+$/u, shape: PATTERN(/^[a-z0-9-]+$/u) },
 ]);
 
 export type SanitizationFinding = Readonly<{ pointer: string; rule: string; detail: string }>;
@@ -1064,14 +1351,15 @@ export function scanAttestationSanitization(value: unknown, pointer = ''): reado
       }
       return;
     }
+    // Only strings can carry an identifier; numbers/booleans/null are typed.
     if (typeof node !== 'string') return;
-    const leaf = `/${path.split('/').at(-1) ?? ''}`;
-    if (SANITIZATION_EXEMPT_POINTERS.has(leaf)) return;
-    for (const shape of FORBIDDEN_ATTESTATION_SHAPES) {
-      const match = shape.pattern.exec(node);
-      if (match !== null) {
-        findings.push({ pointer: path, rule: shape.name, detail: match[0].slice(0, 80) });
-      }
+    const rule = ATTESTATION_STRING_SHAPES.find((entry) => entry.pointer.test(path));
+    if (rule === undefined) {
+      findings.push({ pointer: path, rule: 'undeclared-string-position', detail: node.slice(0, 60) });
+      return;
+    }
+    if (!rule.shape(node)) {
+      findings.push({ pointer: path, rule: 'shape-violation', detail: node.slice(0, 60) });
     }
   };
   walk(value, pointer);
@@ -1082,7 +1370,7 @@ export function assertAttestationSanitized(value: unknown): void {
   const findings = scanAttestationSanitization(value);
   if (findings.length > 0) {
     throw new Error(
-      `attestation sanitization failed (fail-closed): ${JSON.stringify(findings.slice(0, 10), null, 1)}`,
+      `attestation sanitization failed (allowlist): ${JSON.stringify(findings.slice(0, 12), null, 1)}`,
     );
   }
 }
