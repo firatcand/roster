@@ -400,6 +400,16 @@ export function parseSemanticTrace(
   return Object.freeze(actions);
 }
 
+// The ONE category derivation, shared by the live driver (which records it)
+// and the verifier (which checks it), so the two cannot drift.
+export function traceCategories(actions: readonly SemanticTraceAction[]): readonly string[] {
+  return Object.freeze(
+    actions.map((action) =>
+      action.kind === 'roster' ? action.category : action.kind === 'command' ? 'command' : 'provider',
+    ),
+  );
+}
+
 export function traceSha256(actions: readonly SemanticTraceAction[]): string {
   return `sha256:${sha256(canonicalJson(actions))}`;
 }

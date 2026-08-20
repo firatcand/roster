@@ -75,6 +75,7 @@ import {
   loadAttestation,
   oracleEndState as sharedOracleEndState,
   parseSemanticTrace,
+  traceCategories,
   traceSha256,
   verifyAttestationRunShape,
   verifyAttestationStaticBindings,
@@ -1155,7 +1156,7 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
           turn,
           trace_sha256: traceSha256(actions),
           actions,
-          categories: actions.map((action) => (action.kind === 'roster' ? action.category : 'provider')),
+          categories: traceCategories(actions),
         }),
       );
     }
