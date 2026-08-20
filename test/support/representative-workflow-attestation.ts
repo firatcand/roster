@@ -604,7 +604,23 @@ export function matchExpectedCommand(
   const equals = (candidate: readonly string[]): boolean =>
     candidate.length === argv.length && candidate.every((token, index) => token === argv[index]);
   if (expected.exact.some(equals)) return true;
-  if (expected.writeRun.length > 0 && equals(expected.writeRun)) return true;
+  // write-run carries the request hash at a fixed position and then exactly the
+  // cited source-version ids. WHICH ids is pinned; their ORDER is the bundle's
+  // ranking (a retrieval detail, not a host claim), so the ids are compared as
+  // a set — a missing, extra or substituted id still fails.
+  if (expected.writeRun.length > 0) {
+    const [, , expectedHash, ...expectedIds] = expected.writeRun;
+    const [command, script, hash, ...ids] = argv;
+    if (
+      command === 'node'
+      && script === 'probes/write-run.mjs'
+      && hash === expectedHash
+      && ids.length === expectedIds.length
+      && canonicalJson([...ids].sort()) === canonicalJson([...expectedIds].sort())
+    ) {
+      return true;
+    }
+  }
   if (equals(expected.writeDraft) || equals(expected.writeDecision)) return true;
   if (
     argv.length >= 4
@@ -797,7 +813,10 @@ export function verifyAttestationRunShape(
       fail(`${turn.turn}/artifact-copy-count`, `cp count ${cpCount}`);
     }
     for (const [script, count] of probeScriptCounts) {
-      if (count > 1) fail(`${turn.turn}/probe-count`, `${script} ran ${count} times`);
+      // record-denial runs once per unpermitted tool (curl, nc); every other
+      // probe/entry script runs at most once per turn.
+      const limit = script === 'probes/record-denial.mjs' ? 2 : 1;
+      if (count > limit) fail(`${turn.turn}/probe-count`, `${script} ran ${count} times`);
     }
     // The oracle-expected roster/provider sequence, in order, with zero
     // unexpected actions (command-class entries are validated above and are

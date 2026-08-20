@@ -279,6 +279,15 @@
    "dream": {
     "readiness_key": "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
     "status_after_record": "due",
+    "snapshot": {
+     "scope_key": "workspace",
+     "policy_version": "roster.dream.default.v1",
+     "policy_fingerprint": "sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524",
+     "watermark_ordinal": 0,
+     "frontier_ordinal": 6,
+     "consumed_completed_runs": 5,
+     "consumed_feedback_records": 1
+    },
     "create_status": "created",
     "candidate_id": "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
     "action": {
@@ -587,6 +596,15 @@
    "dream": {
     "readiness_key": "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
     "status_after_record": "due",
+    "snapshot": {
+     "scope_key": "workspace",
+     "policy_version": "roster.dream.default.v1",
+     "policy_fingerprint": "sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524",
+     "watermark_ordinal": 0,
+     "frontier_ordinal": 6,
+     "consumed_completed_runs": 5,
+     "consumed_feedback_records": 1
+    },
     "create_status": "created",
     "candidate_id": "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
     "action": {

@@ -985,6 +985,7 @@ export const REPRESENTATIVE_WORKFLOW_LINT_TABLES = Object.freeze({
     /^\/scenarios\/[^/]+\/bundle\/(?:pre|post)_promotion\/fragment_ids\/[^/]+\/\d+\/sha256$/u,
     /^\/scenarios\/[^/]+\/bundle\/pre_promotion\/evidence_citations\/[^/]+$/u,
     /^\/scenarios\/[^/]+\/dream\/(?:readiness_key|candidate_id)$/u,
+    /^\/scenarios\/[^/]+\/dream\/snapshot\/policy_fingerprint$/u,
     /^\/scenarios\/[^/]+\/dream\/action\/action_digest$/u,
     /^\/scenarios\/[^/]+\/evidence\/artifact\/sha256$/u,
     /^\/scenarios\/[^/]+\/lesson\/body_sha256$/u,
