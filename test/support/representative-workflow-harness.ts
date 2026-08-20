@@ -1009,7 +1009,7 @@ export const REPRESENTATIVE_WORKFLOW_LINT_TABLES = Object.freeze({
     // anywhere ELSE in the attestation is still an unexpected-digest finding.
     /^\/bindings\/(?:fixture_tree_sha256|support_closure_sha256|schema_tree_sha256|roster_binary_sha256)$/u,
     /^\/bindings\/oracle_sha256\/[^/]+$/u,
-    /^\/runs\/\d+\/(?:host_binary_sha256|activation_sha256|workspace_manifest_sha256|deterministic_workspace_manifest_sha256|env_allowlist_sha256|ingest_index_sha256|prep_state_sha256|end_state_digest)$/u,
+    /^\/runs\/\d+\/(?:host_binary_sha256|activation_sha256|workspace_manifest_sha256|deterministic_workspace_manifest_sha256|probe_shim_sha256|env_allowlist_sha256|ingest_index_sha256|prep_state_sha256|end_state_digest)$/u,
     /^\/runs\/\d+\/turns\/\d+\/trace_sha256$/u,
     /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/argv\/\d+$/u,
   ]),

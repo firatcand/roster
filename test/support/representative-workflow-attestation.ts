@@ -1269,7 +1269,7 @@ export function activationSha256(host: HostEnvelope): string {
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u;
 // The complete placeholder vocabulary the sanitizer may substitute.
-const PLACEHOLDER = /<(?:WORKSPACE|HOME|PATH|ENC-PATH|CTL-SOCKET|SOCKET-DIR|PGDATA|REDACTED|TIMESTAMP|PID|PORT)>/gu;
+const PLACEHOLDER = /<(?:WORKSPACE|HOME|PATH|ENC-PATH|CTL-SOCKET|SOCKET-DIR|STAGING-SOCKET-DIR|PGDATA|REDACTED|TIMESTAMP|PID|PORT)>/gu;
 
 // A free-text field may contain ONLY placeholder tokens plus benign words:
 // no digits that could be a port/pid, no slashes that could be a path, no @.

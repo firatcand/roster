@@ -1322,14 +1322,18 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
       envelope: Object.freeze({
         mode: entry.host === 'claude' ? ('claude-allowlist' as const) : ('codex-named-profile' as const),
         allowlist: entry.host === 'claude' ? Object.freeze([...CLAUDE_ALLOWED_TOOLS]) : Object.freeze([]),
+        // Recorded with '/' separators rather than TOML dots: a dotted key
+        // like permissions.wf360.network.enabled contains a substring that is
+        // syntactically a hostname, which the privacy lint must keep flagging
+        // everywhere else.
         profile_keys: entry.host === 'codex'
           ? Object.freeze([
               'default_permissions',
-              'permissions.wf360.extends',
-              'permissions.wf360.workspace_roots',
-              'permissions.wf360.network.enabled',
-              'permissions.wf360.network.mode',
-              'permissions.wf360.network.unix_sockets',
+              'permissions/wf360/extends',
+              'permissions/wf360/workspace_roots',
+              'permissions/wf360/network/enabled',
+              'permissions/wf360/network/mode',
+              'permissions/wf360/network/unix_sockets',
               'allow_login_shell',
               'approval_policy',
             ])
