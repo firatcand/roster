@@ -1,16 +1,16 @@
 {
  "schema_version": 1,
  "kind": "representative_workflow_manifest",
- "generated_at": "2026-08-20T22:56:27.153Z",
+ "generated_at": "2026-08-21T08:24:57.910Z",
  "authoritative": true,
  "git": {
-  "commit": "c9a6883f42d6b9eb6205965317665a5b8b8c4cb6",
+  "commit": "cacce3c77c871710dd706ae3aacbac998dd017ae",
   "dirty": false
  },
- "fixture_tree_sha256": "sha256:b3368d057ea31ed4530e677a638295bece3c6c5e21a6c1f1b310866e0643ebe1",
+ "fixture_tree_sha256": "sha256:e6f1e83591b97a8df4c8106f130a61301194780ff6aed731857c25d9dc6062d4",
  "harness_digests": {
-  "test/support/representative-workflow-harness.ts": "sha256:707caf15e58bc4417873acfa032c329b7fdea810595d26012a18ea6dff86ddbd",
-  "test/representative-workflows.test.ts": "sha256:4d8e80eb183b018bab89a8e568dd3545f2ff4ab6d3861c34508303e1fc98c569",
+  "test/support/representative-workflow-harness.ts": "sha256:f2637951cf26a45bc89e8cbd65e9be542bf715513ce9ea4c0da300771bbd0eca",
+  "test/representative-workflows.test.ts": "sha256:0633efc7941ea64cc837c88d2e5f26fadf20c174b1e4af4e5ac787ccaeaab0e7",
   "scripts/representative-workflow-report.ts": "sha256:196e7e63947051af6cce5bfdf67cce126b5dc56db805145bdec732a944f37d11"
  },
  "oracle_digests": {
@@ -268,6 +268,6 @@
   }
  ],
  "timings": {
-  "wall_clock_ms": 47585
+  "wall_clock_ms": 48650
  }
 }
