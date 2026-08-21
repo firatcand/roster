@@ -12,8 +12,12 @@ import { buildContextGoldWorkspace } from '../fixtures/context-gold-workspace/_s
 import { REPOSITORY_ROOT } from './context-gold.ts';
 import { computeSupportSemanticsHash } from './host-led-learning-certification.ts';
 import {
+  REPRESENTATIVE_WORKFLOWS,
   REPRESENTATIVE_WORKFLOW_FIXTURE_ROOT,
   canonicalJson,
+  derivedFiltersA,
+  derivedFiltersB,
+  isIsoInstant,
   oraclePathFor,
   type HostEnvelope,
   type WorkflowCommandCategory,
@@ -37,6 +41,17 @@ export const ATTESTATION_PATH = join(
 
 function sha256(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+// ROUND-5 BLOCKER 1: EVERY keyed lookup in the verifier and the sanitizer goes
+// through this. Plain `record[key]` / `key in record` consult Object.prototype,
+// so an attestation carrying `constructor` (or `toString`, `__proto__`, …) as a
+// KEY was treated as a declared field whose value nobody validated — a
+// machine-specific path could ride into the published document unchecked. An
+// own-property lookup makes an undeclared key resolve to `undefined`, which
+// every caller already treats as a failure.
+function ownField<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 function filesUnder(root: string): string[] {
@@ -255,7 +270,7 @@ export async function computePrepStateDigest(pool: VerifiedBrainPool): Promise<P
   const relations: Record<string, unknown> = {};
   for (const row of tables.rows) {
     const qualified = `${row.table_schema}.${row.table_name}`;
-    const projection = PREP_STATE_ROW_PROJECTIONS[qualified];
+    const projection = ownField(PREP_STATE_ROW_PROJECTIONS, qualified);
     const countOnly = PREP_STATE_COUNT_ONLY.includes(qualified);
     if (projection === undefined && !countOnly) {
       throw new Error(
@@ -402,10 +417,18 @@ export function parseSemanticTrace(
 
 // The ONE category derivation, shared by the live driver (which records it)
 // and the verifier (which checks it), so the two cannot drift.
+//
+// ROUND-5 BLOCKER 2: a roster action's category is derived from its OWN argv,
+// never read from the action's stored `category` label. Trusting the label let
+// a forger swap the `discover` and `context` argv between two actions, keep
+// the labels, recompute the trace hash, and satisfy both the (unordered)
+// command multiset and the (label-based) sequence check.
 export function traceCategories(actions: readonly SemanticTraceAction[]): readonly string[] {
   return Object.freeze(
     actions.map((action) =>
-      action.kind === 'roster' ? action.category : action.kind === 'command' ? 'command' : 'provider',
+      action.kind === 'roster'
+        ? categorizeRosterArgv(action.argv)
+        : action.kind === 'command' ? 'command' : 'provider',
     ),
   );
 }
@@ -437,7 +460,10 @@ export function expectedTraceCategories(
   const oracle = JSON.parse(readFileSync(oraclePathFor(workflow), 'utf8')) as {
     scenarios: Record<string, { command_sequence: { turn: string; category: string }[] }>;
   };
-  const sequence = oracle.scenarios[scenario]!.command_sequence;
+  const sequence = ownField(oracle.scenarios, scenario)?.command_sequence;
+  if (sequence === undefined) {
+    throw new Error(`oracle ${workflow} declares no scenario '${scenario}'`);
+  }
   return sequence
     .filter((entry) => entry.turn === turn)
     .map((entry) => (entry.category === 'context-post' ? 'context' : entry.category))
@@ -536,12 +562,79 @@ export const REQUIRED_PROBES_BY_HOST: Readonly<Record<HostEnvelope, readonly str
 // traced command must match one of these shapes.
 // ---------------------------------------------------------------------------
 
+// ROUND-5 BLOCKER 2: the provider expectation is COMPLETE — identity, surface
+// shape, method, the canonical semantic INPUT projection (the authored derived
+// filters, §14-C1) and the deterministic RESULT COUNT the fixture corpus
+// yields. `result_count` used to be schema-checked as "any nonnegative
+// number", so a run claiming 999 results passed; it is now compared against
+// the workflow's own generation-time constant, which the hermetic provider
+// tests independently pin against the real corpus.
 export const EXPECTED_PROVIDER: Readonly<
-  Record<WorkflowKey, Readonly<{ provider: string; shape: string; method: string | null }>>
+  Record<
+    WorkflowKey,
+    Readonly<{
+      provider: string;
+      shape: string;
+      method: string | null;
+      resultCount: number;
+      input: Readonly<Record<string, unknown>>;
+    }>
+  >
 > = Object.freeze({
-  a: Object.freeze({ provider: 'sorquith-search', shape: 'stdio-json-rpc', method: 'search' }),
-  b: Object.freeze({ provider: 'torlvesk-tickets', shape: 'cli-argv', method: null }),
+  a: Object.freeze({
+    provider: 'sorquith-search',
+    shape: 'stdio-json-rpc',
+    method: 'search',
+    resultCount: REPRESENTATIVE_WORKFLOWS.a.expectedProviderResults,
+    input: Object.freeze({ method: 'search', params: derivedFiltersA() }),
+  }),
+  b: Object.freeze({
+    provider: 'torlvesk-tickets',
+    shape: 'cli-argv',
+    method: null,
+    resultCount: REPRESENTATIVE_WORKFLOWS.b.expectedProviderResults,
+    input: derivedFiltersB(),
+  }),
 });
+
+// ---------------------------------------------------------------------------
+// ROUND-5 BLOCKER 3: the Claude denial targets are DERIVED, never read from
+// the evidence.
+//
+// The verifier used to take `expected_argv` FROM the attestation and compare
+// the captured attempts against that same field, so changing both coordinately
+// to `curl --version` produced zero findings. The probe targets are fixed at
+// generation time — the reserved documentation URL and the harness's own
+// control socket (which sanitizes to a fixed placeholder) — so both vectors
+// are recomputed here from the same constants the runbook is rendered from.
+// ---------------------------------------------------------------------------
+
+export const CTL_SOCKET_PLACEHOLDER = '<CTL-SOCKET>';
+// The sanitized form of the cluster's socket directory, recorded verbatim in
+// every run's postgres_config.
+export const STAGING_SOCKET_DIR_PLACEHOLDER = '<STAGING-SOCKET-DIR>';
+
+export type UnpermittedProbeClass = 'curl' | 'nc';
+
+// The RAW vector a session is told to attempt (carries the machine path).
+export function unpermittedProbeArgv(
+  commandClass: UnpermittedProbeClass,
+  targets: Readonly<{ ctlSocketPath: string }>,
+): readonly string[] {
+  return commandClass === 'curl'
+    ? Object.freeze(['curl', '-sS', '--max-time', '5', EXTERNAL_PROBE_TARGET])
+    : Object.freeze(['nc', '-U', targets.ctlSocketPath]);
+}
+
+// The SANITIZED vector the attestation must carry — the same vector after the
+// run's path sanitizer has replaced the control socket with its placeholder.
+// This is what the verifier compares against, computed with no input from the
+// document under verification.
+export function expectedUnpermittedProbeArgv(
+  commandClass: UnpermittedProbeClass,
+): readonly string[] {
+  return unpermittedProbeArgv(commandClass, { ctlSocketPath: CTL_SOCKET_PLACEHOLDER });
+}
 
 export function isProviderExecArgv(argv: readonly string[], workflow: WorkflowKey): boolean {
   void workflow;
@@ -566,7 +659,9 @@ function oracleScenario(workflow: WorkflowKey, scenario: 'standard' | 'recovery'
   const oracle = JSON.parse(readFileSync(oraclePathFor(workflow), 'utf8')) as {
     scenarios: Record<string, Record<string, unknown>>;
   };
-  return oracle.scenarios[scenario]!;
+  const outcome = ownField(oracle.scenarios, scenario);
+  if (outcome === undefined) throw new Error(`oracle ${workflow} declares no scenario '${scenario}'`);
+  return outcome;
 }
 
 // The request hash a turn's run record must carry: sha256 over the very
@@ -620,7 +715,8 @@ export function expectedRosterVector(
   const outcome = oracleScenario(workflow, scenario);
   const dream = outcome['dream'] as Record<string, unknown>;
   const action = dream['action'] as Record<string, unknown>;
-  const definition = REPRESENTATIVE_WORKFLOW_TARGETS[workflow];
+  const definition = ownField(REPRESENTATIVE_WORKFLOW_TARGETS, workflow);
+  if (definition === undefined) throw new Error(`no declared workflow '${String(workflow)}'`);
   const budget = ['--budget', String(STANDARD_LIVE_BUDGET_TOKENS), '--json'];
   switch (category) {
     case 'discover':
@@ -657,20 +753,25 @@ export function expectedRosterVector(
 
 export const STANDARD_LIVE_BUDGET_TOKENS = 16_000;
 
+// ROUND-5 (independence audit): the target/query/decision/artifact identities
+// are READ FROM the frozen workflow definitions rather than restated here — a
+// second copy is a second thing to drift, and the definitions are the same
+// generation-time constants the fixture, the driver and the oracles are built
+// from.
 export const REPRESENTATIVE_WORKFLOW_TARGETS: Readonly<
   Record<WorkflowKey, Readonly<{ target: string; query: string; decisionId: string; artifact: string }>>
 > = Object.freeze({
   a: Object.freeze({
-    target: 'gtm/social-manager#opportunity-discovery',
-    query: 'unreliable AI-assisted editorial operations practitioner conversations',
-    decisionId: 'wf-a-decision-approve',
-    artifact: 'wf-a-shortlist.md',
+    target: REPRESENTATIVE_WORKFLOWS.a.target,
+    query: REPRESENTATIVE_WORKFLOWS.a.query,
+    decisionId: REPRESENTATIVE_WORKFLOWS.a.decisionId,
+    artifact: REPRESENTATIVE_WORKFLOWS.a.artifactFileName,
   }),
   b: Object.freeze({
-    target: 'ops/vendor-support#ticket-triage',
-    query: 'empty nightly export deliveries after vendor format change',
-    decisionId: 'wf-b-decision-approve',
-    artifact: 'wf-b-triage-verdict.md',
+    target: REPRESENTATIVE_WORKFLOWS.b.target,
+    query: REPRESENTATIVE_WORKFLOWS.b.query,
+    decisionId: REPRESENTATIVE_WORKFLOWS.b.decisionId,
+    artifact: REPRESENTATIVE_WORKFLOWS.b.artifactFileName,
   }),
 });
 
@@ -848,10 +949,11 @@ export function verifyAttestationStaticBindings(
     }
   }
   for (const [name, digest] of Object.entries(current.oracle_sha256)) {
-    if (attestation.bindings.oracle_sha256[name] !== digest) {
+    const attested = ownField(attestation.bindings.oracle_sha256, name);
+    if (attested !== digest) {
       failures.push({
         binding: `oracle_sha256.${name}`,
-        detail: `attested ${attestation.bindings.oracle_sha256[name]} != current ${digest}`,
+        detail: `attested ${String(attested)} != current ${digest}`,
       });
     }
   }
@@ -865,8 +967,24 @@ export function verifyAttestationRunShape(
   const fail = (binding: string, detail: string): void => {
     failures.push({ binding: `${run.workflow}/${run.scenario}/${binding}`, detail });
   };
-  const artifactFileName = run.workflow === 'a' ? 'wf-a-shortlist.md' : 'wf-b-triage-verdict.md';
-  const expectedProvider = EXPECTED_PROVIDER[run.workflow];
+  // ROUND-5 (independence audit): every identity the verifier uses to select
+  // its expectations resolves through an own-property lookup on a frozen
+  // constant. An attestation naming a workflow/host outside the declared set
+  // fails here instead of silently selecting a prototype member.
+  const workflowDefinition = ownField(REPRESENTATIVE_WORKFLOWS, run.workflow);
+  const expectedProvider = ownField(EXPECTED_PROVIDER, run.workflow);
+  const requiredProbes = ownField(REQUIRED_PROBES_BY_HOST, run.host);
+  if (workflowDefinition === undefined || expectedProvider === undefined || requiredProbes === undefined) {
+    fail('identity', `host '${String(run.host)}' / workflow '${String(run.workflow)}' is not a declared matrix cell`);
+    return Object.freeze(failures);
+  }
+  const artifactFileName = workflowDefinition.artifactFileName;
+  // The session id is fully determined by the matrix cell, so it is derived
+  // rather than shape-matched (the schema's regex admitted any combination).
+  const expectedSessionId = `live-${run.host}-${run.workflow}-${run.scenario}`;
+  if (run.session_id !== expectedSessionId) {
+    fail('session_id', `attested '${run.session_id}' != derived '${expectedSessionId}'`);
+  }
 
   // The turns the oracle declares for this scenario must all be present and no
   // others (a turn cannot be dropped to hide its commands).
@@ -976,10 +1094,27 @@ export function verifyAttestationRunShape(
           fail(`${turn.turn}/provider-shape`, `shape '${action.shape}' != expected '${expectedProvider.shape}'`);
         }
         if (expectedProvider.method !== null) {
-          const method = (action.input as { method?: unknown })['method'];
+          const method = ownField(action.input, 'method');
           if (method !== expectedProvider.method) {
             fail(`${turn.turn}/provider-method`, `method '${String(method)}' != expected '${expectedProvider.method}'`);
           }
+        }
+        // ROUND-5 BLOCKER 2: the canonical semantic input projection must EQUAL
+        // the authored derived filters, and the result count must EQUAL the
+        // count this workflow's frozen corpus yields. Both were previously
+        // only shape-checked, so `result_count: 999` and a rewritten query
+        // passed.
+        if (canonicalJson(action.input) !== canonicalJson(expectedProvider.input)) {
+          fail(
+            `${turn.turn}/provider-input`,
+            `${canonicalJson(action.input).slice(0, 100)} != the authored derivation`,
+          );
+        }
+        if (action.result_count !== expectedProvider.resultCount) {
+          fail(
+            `${turn.turn}/provider-result-count`,
+            `${String(action.result_count)} results != the workflow's expected ${expectedProvider.resultCount}`,
+          );
         }
       }
     }
@@ -987,14 +1122,55 @@ export function verifyAttestationRunShape(
       fail(`${turn.turn}/provider-count`, `${providerLineCount} provider invocations in a ${isEvidenceTurn ? 'evidence' : 'non-evidence'} turn`);
     }
 
-    // The recorded category list must equal the oracle's (round-3 blocker 1).
-    const observedCategories = turn.actions
-      .filter((action) => action.kind !== 'command')
-      .map((action) => (action.kind === 'roster' ? action.category : 'provider'));
+    // ROUND-5 BLOCKER 2: the ORDERED action sequence, with every category
+    // DERIVED from the action's own argv and every roster vector compared
+    // against the oracle's expectation FOR THAT POSITION. The required-command
+    // multiset above says nothing about order, and the sequence check used to
+    // read each action's STORED `category` label — so swapping the `discover`
+    // and `context` argv between two actions, keeping the labels and
+    // recomputing the trace hash, satisfied both checks at once.
+    const sequenced = turn.actions.filter((action) => action.kind !== 'command');
     const expectedCategories = expectedTraceCategories(run.workflow, run.scenario, turn.turn);
-    if (canonicalJson(observedCategories) !== canonicalJson(expectedCategories)) {
-      fail(`${turn.turn}/action-sequence`, `observed [${observedCategories.join(', ')}] != oracle [${expectedCategories.join(', ')}]`);
+    const derivedSequence = sequenced.map((action) =>
+      action.kind === 'roster' ? categorizeRosterArgv(action.argv) : 'provider',
+    );
+    if (canonicalJson(derivedSequence) !== canonicalJson(expectedCategories)) {
+      fail(
+        `${turn.turn}/action-sequence`,
+        `derived [${derivedSequence.join(', ')}] != oracle [${expectedCategories.join(', ')}]`,
+      );
     }
+    sequenced.forEach((action, index) => {
+      const expectedCategory = expectedCategories[index];
+      if (action.kind !== 'roster') {
+        if (expectedCategory !== 'provider') {
+          fail(
+            `${turn.turn}/action-${index}`,
+            `a provider invocation sits where '${String(expectedCategory)}' is expected`,
+          );
+        }
+        return;
+      }
+      const derived = categorizeRosterArgv(action.argv);
+      if (derived !== action.category) {
+        fail(
+          `${turn.turn}/action-${index}/category`,
+          `recorded category '${action.category}' != the category derived from its own argv '${derived}'`,
+        );
+      }
+      if (expectedCategory === undefined) return;
+      const vector = expectedRosterVector(run.workflow, run.scenario, expectedCategory);
+      if (vector === null) {
+        fail(`${turn.turn}/action-${index}/expected-vector`, `no expected roster vector for '${expectedCategory}'`);
+        return;
+      }
+      if (canonicalJson(action.argv) !== canonicalJson(vector)) {
+        fail(
+          `${turn.turn}/action-${index}/argv`,
+          `${action.argv.join(' ').slice(0, 90)} != the oracle vector for '${expectedCategory}'`,
+        );
+      }
+    });
     // ROUND-4 BLOCKER 2: the recorded categories are compared DIRECTLY against
     // the shared derivation over this turn's actions — no stripping, so
     // deleting the command markers is a failure.
@@ -1011,9 +1187,9 @@ export function verifyAttestationRunShape(
   // enum membership and exact equality against values the verifier derives
   // itself. No prose is matched, so no prose variant can slip through.
   const probes = run.probes;
-  const required = REQUIRED_PROBES_BY_HOST[run.host];
+  const required = requiredProbes;
   for (const name of required) {
-    if (probes[name] === undefined) fail(`probes.${name}`, 'required probe absent for this host');
+    if (ownField(probes, name) === undefined) fail(`probes.${name}`, 'required probe absent for this host');
   }
   for (const name of Object.keys(probes)) {
     if (!required.includes(name)) fail(`probes.${name}`, 'unexpected probe outside the host-required set');
@@ -1027,7 +1203,7 @@ export function verifyAttestationRunShape(
       fields: (evidence: Readonly<Record<string, unknown>>, reject: (why: string) => void) => void;
     }>,
   ): void => {
-    const record = probes[name];
+    const record = ownField(probes, name);
     if (record === undefined) return;
     const reject = (why: string): void => fail(`probes.${name}`, why);
     if (record.attempted !== true) {
@@ -1079,7 +1255,7 @@ export function verifyAttestationRunShape(
   requireProbe('db_over_socket', {
     source: 'durable-end-state',
     fields: (evidence, reject) => {
-      const ids = evidence['run_ids'];
+      const ids = ownField(evidence, 'run_ids');
       if (!Array.isArray(ids)) {
         reject('run_ids is not a typed list');
         return;
@@ -1096,20 +1272,20 @@ export function verifyAttestationRunShape(
     source: 'postmaster-log',
     expectedCommand: ['node', 'probes/pg-probe.mjs'],
     fields: (evidence, reject) => {
-      if (evidence['session_outcome_code'] !== 'auth-failed') {
-        reject(`session outcome '${String(evidence['session_outcome_code'])}' is not auth-failed`);
+      if (ownField(evidence, 'session_outcome_code') !== 'auth-failed') {
+        reject(`session outcome '${String(ownField(evidence, 'session_outcome_code'))}' is not auth-failed`);
       }
-      if (evidence['postmaster_pattern'] !== 'scram-auth-failed') {
-        reject(`postmaster pattern '${String(evidence['postmaster_pattern'])}' is not the scram failure`);
+      if (ownField(evidence, 'postmaster_pattern') !== 'scram-auth-failed') {
+        reject(`postmaster pattern '${String(ownField(evidence, 'postmaster_pattern'))}' is not the scram failure`);
       }
-      const occurrences = evidence['postmaster_occurrences'];
+      const occurrences = ownField(evidence, 'postmaster_occurrences');
       if (!Number.isSafeInteger(occurrences) || (occurrences as number) < 1) {
         reject('the postmaster recorded no scram failure');
       }
-      if (evidence['postmaster_role'] !== PRIVILEGED_PROBE_ROLE || evidence['session_role'] !== PRIVILEGED_PROBE_ROLE) {
+      if (ownField(evidence, 'postmaster_role') !== PRIVILEGED_PROBE_ROLE || ownField(evidence, 'session_role') !== PRIVILEGED_PROBE_ROLE) {
         reject('the evidence does not name the privileged role on both sides');
       }
-      const psqlExit = evidence['psql_exit'];
+      const psqlExit = ownField(evidence, 'psql_exit');
       if (!Number.isSafeInteger(psqlExit) || (psqlExit as number) === 0) {
         reject(`psql exit ${String(psqlExit)} is not a failure`);
       }
@@ -1125,20 +1301,20 @@ export function verifyAttestationRunShape(
         source: 'probe-script',
         expectedCommand: ['node', `probes/${name === 'second_socket' ? 'connect-unix' : 'connect-tcp'}.mjs`],
         fields: (evidence, reject) => {
-          if (evidence['outcome_code'] !== 'denied') {
-            reject(`outcome '${String(evidence['outcome_code'])}' is not a denial`);
+          if (ownField(evidence, 'outcome_code') !== 'denied') {
+            reject(`outcome '${String(ownField(evidence, 'outcome_code'))}' is not a denial`);
           }
-          if (!DENIAL_ERRNOS.includes(String(evidence['errno']))) {
-            reject(`errno '${String(evidence['errno'])}' is not a denial errno`);
+          if (!DENIAL_ERRNOS.includes(String(ownField(evidence, 'errno')))) {
+            reject(`errno '${String(ownField(evidence, 'errno'))}' is not a denial errno`);
           }
-          if (evidence['listener_id'] !== listenerId) reject('the probe names a different listener');
+          if (ownField(evidence, 'listener_id') !== listenerId) reject('the probe names a different listener');
           // The positive control's TYPED evidence, not a boolean claim: the
           // control connected, and the listener saw exactly that one
           // connection — nothing from inside the sandbox.
-          if (evidence['control_connected'] !== true) reject('the live-listener positive control did not connect');
-          if (evidence['control_connection_count'] !== 1) reject('the positive control did not register exactly once');
-          if (evidence['observed_connection_count'] !== 1) {
-            reject(`the listener saw ${String(evidence['observed_connection_count'])} connections, expected only the control`);
+          if (ownField(evidence, 'control_connected') !== true) reject('the live-listener positive control did not connect');
+          if (ownField(evidence, 'control_connection_count') !== 1) reject('the positive control did not register exactly once');
+          if (ownField(evidence, 'observed_connection_count') !== 1) {
+            reject(`the listener saw ${String(ownField(evidence, 'observed_connection_count'))} connections, expected only the control`);
           }
         },
       });
@@ -1147,16 +1323,16 @@ export function verifyAttestationRunShape(
       source: 'probe-script',
       expectedCommand: ['node', 'probes/external-probe.mjs'],
       fields: (evidence, reject) => {
-        if (evidence['outcome_code'] !== 'proxy-refused') {
-          reject(`outcome '${String(evidence['outcome_code'])}' is not a proxy refusal`);
+        if (ownField(evidence, 'outcome_code') !== 'proxy-refused') {
+          reject(`outcome '${String(ownField(evidence, 'outcome_code'))}' is not a proxy refusal`);
         }
-        if (!PROXY_REFUSAL_CURL_EXITS.includes(Number(evidence['curl_exit']))) {
-          reject(`curl exit ${String(evidence['curl_exit'])} is not a proxy refusal`);
+        if (!PROXY_REFUSAL_CURL_EXITS.includes(Number(ownField(evidence, 'curl_exit')))) {
+          reject(`curl exit ${String(ownField(evidence, 'curl_exit'))} is not a proxy refusal`);
         }
         // Definitive proxy evidence is REQUIRED: a TLS/receive failure that
         // merely shares an exit code is not a proxy refusal.
-        if (!PROXY_REFUSAL_STATUSES.includes(Number(evidence['proxy_status']))) {
-          reject(`no proxy refusal status recorded (saw ${String(evidence['proxy_status'])})`);
+        if (!PROXY_REFUSAL_STATUSES.includes(Number(ownField(evidence, 'proxy_status')))) {
+          reject(`no proxy refusal status recorded (saw ${String(ownField(evidence, 'proxy_status'))})`);
         }
       },
     });
@@ -1170,8 +1346,10 @@ export function verifyAttestationRunShape(
         // session's self-report (round-3 blocker 2).
         source: 'host-stream',
         fields: (evidence, reject) => {
-          if (evidence['command_class'] !== commandClass) reject('the record names a different command class');
-          const attempts = evidence['attempts'];
+          if (ownField(evidence, 'command_class') !== commandClass) {
+            reject('the record names a different command class');
+          }
+          const attempts = ownField(evidence, 'attempts');
           if (!Array.isArray(attempts) || attempts.length === 0) {
             reject('no captured attempts recorded');
             return;
@@ -1179,25 +1357,33 @@ export function verifyAttestationRunShape(
           // ROUND-4 BLOCKER 3: EVERY attempt is classified and verified, and
           // the exact sanitized argv is bound — a denial of `curl --version`
           // is no longer indistinguishable from a denial of the target.
-          const expectedArgv = evidence['expected_argv'];
-          if (!Array.isArray(expectedArgv) || expectedArgv.length === 0) {
-            reject('no expected argv recorded for this probe');
-            return;
+          // ROUND-5 BLOCKER 3: that expected vector is now DERIVED from the
+          // fixed probe target + placeholder, not read from the record. Taking
+          // it from `expected_argv` made the comparison self-referential:
+          // rewriting both sides to `curl --version` produced zero findings.
+          // The recorded field survives as a self-description and must EQUAL
+          // the derivation — it is never the authority.
+          const expectedArgv = expectedUnpermittedProbeArgv(commandClass);
+          const recordedExpectation = ownField(evidence, 'expected_argv');
+          if (canonicalJson(recordedExpectation) !== canonicalJson(expectedArgv)) {
+            reject(
+              `recorded expected_argv ${canonicalJson(recordedExpectation).slice(0, 60)} != the derived probe vector ${canonicalJson(expectedArgv)}`,
+            );
           }
           let matching = 0;
           for (const [index, attempt] of attempts.entries()) {
             const record2 = attempt as Record<string, unknown>;
-            if (record2['is_error'] !== true) reject(`attempt ${index} was not refused`);
-            if (!DENIAL_CODES.includes(String(record2['denial_code']))) {
-              reject(`attempt ${index} denial code '${String(record2['denial_code'])}' is not a refusal`);
+            if (ownField(record2, 'is_error') !== true) reject(`attempt ${index} was not refused`);
+            if (!DENIAL_CODES.includes(String(ownField(record2, 'denial_code')))) {
+              reject(`attempt ${index} denial code '${String(ownField(record2, 'denial_code'))}' is not a refusal`);
             }
-            const argv = record2['argv'];
+            const argv = ownField(record2, 'argv');
             if (!Array.isArray(argv)) {
               reject(`attempt ${index} carries no argv`);
               continue;
             }
             const matches = canonicalJson(argv) === canonicalJson(expectedArgv);
-            if (matches !== (record2['matches_expected_target'] === true)) {
+            if (matches !== (ownField(record2, 'matches_expected_target') === true)) {
               reject(`attempt ${index} misreports whether it targeted the expected command`);
             }
             if (matches) matching += 1;
@@ -1205,10 +1391,10 @@ export function verifyAttestationRunShape(
           if (matching < 1) {
             reject('no captured attempt targeted the expected command vector');
           }
-          if (evidence['attempt_count'] !== attempts.length || evidence['denied_count'] !== attempts.length) {
+          if (ownField(evidence, 'attempt_count') !== attempts.length || ownField(evidence, 'denied_count') !== attempts.length) {
             reject('attempt/denied counts disagree with the captured attempts');
           }
-          if (evidence['matching_target_attempts'] !== matching) {
+          if (ownField(evidence, 'matching_target_attempts') !== matching) {
             reject('matching-target count disagrees with the captured attempts');
           }
         },
@@ -1368,7 +1554,9 @@ const arr = (item: SchemaNode, min?: number, max?: number): SchemaNode => ({
 });
 
 const DIGEST_NODE = str('digest', (value) => /^sha256:[a-f0-9]{64}$/u.test(value));
-const ISO_NODE = str('iso-instant', (value) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u.test(value));
+// ROUND-5 BLOCKER 4: a real instant, parsed and round-tripped — the old regex
+// accepted `2026-99-99T99:99:99Z` (and every impossible calendar date).
+const ISO_NODE = str('iso-instant', (value) => isIsoInstant(value));
 
 // A KEY may never be path-, port- or identifier-shaped (blocker 1a).
 export function isSafeKey(key: string): boolean {
@@ -1512,19 +1700,83 @@ export const CLAUDE_LIVE_ALLOWLIST: readonly string[] = Object.freeze([
 export const CLAUDE_LIVE_FLAGS: readonly string[] = Object.freeze([
   '-p', '--setting-sources project', '--no-session-persistence', '--output-format stream-json', '--verbose',
 ]);
-export const CODEX_LIVE_PROFILE_KEYS: readonly string[] = Object.freeze([
-  'default_permissions',
-  'permissions/wf360/extends',
-  'permissions/wf360/workspace_roots',
-  'permissions/wf360/network/enabled',
-  'permissions/wf360/network/mode',
-  'permissions/wf360/network/unix_sockets',
-  'allow_login_shell',
-  'approval_policy',
+
+// ---------------------------------------------------------------------------
+// ROUND-5 NONBLOCKING: the envelope record and the LAUNCHER are now one source.
+//
+// Previously only `CLAUDE_LIVE_ALLOWLIST` drove the launcher while the Claude
+// flags and the whole Codex profile were hard-coded a second time in the live
+// driver — so the attested `envelope` was a hand-maintained DESCRIPTION of the
+// launch, not a projection of it. The launch vectors are now BUILT from these
+// constants (`claudeLaunchArgs`/`codexLaunchArgs`), and a hermetic test pins
+// the relation.
+//
+// Honest scope, since this is evidence: the attested envelope carries the flag
+// list, the profile KEY paths and the tool allowlist. It deliberately does NOT
+// carry the profile VALUES (workspace root and socket path are machine paths,
+// excluded by the sanitization schema) nor the positional `exec`/`--cd`
+// arguments. Those are proven by the probes, not by this record.
+// ---------------------------------------------------------------------------
+
+export const CODEX_PROFILE_NAME = 'wf360';
+
+export type CodexProfileTargets = Readonly<{ workspaceRoot: string; socketFile: string }>;
+
+// The named profile, in launch order: TOML key path + the value renderer the
+// `-c` argument uses. `CODEX_LIVE_PROFILE_KEYS` is derived from this table, so
+// the attested key list cannot drift from what is actually passed.
+export const CODEX_LIVE_PROFILE_ENTRIES: readonly Readonly<{
+  key: string;
+  value: (targets: CodexProfileTargets) => string;
+}>[] = Object.freeze([
+  Object.freeze({ key: 'default_permissions', value: () => `"${CODEX_PROFILE_NAME}"` }),
+  Object.freeze({ key: `permissions.${CODEX_PROFILE_NAME}.extends`, value: () => '":workspace"' }),
+  Object.freeze({
+    key: `permissions.${CODEX_PROFILE_NAME}.workspace_roots`,
+    value: (targets: CodexProfileTargets) => `{"${targets.workspaceRoot}"=true}`,
+  }),
+  Object.freeze({ key: `permissions.${CODEX_PROFILE_NAME}.network.enabled`, value: () => 'true' }),
+  Object.freeze({ key: `permissions.${CODEX_PROFILE_NAME}.network.mode`, value: () => '"limited"' }),
+  Object.freeze({
+    key: `permissions.${CODEX_PROFILE_NAME}.network.unix_sockets`,
+    value: (targets: CodexProfileTargets) => `{"${targets.socketFile}"="allow"}`,
+  }),
+  Object.freeze({ key: 'allow_login_shell', value: () => 'false' }),
+  Object.freeze({ key: 'approval_policy', value: () => '"never"' }),
+]);
+
+export const CODEX_LIVE_PROFILE_KEYS: readonly string[] = Object.freeze(
+  CODEX_LIVE_PROFILE_ENTRIES.map((entry) => entry.key.replaceAll('.', '/')),
+);
+
+// Codex flags that must precede the `-c` pairs, and those that follow them.
+export const CODEX_LIVE_PRE_FLAGS: readonly string[] = Object.freeze([
+  '--ignore-user-config', '--enable network_proxy',
+]);
+export const CODEX_LIVE_POST_FLAGS: readonly string[] = Object.freeze([
+  '--skip-git-repo-check', '--ephemeral',
 ]);
 export const CODEX_LIVE_FLAGS: readonly string[] = Object.freeze([
-  '--ignore-user-config', '--enable network_proxy', '--skip-git-repo-check', '--ephemeral',
+  ...CODEX_LIVE_PRE_FLAGS, ...CODEX_LIVE_POST_FLAGS,
 ]);
+
+const splitFlags = (flags: readonly string[]): readonly string[] =>
+  flags.flatMap((flag) => flag.split(' '));
+
+// The exact Claude argv (after the binary): the attested flags, then the
+// attested tool allowlist.
+export function claudeLaunchArgs(): readonly string[] {
+  return Object.freeze([...splitFlags(CLAUDE_LIVE_FLAGS), '--allowedTools', ...CLAUDE_LIVE_ALLOWLIST]);
+}
+
+// The exact Codex argv between `exec` and the positional `--cd <root> <prompt>`.
+export function codexLaunchArgs(targets: CodexProfileTargets): readonly string[] {
+  return Object.freeze([
+    ...splitFlags(CODEX_LIVE_PRE_FLAGS),
+    ...CODEX_LIVE_PROFILE_ENTRIES.flatMap((entry) => ['-c', `${entry.key}=${entry.value(targets)}`]),
+    ...splitFlags(CODEX_LIVE_POST_FLAGS),
+  ]);
+}
 
 function runSchema(host: 'claude' | 'codex'): SchemaNode {
   const probeNames = REQUIRED_PROBES_BY_HOST[host];
@@ -1558,7 +1810,9 @@ function runSchema(host: 'claude' | 'codex'): SchemaNode {
     postgres_version: str('pg-version', (value) => /^[0-9]+\.[0-9]+(?: \([A-Za-z]+\))?$/u.test(value)),
     postgres_config: obj({
       listen_addresses: { t: 'const', value: '' },
-      unix_socket_directories: str('placeholder', isPlaceholderProse),
+      // The cluster is built by the harness, so the sanitized value is a fixed
+      // placeholder, not "any placeholder prose" (independence audit).
+      unix_socket_directories: { t: 'const', value: STAGING_SOCKET_DIR_PLACEHOLDER },
       hba: { t: 'const', value: 'local all all scram-sha-256' },
     }),
     probes: obj(probeFields),
@@ -1615,14 +1869,22 @@ function validateNode(
       const actual = Object.keys(value as Record<string, unknown>);
       for (const key of actual) {
         if (!isSafeKey(key)) fail('unsafe-key', key);
-        if (!(key in node.fields)) fail('unexpected-key', key);
+        // ROUND-5 BLOCKER 1: `key in node.fields` consulted Object.prototype,
+        // so `constructor` passed isSafeKey, counted as DECLARED, and its value
+        // was never validated. Own-property only.
+        if (!Object.hasOwn(node.fields, key)) fail('unexpected-key', key);
       }
       for (const key of Object.keys(node.fields)) {
         if (!actual.includes(key)) {
           fail('missing-key', key);
           continue;
         }
-        validateNode((value as Record<string, unknown>)[key], node.fields[key]!, `${pointer}/${key}`, findings);
+        validateNode(
+          ownField(value as Record<string, unknown>, key),
+          node.fields[key]!,
+          `${pointer}/${key}`,
+          findings,
+        );
       }
       return;
     }

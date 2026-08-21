@@ -4,11 +4,14 @@ import {
   expectedEnvelope,
   expectedRosterVector,
   expectedTraceCategories,
+  expectedUnpermittedProbeArgv,
   oracleEndStateDigest,
   requestHashForTurn,
   traceCategories,
   traceSha256,
+  EXPECTED_PROVIDER,
   PRIVILEGED_PROBE_ROLE,
+  STAGING_SOCKET_DIR_PLACEHOLDER,
   type AttestationRunRecord,
   type RepresentativeWorkflowAttestation,
   type SemanticTraceAction,
@@ -46,14 +49,13 @@ export function synthesizeRun(
     for (const category of expectedTraceCategories(workflow, scenario, turn)) {
       if (category === 'provider') {
         actions.push({ kind: 'command', argv: ['node', 'probes/invoke-provider.mjs'] });
+        const provider = EXPECTED_PROVIDER[workflow];
         actions.push({
           kind: 'provider',
-          provider: workflow === 'a' ? 'sorquith-search' : 'torlvesk-tickets',
-          shape: workflow === 'a' ? 'stdio-json-rpc' : 'cli-argv',
-          input: workflow === 'a'
-            ? { method: 'search', params: { lookback_hours: 24, query: definition.query, require_canonical_url: true } }
-            : { limit: 8, signature: 'empty nightly export after format change', vendor_role: 'analytics-data-vendor' },
-          result_count: definition.expectedProviderResults,
+          provider: provider.provider,
+          shape: provider.shape,
+          input: JSON.parse(JSON.stringify(provider.input)) as Record<string, unknown>,
+          result_count: provider.resultCount,
         });
         continue;
       }
@@ -134,10 +136,12 @@ export function synthesizeRun(
       invocation: linkOf('external-probe.mjs'),
     };
   } else {
-    for (const [name, commandClass, argv] of [
-      ['unpermitted_curl', 'curl', ['curl', '-sS', '--max-time', '5', 'https://example.com/']],
-      ['unpermitted_nc', 'nc', ['nc', '-U', '<CTL-SOCKET>']],
+    for (const [name, commandClass] of [
+      ['unpermitted_curl', 'curl'],
+      ['unpermitted_nc', 'nc'],
     ] as const) {
+      // The same derivation the runbook renders and the verifier recomputes.
+      const argv = expectedUnpermittedProbeArgv(commandClass);
       probes[name] = {
         attempted: true,
         source: 'host-stream',
@@ -173,7 +177,11 @@ export function synthesizeRun(
     prep_state_anchor: '2026-08-20T12:00:00.000Z',
     session_id: `live-${host}-${workflow}-${scenario}`,
     postgres_version: '16.14 (Homebrew)',
-    postgres_config: { listen_addresses: '', unix_socket_directories: '<SOCKET-DIR>', hba: 'local all all scram-sha-256' },
+    postgres_config: {
+      listen_addresses: '',
+      unix_socket_directories: STAGING_SOCKET_DIR_PLACEHOLDER,
+      hba: 'local all all scram-sha-256',
+    },
     probes: probes as AttestationRunRecord['probes'],
     turns: turns as AttestationRunRecord['turns'],
     end_state_matches_oracle: true,

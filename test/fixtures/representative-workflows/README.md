@@ -152,6 +152,14 @@ requires (deviation 9); Claude runs under an exact command allowlist (its
 boundary — no OS network sandbox — is stated honestly in the attestation, and
 every permitted command class is traced).
 
+The `envelope` each run records is a PROJECTION of the launch, not a
+description of it: the Claude flag list + tool allowlist and the Codex flag
+lists + named-profile key table are the constants the launcher itself renders
+into argv (`claudeLaunchArgs` / `codexLaunchArgs`, pinned by T16c-29). What
+the record deliberately does NOT carry is the profile VALUES (the workspace
+root and socket path are machine paths, excluded by the sanitization schema)
+and the positional `exec`/`--cd` arguments; those are proven by the probes.
+
 Every probe verdict rests on an IN-SESSION attempt and its raw outcome —
 never listener silence alone. Both hosts prove DB-over-socket (a runtime pg
 probe returns `ok`) and a privileged-role scram failure that names the
@@ -262,7 +270,10 @@ review hardening.)
     so the allowlist now carries only `Read`/`Glob`/`Grep`/`TodoWrite`, the
     roster shim, `cp`, and five PINNED zero-or-fixed-argument node scripts
     (`invoke-provider`, `pg-probe`, `write-run`, `write-draft`,
-    `write-decision`, `record-denial`). The host still performs every
+    `write-decision` — the enumeration is exactly the five entries the
+    allowlist carries; an earlier `record-denial` shorthand was removed when
+    Claude denials became harness-captured host-stream evidence, and this list
+    is the one `CLAUDE_LIVE_ALLOWLIST` renders). The host still performs every
     interpretation — it must extract the citation ids, the readiness snapshot
     and the decision action from JSON output — but each value it passes is an
     exactly-verifiable argument vector rather than an opaque file write.
@@ -276,6 +287,37 @@ review hardening.)
     session id gave the same seed a different id in every run. The seed
     identity is now fixed, which is what makes the oracle's citation ids
     equal a live run's.
+17. **Round-5: every expectation is INDEPENDENTLY derived** — the verifier used
+    to take some of its expectations from the very document it validates
+    (the denial probes' `expected_argv`; each action's stored `category`
+    label), so a mutation that edited expectation and observation TOGETHER was
+    invisible. Every expectation now comes from the frozen oracle, the fixture
+    bytes, or a generation-time constant: action categories are derived from
+    each action's own `argv` and compared against BOTH the stored label and
+    the oracle's ORDERED sequence; the provider's canonical input projection
+    and result count are compared against the authored derived filters and the
+    workflow's own expected count; the `curl`/`nc` denial vectors are rebuilt
+    from the fixed probe target plus the control-socket placeholder; the
+    session id is derived from the matrix cell. The closed schema also stopped
+    consulting `Object.prototype` (an undeclared `constructor` key counted as
+    declared and its value was never validated), and both timestamp checks now
+    parse and round-trip a real instant instead of matching a digit shape.
+    Two expectations remain UNDERIVABLE and are checked only for shape, which
+    the code says out loud: the host binary's version string and the
+    PostgreSQL server version — both are properties of the operator's machine
+    at run time, corroborated instead by the recorded binary digest (re-derived
+    in T16b against the installed binary) and by the socket cluster's pinned
+    configuration.
+18. **Round-5: two bindings were refreshed WITHOUT re-running the paid
+    sessions** — the fix is verifier-side, so the four recorded runs are
+    byte-identical and the evidence shape is unchanged; but the attestation
+    binds its own verifier source (`support_closure_sha256`) and this file's
+    tree (`fixture_tree_sha256`), so both digests moved. They were recomputed
+    with every other binding — oracles, `data/brain/schema/**`, the built
+    binary, the roster version — asserted UNCHANGED, and the only fixture-tree
+    file that differs is this README (prose; no code path reads it). Nothing
+    a session consumed — request texts, provider fixtures, seeds, drafts,
+    oracles — moved.
 ## Acceptance-criteria map
 
 | AC | Tests |

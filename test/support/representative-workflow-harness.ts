@@ -2208,6 +2208,23 @@ export type NormalizedOutcome = Readonly<{
   replacementMap: Readonly<Record<string, string>>;
 }>;
 
+// ROUND-5 BLOCKER 4: a REAL instant, not a syntactic shape. The old regex
+// accepted `2026-99-99T99:99:99Z`, and so did the attestation's ISO node. A
+// value is an instant only if it parses AND round-trips: `Date.parse` already
+// refuses out-of-range fields, and the round-trip additionally refuses the
+// calendar overflows the ES ISO parser silently normalizes (`2026-02-31`
+// becomes March 3rd; `T24:00:00` becomes the next midnight).
+export function isIsoInstant(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/u.exec(value);
+  if (match === null) return false;
+  const millis = Date.parse(value);
+  if (!Number.isFinite(millis)) return false;
+  const fraction = match[1] ?? '';
+  const canonical = `${value.slice(0, 19)}${fraction === '' ? '.000' : fraction.padEnd(4, '0')}Z`;
+  return new Date(millis).toISOString() === canonical;
+}
+
 export function normalizeWorkflowOutcome(outcome: WorkflowOutcome): NormalizedOutcome {
   const copy = JSON.parse(JSON.stringify(outcome)) as Record<string, unknown>;
   const replacementMap: Record<string, string> = {};
@@ -2224,15 +2241,18 @@ export function normalizeWorkflowOutcome(outcome: WorkflowOutcome): NormalizedOu
       cursor = next as Record<string, unknown>;
     }
     const leaf = segments.at(-1)!;
-    if (cursor === undefined || !(leaf in cursor)) {
+    // ROUND-5 BLOCKER 1 (the same class): `in` consults Object.prototype, so
+    // a pointer ending at `constructor` would "resolve" against the prototype.
+    if (cursor === undefined || !Object.hasOwn(cursor, leaf)) {
       throw new Error(`temporal pointer ${pointer} does not resolve (totality violated)`);
     }
     // ROUND-4 BLOCKER 4: a temporal position must actually HOLD an ISO
     // timestamp string. Stringifying whatever is there let a non-conforming
     // value (an object, a number, prose) normalize to the same placeholder and
-    // deep-equal the oracle.
+    // deep-equal the oracle. ROUND-5 BLOCKER 4: the shape check is now a real
+    // instant check — an impossible calendar/time value is refused.
     const raw = cursor[leaf];
-    if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u.test(raw)) {
+    if (!isIsoInstant(raw)) {
       throw new Error(
         `temporal pointer ${pointer} does not hold an ISO timestamp (saw ${JSON.stringify(raw)?.slice(0, 60)})`,
       );
