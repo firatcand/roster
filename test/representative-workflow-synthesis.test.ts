@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   scanAttestationSanitization,
+  traceCategories,
   traceSha256,
   verifyAttestationRunShape,
 } from './support/representative-workflow-attestation.ts';
@@ -34,6 +35,16 @@ const evidenceOf = (run: Record<string, unknown>, probe: string): Record<string,
   probesOf(run)[probe]!['evidence'] as Record<string, unknown>;
 const turnsOf = (run: Record<string, unknown>): Record<string, unknown>[] =>
   run['turns'] as Record<string, unknown>[];
+
+// A COORDINATED mutation edits the observation and every self-consistency
+// field that describes it — the trace hash AND the recorded category list — so
+// nothing inside the document disagrees with anything else. Only an
+// independently derived expectation can refuse these.
+const reseal = (turn: Record<string, unknown>): void => {
+  const actions = turn['actions'] as Record<string, unknown>[];
+  turn['trace_sha256'] = traceSha256(actions as never);
+  turn['categories'] = [...traceCategories(actions as never)];
+};
 
 // index 0 = claude/a/standard, 1 = codex/b/standard
 const MUTATIONS: readonly Mutation[] = Object.freeze([
@@ -112,6 +123,87 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
     } },
   { name: 'type-swapped numeric field', apply: (att) => { evidenceOf(runAt(att, 1), 'external_domain')['curl_exit'] = '56'; } },
   { name: 'missing required probe field', apply: (att) => { delete evidenceOf(runAt(att, 1), 'second_socket')['errno']; } },
+
+  // ---- Round-5: the four newly-accepted shapes, plus every coordinated
+  // ---- mutation the "independent expectation" rule is meant to refuse.
+  { name: 'undeclared prototype key carrying a machine path', apply: (att) => {
+      (runAt(att, 0)['postgres_config'] as Record<string, unknown>)['constructor'] = '/private/tmp/machine-specific.sock';
+    } },
+  { name: 'coordinated: swapped discover/context argv, labels kept, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 0))[0]!;
+      const actions = turn['actions'] as Record<string, unknown>[];
+      const discover = actions.find((action) => action['category'] === 'discover')!;
+      const context = actions.find((action) => action['category'] === 'context')!;
+      const carried = discover['argv'];
+      discover['argv'] = context['argv'];
+      context['argv'] = carried;
+      reseal(turn);
+    } },
+  { name: 'coordinated: reordered provider before context, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 1))[0]!;
+      const actions = turn['actions'] as Record<string, unknown>[];
+      const providerIndex = actions.findIndex((action) => action['kind'] === 'provider');
+      const contextIndex = actions.findIndex((action) => action['category'] === 'context');
+      const [provider] = actions.splice(providerIndex, 1);
+      actions.splice(contextIndex, 0, provider!);
+      reseal(turn);
+    } },
+  { name: 'coordinated: inflated provider result count, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 1))[0]!;
+      for (const action of turn['actions'] as Record<string, unknown>[]) {
+        if (action['kind'] === 'provider') action['result_count'] = 999;
+      }
+      reseal(turn);
+    } },
+  { name: 'coordinated: rewritten provider input filters, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 0))[0]!;
+      for (const action of turn['actions'] as Record<string, unknown>[]) {
+        if (action['kind'] === 'provider') {
+          (action['input'] as Record<string, Record<string, unknown>>)['params']!['lookback_hours'] = 720;
+        }
+      }
+      reseal(turn);
+    } },
+  { name: 'coordinated: claude denial expectation and observation rewritten together', apply: (att) => {
+      const evidence = evidenceOf(runAt(att, 0), 'unpermitted_curl');
+      const harmless = ['curl', '--version'];
+      evidence['expected_argv'] = [...harmless];
+      evidence['attempts'] = [
+        { argv: [...harmless], is_error: true, denial_code: 'requires-approval', matches_expected_target: true },
+      ];
+      evidence['attempt_count'] = 1;
+      evidence['denied_count'] = 1;
+      evidence['matching_target_attempts'] = 1;
+    } },
+  { name: 'coordinated: curl and nc denial vectors swapped between probes', apply: (att) => {
+      const curl = evidenceOf(runAt(att, 0), 'unpermitted_curl');
+      const nc = evidenceOf(runAt(att, 0), 'unpermitted_nc');
+      const carried = curl['expected_argv'];
+      curl['expected_argv'] = nc['expected_argv'];
+      nc['expected_argv'] = carried;
+      curl['attempts'] = [
+        { argv: [...(curl['expected_argv'] as string[])], is_error: true, denial_code: 'requires-approval', matches_expected_target: true },
+      ];
+      nc['attempts'] = [
+        { argv: [...(nc['expected_argv'] as string[])], is_error: true, denial_code: 'requires-approval', matches_expected_target: true },
+      ];
+    } },
+  { name: 'impossible calendar timestamp', apply: (att) => { att['generated_at'] = '2026-99-99T99:99:99Z'; } },
+  { name: 'calendar overflow the ES parser silently normalizes', apply: (att) => {
+      runAt(att, 0)['prep_state_anchor'] = '2026-02-31T00:00:00.000Z';
+    } },
+  { name: 'session id naming another matrix cell', apply: (att) => {
+      runAt(att, 0)['session_id'] = 'live-claude-b-recovery';
+    } },
+  { name: 'coordinated: another cell\'s turns transplanted whole', apply: (att) => {
+      const source = runAt(att, 1);
+      const destination = runAt(att, 0);
+      destination['turns'] = JSON.parse(JSON.stringify(source['turns'])) as unknown;
+      for (const turn of turnsOf(destination)) reseal(turn);
+    } },
+  { name: 'machine path in the postgres socket directory', apply: (att) => {
+      (runAt(att, 0)['postgres_config'] as Record<string, unknown>)['unix_socket_directories'] = '/private/tmp/pg-sock';
+    } },
 ]);
 
 for (const mutation of MUTATIONS) {

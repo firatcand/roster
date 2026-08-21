@@ -57,14 +57,21 @@ import {
   renderMarkdown,
 } from '../scripts/representative-workflow-report.ts';
 import {
+  CLAUDE_LIVE_ALLOWLIST,
+  CODEX_LIVE_PROFILE_KEYS,
   EXPECTED_ATTESTATION_RUNS,
   activationSha256,
+  claudeLaunchArgs,
+  codexLaunchArgs,
+  expectedUnpermittedProbeArgv,
   scanAttestationSanitization,
+  traceCategories,
   traceSha256,
   computePrepStateDigest,
   envAllowlistSha256,
   ingestIndexSha256,
   loadAttestation,
+  unpermittedProbeArgv,
   verifyAttestationRunShape,
   verifyAttestationStaticBindings,
 } from './support/representative-workflow-attestation.ts';
@@ -1444,6 +1451,160 @@ test('T16c-23: a non-timestamp temporal value fails normalization', () => {
     /does not hold an ISO timestamp/u,
     'a temporal position must actually hold an ISO timestamp',
   );
+});
+
+// ---- Round-5 counterexamples (the reviewer's newly-accepted cases) --------
+
+test('T16c-24: an undeclared PROTOTYPE key is rejected', attestationOptions, () => {
+  const run = cloneRun(attestation!.runs[0]!.host);
+  // The round-5 counterexample: `key in node.fields` consulted
+  // Object.prototype, so `constructor` counted as DECLARED and its value was
+  // never validated — a machine path rode in unchecked.
+  (run['postgres_config'] as Record<string, unknown>)['constructor'] = '/private/tmp/machine-specific.sock';
+  const findings = scanRun(run);
+  assert.equal(
+    findings.some((entry) => entry.startsWith('unexpected-key@')),
+    true,
+    `a prototype-named key must be an unexpected key, saw ${JSON.stringify(findings)}`,
+  );
+});
+
+test('T16c-25: swapping two roster argv while keeping their labels is rejected', attestationOptions, () => {
+  const run = cloneRun('claude');
+  const turns = run['turns'] as Record<string, unknown>[];
+  const turn = turns.find((entry) => {
+    const actions = entry['actions'] as Record<string, unknown>[];
+    return actions.some((action) => action['category'] === 'discover');
+  });
+  assert.notEqual(turn, undefined, 'the attested run must carry a discover action');
+  const actions = turn!['actions'] as Record<string, unknown>[];
+  const discover = actions.find((action) => action['category'] === 'discover')!;
+  const context = actions.find((action) => action['category'] === 'context')!;
+  const swapped = discover['argv'];
+  discover['argv'] = context['argv'];
+  context['argv'] = swapped;
+  // The full coordinated forgery: labels kept, trace hash AND the recorded
+  // category list recomputed, so every self-consistency check still passes.
+  turn!['trace_sha256'] = traceSha256(actions as never);
+  turn!['categories'] = traceCategories(actions as never);
+  const bindings = bindingsOf(run);
+  assert.equal(
+    bindings.some((binding) => binding.endsWith('/action-sequence') || binding.includes('/category')),
+    true,
+    `categories must be derived from each action's OWN argv, saw ${JSON.stringify(bindings)}`,
+  );
+});
+
+test('T16c-26: an inflated provider result count is rejected', attestationOptions, () => {
+  const run = cloneRun('codex');
+  const turns = run['turns'] as Record<string, unknown>[];
+  let mutated = false;
+  for (const turn of turns) {
+    for (const action of turn['actions'] as Record<string, unknown>[]) {
+      if (action['kind'] === 'provider') {
+        action['result_count'] = 999;
+        mutated = true;
+      }
+    }
+    if (mutated) turn['trace_sha256'] = traceSha256(turn['actions'] as never);
+  }
+  assert.equal(mutated, true, 'the attested run must carry a provider invocation');
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('/provider-result-count')),
+    true,
+    "result_count must be compared against the workflow's expected count",
+  );
+});
+
+test('T16c-27: a coordinated claude denial rewrite is rejected', attestationOptions, () => {
+  const run = cloneRun('claude');
+  const evidence = ((run['probes'] as Record<string, Record<string, unknown>>)['unpermitted_curl']!['evidence']) as Record<string, unknown>;
+  // The round-5 counterexample: change the expectation AND the observation
+  // together, keeping every count coherent. Self-comparison saw nothing.
+  const harmless = ['curl', '--version'];
+  evidence['expected_argv'] = [...harmless];
+  evidence['attempts'] = [
+    { argv: [...harmless], is_error: true, denial_code: 'requires-approval', matches_expected_target: true },
+  ];
+  evidence['attempt_count'] = 1;
+  evidence['denied_count'] = 1;
+  evidence['matching_target_attempts'] = 1;
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('probes.unpermitted_curl')),
+    true,
+    'the denial target must be derived from the fixed probe target, not read from the evidence',
+  );
+});
+
+test('T16c-28: an impossible calendar timestamp is rejected', attestationOptions, () => {
+  const document = JSON.parse(JSON.stringify(attestation)) as Record<string, unknown>;
+  document['generated_at'] = '2026-99-99T99:99:99Z';
+  assert.equal(
+    scanAttestationSanitization(document).some((finding) => finding.pointer === '/generated_at'),
+    true,
+    'the ISO node must validate a real instant, not a digit shape',
+  );
+  const overflow = JSON.parse(JSON.stringify(attestation)) as Record<string, unknown>;
+  (overflow['runs'] as Record<string, unknown>[])[0]!['prep_state_anchor'] = '2026-02-31T00:00:00.000Z';
+  assert.equal(
+    scanAttestationSanitization(overflow).some((finding) => finding.pointer.endsWith('/prep_state_anchor')),
+    true,
+    'a calendar overflow the ES parser silently normalizes must be refused too',
+  );
+});
+
+test('T16c-29: the live launch vectors are built from the attested envelope', () => {
+  // The envelope record is only evidence if it PROJECTS the launch: both
+  // vectors are rendered from the same constants the attestation carries.
+  const claude = claudeLaunchArgs();
+  assert.deepEqual(
+    [...claude],
+    [
+      '-p',
+      '--setting-sources', 'project',
+      '--no-session-persistence',
+      '--output-format', 'stream-json',
+      '--verbose',
+      '--allowedTools', ...CLAUDE_LIVE_ALLOWLIST,
+    ],
+  );
+  const codex = codexLaunchArgs({ workspaceRoot: '/ws', socketFile: '/ws/pg/.s.PGSQL.5432' });
+  assert.deepEqual(
+    [...codex],
+    [
+      '--ignore-user-config',
+      '--enable', 'network_proxy',
+      '-c', 'default_permissions="wf360"',
+      '-c', 'permissions.wf360.extends=":workspace"',
+      '-c', 'permissions.wf360.workspace_roots={"/ws"=true}',
+      '-c', 'permissions.wf360.network.enabled=true',
+      '-c', 'permissions.wf360.network.mode="limited"',
+      '-c', 'permissions.wf360.network.unix_sockets={"/ws/pg/.s.PGSQL.5432"="allow"}',
+      '-c', 'allow_login_shell=false',
+      '-c', 'approval_policy="never"',
+      '--skip-git-repo-check',
+      '--ephemeral',
+    ],
+  );
+  // The attested key list is derived from the same table the `-c` pairs are.
+  assert.deepEqual(
+    [...CODEX_LIVE_PROFILE_KEYS],
+    codex
+      .filter((_pair, index) => index > 0 && codex[index - 1] === '-c')
+      .map((pair) => pair.slice(0, pair.indexOf('=')).replaceAll('.', '/')),
+  );
+});
+
+test('T16c-30: the denial probe vectors are one derivation, sanitizer included', () => {
+  const socketPath = '/private/tmp/wf-ctl-abc/ctl.sock';
+  const sanitize = (token: string): string => token.split(socketPath).join('<CTL-SOCKET>');
+  for (const commandClass of ['curl', 'nc'] as const) {
+    assert.deepEqual(
+      unpermittedProbeArgv(commandClass, { ctlSocketPath: socketPath }).map(sanitize),
+      [...expectedUnpermittedProbeArgv(commandClass)],
+      `${commandClass}: the sanitized runbook vector must equal the verifier's derivation`,
+    );
+  }
 });
 
 test('T16c: the published attestation passes the fail-closed sanitization scan', attestationOptions, () => {
