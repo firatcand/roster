@@ -161,6 +161,32 @@ test('the tree sweep catches canary-bearing names on symlinks, directories, and 
   }
 });
 
+// r5 blocker 3 — planted control: the sweep must REFUSE an unreadable subtree
+// rather than report a clean result it never verified.
+test('the tree sweep fails loudly on an unreadable subtree instead of skipping it (r5 planted control)', {
+  skip: process.platform === 'win32'
+    ? 'POSIX only (mode bits)'
+    : (process.getuid?.() === 0 ? 'root bypasses directory permissions' : false),
+}, () => {
+  const base = mkdtempSync(join(tmpdir(), 'roster-364-unreadable-'));
+  const blocked = join(base, 'blocked');
+  try {
+    mkdirSync(blocked);
+    writeFileSync(join(blocked, 'hidden.txt'), 'clean bytes\n');
+    // Sanity: readable → a clean sweep.
+    assert.deepEqual(sweepTreeForCanaries([base], [unshapedCanary('unreadable')]), []);
+    chmodSync(blocked, 0o000);
+    assert.throws(
+      () => sweepTreeForCanaries([base], [unshapedCanary('unreadable')]),
+      /canary sweep could not read .*blocked.* leaves the absence claim unproven/s,
+      'an unreadable subtree must fail the sweep, not silently pass it',
+    );
+  } finally {
+    chmodSync(blocked, 0o700);
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('the placeholder exemption cannot hide a later real credential of the same shape (r2 blocker 2b planted control)', () => {
   // The EXACT documented placeholder line, then a REAL-shaped credential of the
   // SAME rule class later in the same file, under the exempted label. The

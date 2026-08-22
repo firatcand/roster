@@ -42,6 +42,10 @@ const MAX_SWEEP_FILE_BYTES = 32 * 1024 * 1024;
 // every intermediate path component under the swept roots — is checked for
 // canary occurrences BEFORE any skip decision. Skips (symlinks, exclusions,
 // non-regular files) affect CONTENT reading only, never the name check.
+// r5 blocker 3: an UNREADABLE subtree is a loud failure, not a silent skip. A
+// sweep whose claim is "the canary appears nowhere" cannot quietly decline to
+// look somewhere — an unreadable directory means the assertion is unproven, so
+// the sweep throws and names the path instead of returning a clean result.
 export function sweepTreeForCanaries(
   roots: readonly string[],
   canaries: readonly string[],
@@ -55,8 +59,11 @@ export function sweepTreeForCanaries(
     let names: string[];
     try {
       names = readdirSync(dir);
-    } catch {
-      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? 'unknown';
+      throw new Error(
+        `canary sweep could not read '${dir}' (${code}) — an unreadable subtree leaves the absence claim unproven`,
+      );
     }
     for (const name of names) {
       if ((entries += 1) > MAX_SWEEP_ENTRIES) throw new Error('canary sweep exhausted its entry bound — raise it consciously');
