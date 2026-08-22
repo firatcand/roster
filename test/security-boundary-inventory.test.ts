@@ -22,6 +22,88 @@
 // NOTE (CI): the dbOpts-gated tests in this file require a credentialed
 // PostgreSQL (ROSTER_BRAIN_ADMIN_URL); they skip visibly without it and MUST
 // run in the credentialed CI lane to count as proof.
+//
+// ===========================================================================
+// SCOPE OF THE T-INV FILE-ACCESS AUDIT (T-INV-1 / 1W / 1S / 1P) — READ THIS
+// BEFORE CITING IT. Owner descope decision, plans/tasks/364.plan.md §14.
+// ===========================================================================
+//
+// WHAT THIS AUDIT CLAIMS. It enforces a KNOWN, ENUMERATED set of rules over
+// `src/**`, each with a planted positive control in T-INV-1P proving the rule
+// actually fires:
+//   (1) RECOGNIZED-SHAPE INVENTORY (T-INV-1 / T-INV-1W). Filesystem access
+//       written in a recognized shape — a single-quoted static import of
+//       node:fs / node:fs/promises / fs-extra, consumed by a direct call, a
+//       direct member call on a default/namespace binding, or the sanctioned
+//       fs-extra default destructure — is DISCOVERED (never hand-enumerated),
+//       classified read-vs-mutation (open calls per-call by their flags), and
+//       matched EXACTLY against the classified allowlists below. Within that
+//       recognized shape the audit is FAIL-CLOSED: an unclassified site, a
+//       count drift, a stale allowlist entry, an fs export in none of the
+//       read/mutation/inert families, an open call whose flags do not fully
+//       consume, a non-call alias reference, and a dead import each FAIL the
+//       audit by name. A new unclassified recognized-shape mutation still
+//       fails loudly — that property is the point of the suite and does not
+//       change with this descope.
+//   (2) FORBIDDEN-SYNTAX RULES (T-INV-1S). A closed list of syntaxes that
+//       would move access out of (1)'s recognized shape — double-quoted fs
+//       imports, `require()`, dynamic `import()`, re-exports, namespace
+//       bracket access, non-call namespace-member aliases (incl. optional
+//       chains), whole-namespace aliases, and name-spoofed namespace
+//       destructures — fails loudly so the inventory is re-hardened before it
+//       can hide a write.
+//   (3) POSITIVE CONTROLS (T-INV-1P). 18 planted syntaxes, written to tmp
+//       fixtures and never checked in, prove every rule in (1) and (2) fires.
+//
+// WHAT THIS AUDIT DOES NOT CLAIM. It is NOT a proof that every filesystem
+// mutation in `src/**` is detected. A PASS means "no drift in the recognized
+// shape and none of the enumerated escapes"; it must never be read as "no
+// other write can exist". The scanner is a text- and fragment-AST
+// heuristic, not a whole-program TypeScript analysis, and five adversarial
+// review rounds each found a new bypass past the previous round's fix. The
+// classes known to be OUTSIDE its recognition, as of the descope decision:
+//   a. COMMENT/STRING-BLIND ARGUMENT EXTRACTION. `callArgs` walks raw
+//      characters, so a comment or string literal containing a paren or comma
+//      inside a call's argument list mis-splits it —
+//      `openSync(path, 0 /* ) */ | constants.O_WRONLY)` truncates and
+//      `openSync(")", "w")` loses its flags — and the site can take the
+//      read default instead of failing.
+//   b. PARSE-ERROR-RECOVERY ASTs. `consumeFlagExpression` never inspects
+//      `parseDiagnostics`, so a flags fragment TypeScript only recovers from
+//      is classified from the recovery tree rather than refused.
+//   c. SCOPE-BLIND CONST RESOLUTION. `nearestConstBefore` picks the textually
+//      nearest preceding `const` by regex — not the binding in lexical scope
+//      at the call — and is itself comment/string-blind.
+//   d. NUMERIC-LITERAL NORMALIZATION. TypeScript normalizes `0x0`, `0b0`,
+//      `0.0` and `0e0` to the text `"0"`, so the exact-literal-0 read rule
+//      accepts spellings the rule's wording does not describe.
+//   e. TEMPLATE-INTERPOLATION BLANKING. `blankNonCode` blanks `${…}`
+//      interiors, so executable code written inside a template interpolation
+//      is invisible to the reference and namespace-alias audits.
+//   f. `$`-NAMED AND UNICODE-ESCAPED BINDINGS. The identifier patterns cover
+//      `$` in binding names, but the re-export rule's `\w+` does not (so
+//      `export * as $ns from 'node:fs'` is not matched), and no rule decodes
+//      Unicode escapes in identifiers (a backslash-u-0066 spelling of `fs`) —
+//      such a binding is neither scanned nor forbidden.
+//   g. WHOLE-NAMESPACE ALIASING beyond the enumerated forms. The alias rules
+//      are pattern-based; an alias produced through a shape none of them
+//      describe (a call, a property of an object literal, an interpolation)
+//      escapes both the counters and the forbidden-syntax list.
+// An exotic write syntax drawn from these classes could therefore enter
+// `src/**` unflagged.
+//
+// WHY IT SHIPS ANYWAY. This suite is a REGRESSION TRIPWIRE over the file
+// boundary, not a completeness proof. In this ticket it earned its keep: the
+// recognized-shape inventory is what surfaced the `brain fs get` unconfined
+// default-path write and the `brain mount` unbounded read, both since
+// hardened, and it is what keeps the classified allowlist (with its
+// per-entry tag + justification) honest as `src/**` changes. Reaching real
+// completeness needs a whole-file TypeScript-program scanner — real scopes,
+// no raw-text argument extraction, `parseDiagnostics` fail-closed, resolved
+// module bindings — which is a scanner rewrite the owner declined for this
+// ticket (§14). Do not describe T-INV as fail-closed over all filesystem
+// mutation; describe it as fail-closed over the recognized shape and the
+// enumerated syntax rules.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -300,12 +382,21 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
 // ---------------------------------------------------------------------------
 // Import-aware filesystem-usage discovery engine (T-INV-1 / T-INV-1W, §13-C1).
 //
-// The audited universe is DISCOVERED, not enumerated by hand: every identifier
-// imported from node:fs / node:fs/promises / fs-extra is classified as a read
-// primitive, a mutation primitive, or explicitly inert — an identifier in none
-// of the three families fails the audit, so a new fs API cannot enter src/**
-// unclassified. Call occurrences of every watched identifier are then counted
-// per module and compared EXACTLY against the classified allowlists below.
+// SCOPE: this engine sees the RECOGNIZED SHAPE defined in the file header —
+// single-quoted static imports of node:fs / node:fs/promises / fs-extra,
+// consumed by direct calls, direct member calls on a default/namespace
+// binding, or the sanctioned fs-extra default destructure. It is fail-closed
+// WITHIN that shape and blind outside it (header classes a–g). It is not a
+// whole-program analysis and does not prove that no other filesystem mutation
+// exists in src/**.
+//
+// Inside the recognized shape the audited universe is DISCOVERED, not
+// enumerated by hand: every identifier imported from those modules is
+// classified as a read primitive, a mutation primitive, or explicitly inert —
+// an identifier in none of the three families fails the audit, so a new fs API
+// cannot enter src/** unclassified in this shape. Call occurrences of every
+// watched identifier are then counted per module and compared EXACTLY against
+// the classified allowlists below.
 //
 // Classification judgment rules (§12-B2/§13-C1):
 //   confined-primitive-owner  the module IS a boundary implementation — its raw
@@ -384,6 +475,9 @@ function countCalls(text: string, localName: string): number {
 }
 
 // The balanced argument list of a call whose '(' is at parenIdx.
+// KNOWN LIMIT (header class a): this walks raw characters and is comment- and
+// string-blind, so a paren or comma inside a comment or string literal in the
+// argument list mis-splits it. Documented, not fixed — see §14.
 function callArgs(text: string, parenIdx: number): string[] {
   let depth = 0;
   const args: string[] = [];
@@ -410,8 +504,11 @@ function callArgs(text: string, parenIdx: number): string[] {
 }
 
 // The nearest `const <id> = <expr>;` whose definition PRECEDES callIdx — so a
-// shadowed const name (two `const flags` in one file) resolves to the one in
-// scope at the call, not the first in the file.
+// shadowed const name (two `const flags` in one file) resolves to the one
+// textually nearest the call, not the first in the file.
+// KNOWN LIMIT (header class c): textual position is not lexical scope, and the
+// pattern is comment/string-blind, so a binding in a sibling scope or written
+// inside a comment can be picked. Documented, not fixed — see §14.
 function nearestConstBefore(text: string, id: string, callIdx: number): string | null {
   const re = new RegExp(`const\\s+${id}\\s*(?::[^=]+)?=\\s*([^;]+);`, 'g');
   let best: string | null = null;
@@ -427,11 +524,15 @@ function nearestConstBefore(text: string, id: string, callIdx: number): string |
 // its flags argument (arg index 1). A missing flags arg defaults to O_RDONLY
 // (read). A string literal with w/a/+ is a write; O_WRONLY/O_RDWR/O_CREAT/
 // O_APPEND/O_TRUNC anywhere in the (optionally const-resolved) flags is a write.
-// r2 blocker 3: flag classification FAILS CLOSED. A flags expression that is
-// neither a literal, nor contains a recognizable read/write token, nor resolves
-// (recursively, depth-limited) to only-recognized terms, is 'unknown' — an
-// AUDIT FAILURE naming the site, never a default-read (r2 blocker 3 /
-// r3 blocker 1a strict term resolution — see resolveFlagTerms).
+// r2 blocker 3: flag classification FAILS CLOSED over the flags EXPRESSION it
+// was handed. A flags expression that is neither a literal, nor contains a
+// recognizable read/write token, nor resolves (recursively, depth-limited) to
+// only-recognized terms, is 'unknown' — an AUDIT FAILURE naming the site,
+// never a default-read (r2 blocker 3 / r3 blocker 1a strict term resolution).
+// The expression itself is extracted by raw-character argument splitting, which
+// is comment- and string-blind (header class a) and only recovers a fragment
+// AST (header class b) — so this rule is fail-closed on what it sees, not on
+// what a hostile author could write.
 
 function classifyOpenCalls(
   text: string,
@@ -530,6 +631,9 @@ function consumeFlagNode(
   if (ts.isNumericLiteral(node)) {
     // The exact literal 0 is O_RDONLY; every other numeric literal — decimal,
     // hex, octal, binary — is an audit failure. No arithmetic blessing.
+    // KNOWN LIMIT (header class d): TypeScript normalizes 0x0/0b0/0.0/0e0 to
+    // the text "0", so those spellings also read as O_RDONLY. They denote the
+    // same value, but the rule accepts more spellings than it describes.
     if (node.text === '0') out.read = true;
     else out.failed = true;
     return;
@@ -590,6 +694,9 @@ function classifyOpenFlags(
 // inside prose or a message is not a reference; an alias cannot live inside a
 // string. Template-expression interiors are blanked too — an alias ASSIGNMENT
 // cannot occur there, only a (rare) stringified function reference, accepted.
+// KNOWN LIMIT (header class e): `${…}` interiors ARE executable code, so an
+// alias or namespace reference written inside one is invisible to the audits
+// that consume this. Documented, not fixed — see §14.
 function blankNonCode(text: string): string {
   const out = text.split('');
   type State = 'code' | 'line' | 'block' | 'single' | 'double' | 'template';
@@ -829,9 +936,11 @@ function diffAgainstAllowlist(actual: FsOccurrence[], allow: AuditAllowlist): st
   return problems.sort();
 }
 
-// T-INV-1 (§3.1): the closed set of file-READ sites. Default reads of workspace
-// data route through the confined primitives; the only external reads are the
-// argv-granted sites; everything else is a classified owner.
+// T-INV-1 (§3.1): the classified set of RECOGNIZED file-READ sites. Default
+// reads of workspace data route through the confined primitives; the only
+// external reads are the argv-granted sites; everything else is a classified
+// owner. Closed over the recognized shape (file header), not over every
+// conceivable read syntax.
 const READ_ALLOWLIST: AuditAllowlist = {
   'src/commands/dream.ts': {
     readCappedFileSync: { n: 1, tag: 'argv-granted-external-read', why: 'dream candidate --file, capped (dream.ts:170)' },
@@ -964,7 +1073,10 @@ const READ_ALLOWLIST: AuditAllowlist = {
   },
 };
 
-// T-INV-1W (§11-A2/§12-B2/§13-C1): the classified complete write inventory.
+// T-INV-1W (§11-A2/§12-B2/§13-C1): the classified inventory of RECOGNIZED
+// write sites — every mutation the engine can see, tagged and justified.
+// Complete over the recognized shape (file header), not over every conceivable
+// write syntax.
 const WRITE_ALLOWLIST: AuditAllowlist = {
   'src/commands/doctor.ts': {
     chmodSync: { n: 2, tag: 'v1-legacy', why: 'v1 doctor --fix .env/agent-env permission repair (the .env write itself now publishes 0o600 via atomicWriteFile, NB1)' },
@@ -1096,26 +1208,44 @@ const WRITE_ALLOWLIST: AuditAllowlist = {
   },
 };
 
-test('T-INV-1 — the file-READ surface of src/** is a closed classified set (acceptance 1)', () => {
+const SCOPE_NOTE =
+  'SCOPE: this audit covers filesystem access in the RECOGNIZED SHAPE only '
+  + '(single-quoted static fs imports consumed by direct calls / direct member calls / the '
+  + 'sanctioned fs-extra destructure). It is fail-closed within that shape and blind outside it — '
+  + 'see the KNOWN UNRECOGNIZED CLASSES a-g in this file\'s header. A pass here is NOT a proof that '
+  + 'src/** contains no other filesystem access.';
+
+test('T-INV-1 — every RECOGNIZED file-READ site in src/** matches the classified allowlist (acceptance 1)', () => {
   const { occurrences, unclassified } = scanSourceFsUsage();
-  assert.deepEqual(unclassified, [], `fs identifiers outside every classification family:\n${unclassified.join('\n')}`);
+  assert.deepEqual(
+    unclassified,
+    [],
+    `fs identifiers outside every classification family:\n${unclassified.join('\n')}\n\n${SCOPE_NOTE}`,
+  );
   const problems = diffAgainstAllowlist(occurrences.filter((o) => o.kind === 'read'), READ_ALLOWLIST);
-  assert.deepEqual(problems, [], `read-audit drift:\n${problems.join('\n')}`);
+  assert.deepEqual(problems, [], `read-audit drift:\n${problems.join('\n')}\n\n${SCOPE_NOTE}`);
 });
 
-test('T-INV-1W — the file-WRITE surface of src/** is a closed classified set (acceptance 1, §13-C1)', () => {
+test('T-INV-1W — every RECOGNIZED file-WRITE site in src/** matches the classified allowlist (acceptance 1, §13-C1)', () => {
   const { occurrences } = scanSourceFsUsage();
   const problems = diffAgainstAllowlist(occurrences.filter((o) => o.kind === 'mutation'), WRITE_ALLOWLIST);
-  assert.deepEqual(problems, [], `write-audit drift:\n${problems.join('\n')}`);
+  assert.deepEqual(problems, [], `write-audit drift:\n${problems.join('\n')}\n\n${SCOPE_NOTE}`);
 });
 
 // r1 blocker 4 / r2 blocker 3 — the discovery scan reads fs usage through a
-// single-quoted static-import regex and direct call syntax. That assumption is
-// ENFORCED here, not assumed: no src file may reach a filesystem module by a
-// syntax the scan cannot see — double-quoted imports, `require()`, dynamic
-// `import()`, namespace bracket access, RE-EXPORTS, or destructuring an fs
-// namespace outside the sanctioned fs-extra default pattern. A new such syntax
-// fails loudly so the inventory is re-hardened before it can hide a write.
+// single-quoted static-import regex and direct call syntax. An ENUMERATED list
+// of syntaxes that would move access out of that shape is forbidden here —
+// double-quoted imports, `require()`, dynamic `import()`, namespace bracket
+// access, RE-EXPORTS, or destructuring an fs namespace outside the sanctioned
+// fs-extra default pattern. Each rule below has a planted positive control in
+// T-INV-1P, and a match fails loudly so the inventory is re-hardened before it
+// can hide a write.
+// THIS LIST IS ENUMERATED, NOT EXHAUSTIVE: it forbids the escape syntaxes the
+// five review rounds identified, not every syntax a hostile author could
+// invent. The residual classes are listed a-g in this file's header, and the
+// rules below carry the very limitations named there (regex identifier
+// patterns, comment/string blanking) — so a clean run means "none of the
+// enumerated escapes is present", never "no escape is present".
 // (Aliasing `const w = writeFileSync` is caught by the scan's own reference
 // audit — countReferences vs REFERENCE_ALLOWLIST — proven by T-INV-1P.)
 // r4: `$` is a legal identifier character but NOT a regex word character, so
@@ -1216,16 +1346,21 @@ function findUnscannedSyntax(rootDir: string, labelRoot: string = rootDir): stri
   return problems;
 }
 
-test('T-INV-1S — no src fs access uses a syntax the discovery scan cannot see (acceptance 1)', () => {
+test('T-INV-1S — no src fs access uses one of the ENUMERATED forbidden syntaxes (acceptance 1)', () => {
   const problems = findUnscannedSyntax(join(ROOT, 'src'), ROOT);
-  assert.deepEqual(problems, [], `unscanned fs-access syntax in src/**:\n${problems.join('\n')}`);
+  assert.deepEqual(
+    problems,
+    [],
+    `forbidden (enumerated) fs-access syntax in src/**:\n${problems.join('\n')}\n\n${SCOPE_NOTE}`,
+  );
 });
 
-// r2 blocker 3 — PLANTED POSITIVE CONTROLS: every forbidden syntax and every
-// fail-closed scan rule is proven LIVE against tmp fixtures (never checked in).
-// A rule without a planted control is an assumption; these are the proofs
-// (18 planted syntaxes as of r4).
-test('T-INV-1P — planted fixtures prove the audit actually fails on every escape syntax (acceptance 1)', () => {
+// r2 blocker 3 — PLANTED POSITIVE CONTROLS: every ENUMERATED forbidden syntax
+// and every recognized-shape scan rule is proven LIVE against tmp fixtures
+// (never checked in). A rule without a planted control is an assumption; these
+// are the proofs (18 planted syntaxes as of r4). They prove the rules FIRE —
+// they do not, and cannot, prove the rule set is complete (header classes a-g).
+test('T-INV-1P — planted fixtures prove every enumerated audit rule actually fires (18 syntaxes, acceptance 1)', () => {
   const plant = mkdtempSync(join(tmpdir(), 'roster-364-audit-probe-'));
   try {
     const cases: readonly { name: string; source: string; expect: RegExp; via: 'syntax' | 'scan' }[] = [
