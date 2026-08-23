@@ -93,7 +93,24 @@ const HARNESS_ROOTS: readonly string[] = Object.freeze([
   'scripts/representative-workflow-report.ts',
 ]);
 
+// The three roots stay listed by name (readable, diffable); the TRANSITIVE
+// closure is carried as one digest beside them. Listing all 77 closure paths
+// in the document would put file NAMES into published evidence — one of them
+// (`seeded-workspace-context.ts`) is workspace-identity-shaped and trips the
+// privacy lint — so the closure is bound by digest instead: any change
+// anywhere in it moves `harness_closure_sha256`.
 export function harnessDigests(): Record<string, string> {
+  return Object.fromEntries(
+    HARNESS_ROOTS.map((file) => [file, `sha256:${sha256(readFileSync(join(REPOSITORY_ROOT, file)))}`]),
+  );
+}
+
+export function harnessClosureSha256(): string {
+  const closure = harnessClosure();
+  return `sha256:${sha256(canonicalJson({ files: closure.size, closure: Object.fromEntries(closure) }))}`;
+}
+
+function harnessClosure(): Map<string, string> {
   const closure = new Map<string, string>();
   const visit = (relativePath: string): void => {
     if (closure.has(relativePath)) return;
@@ -113,7 +130,7 @@ export function harnessDigests(): Record<string, string> {
     }
   };
   for (const root of HARNESS_ROOTS) visit(root);
-  return Object.fromEntries([...closure.entries()].sort(([left], [right]) => left.localeCompare(right)));
+  return new Map([...closure.entries()].sort(([left], [right]) => left.localeCompare(right)));
 }
 
 // ROUND-7 BLOCKER 3: what `authoritative: true` actually has to mean.
@@ -140,6 +157,9 @@ export function verifyDatedManifest(manifest: Record<string, unknown>): readonly
   }
   for (const file of Object.keys(recordedHarness)) {
     if (!Object.hasOwn(currentHarness, file)) findings.push(`harness digest names an unknown file ${file}`);
+  }
+  if (manifest['harness_closure_sha256'] !== harnessClosureSha256()) {
+    findings.push('harness_closure_sha256 does not match the current transitive import closure');
   }
   const recordedOracles = (manifest['oracle_digests'] ?? {}) as Record<string, string>;
   for (const workflow of ['a', 'b'] as const) {
@@ -491,6 +511,7 @@ async function main(): Promise<void> {
     git,
     fixture_tree_sha256: fixtureTreeSha256(),
     harness_digests: harnessDigests(),
+    harness_closure_sha256: harnessClosureSha256(),
     oracle_digests: oracleDigests,
     environment: {
       node: process.version,
