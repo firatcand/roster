@@ -1,13 +1,13 @@
 {
  "schema_version": 1,
  "kind": "representative_workflow_manifest",
- "generated_at": "2026-08-23T12:34:43.658Z",
+ "generated_at": "2026-08-23T12:46:32.242Z",
  "authoritative": true,
  "git": {
-  "commit": "078df1c14a144b41b974131d3e70af4391da9e16",
+  "commit": "d3277977cfd8cae5d12a2f1af8168737f7eef84c",
   "dirty": false
  },
- "fixture_tree_sha256": "sha256:da1123c8c2f10e239cae1ae7ea5e395be1b65d1531409d0f29a8f119a4518615",
+ "fixture_tree_sha256": "sha256:69ff9f7975afdb14df3fb0e1f0947208e0761dec280fce98d03a751468d38f14",
  "harness_digests": {
   "test/support/representative-workflow-harness.ts": "sha256:42ba8ceb05b9c77b993cf2929415dc1a43fa2e45c91cfc032ef09e2edf6f44bd",
   "test/representative-workflows.test.ts": "sha256:94819e8fd230eb99561687576c2f2dcfe53b6f87190fd801e86798d6638879b8",
@@ -268,6 +268,6 @@
   }
  ],
  "timings": {
-  "wall_clock_ms": 47641
+  "wall_clock_ms": 47645
  }
 }
