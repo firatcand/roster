@@ -7,8 +7,11 @@
 //     record and its raw readback via composeRun/`run show` carry the
 //     operator's own report bytes verbatim. T-CAN-1 asserts canary PRESENCE in
 //     exactly those two surfaces (characterization, explicitly NOT claimed as
-//     AC6-compliant — §13-C2 owner decision pending) and ABSENCE everywhere
-//     else.
+//     AC6-compliant) and ABSENCE everywhere else. The §13-C2 escalation is
+//     RESOLVED, not pending: the owner decided that `roster run show`
+//     sanitizes by default with verbatim readback behind an explicit flag,
+//     and that change is tracked by issue #410 — #364 characterizes the
+//     shipped behavior and does not implement #410.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
