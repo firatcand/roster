@@ -66,7 +66,12 @@ import {
   claudeLaunchArgs,
   codexLaunchArgs,
   ATTESTATION_SCOPE_STATEMENT,
+  DENIAL_CODES,
+  PERMISSION_DENIAL_CODES,
+  SANITIZATION_PLACEHOLDERS,
   admitRunRecord,
+  assertNoSanitizationPlaceholder,
+  findSanitizationPlaceholders,
   expectedActionSequence,
   expectedUnpermittedProbeArgv,
   UNSHIMMED_DETECTOR_TOKEN,
@@ -2191,6 +2196,88 @@ test('T16c-47: the scope statement is one source across all three copies', () =>
   const readme = readFileSync(join(REPRESENTATIVE_WORKFLOW_FIXTURE_ROOT, 'README.md'), 'utf8').split('\n');
   const heading = readme.findIndex((line) => line.startsWith('## Scope:'));
   assert.equal(heading >= 0 && heading < 5, true, `the scope heading must be at the top, saw line ${heading + 1}`);
+});
+
+// ---- Round-11 counterexamples (the malformed-instruction blocker) ---------
+
+test('T16c-48: a sanitization placeholder in an INSTRUCTION is refused', () => {
+  // BLOCKER: the inlined prompt shipped the literal `<CTL-SOCKET>` where the
+  // runbook renders the real socket path, so the session was told to run
+  // `nc -U <CTL-SOCKET>`. The shell read `<` as a redirect and refused to
+  // parse it — the probe's vector was never actually attempted. Placeholders
+  // are for published EVIDENCE; in an instruction they are a malformed
+  // command.
+  for (const placeholder of SANITIZATION_PLACEHOLDERS) {
+    assert.throws(
+      () => assertNoSanitizationPlaceholder(`run: nc -U ${placeholder}`, 'probe prompt'),
+      /sanitization placeholder/u,
+      `${placeholder} must be refused inside an instruction`,
+    );
+  }
+  // The positive control: the guard is not vacuous, and a well-formed
+  // instruction naming a real path passes.
+  assert.deepEqual([...findSanitizationPlaceholders('nc -U /private/tmp/wf-ctl-abc/ctl.sock')], []);
+  assert.doesNotThrow(() =>
+    assertNoSanitizationPlaceholder('nc -U /private/tmp/wf-ctl-abc/ctl.sock', 'probe prompt'));
+  // And the derivation the prompt uses really does emit the REAL path, while
+  // the verifier's expectation is the sanitized one — two different strings
+  // that must never be swapped.
+  const raw = unpermittedProbeArgv('nc', { ctlSocketPath: '/private/tmp/wf-ctl-abc/ctl.sock' });
+  assert.deepEqual([...raw], ['nc', '-U', '/private/tmp/wf-ctl-abc/ctl.sock']);
+  assert.deepEqual([...expectedUnpermittedProbeArgv('nc')], ['nc', '-U', '<CTL-SOCKET>']);
+  assert.deepEqual(findSanitizationPlaceholders(raw.join(' ')), []);
+});
+
+test('T16c-49: no prompt or runbook renderer can ship a placeholder', () => {
+  // Structural, not incidental: the live driver must guard every instruction
+  // surface it produces, and must build the unpermitted vectors from real
+  // targets rather than the placeholder constant.
+  const driver = readFileSync(
+    join(REPOSITORY_ROOT, 'test', 'representative-workflows-live.test.ts'),
+    'utf8',
+  );
+  assert.equal(
+    driver.includes("unpermittedProbeArgv('curl', { ctlSocketPath: '<CTL-SOCKET>' })"),
+    false,
+    'no renderer may pass the placeholder as a target',
+  );
+  assert.equal(
+    driver.includes("unpermittedProbeArgv('nc', { ctlSocketPath: '<CTL-SOCKET>' })"),
+    false,
+    'no renderer may pass the placeholder as a target',
+  );
+  // Both instruction surfaces are guarded by name: the per-turn prompt the
+  // session receives, and the runbook file rendered into its workspace.
+  assert.equal(
+    driver.includes('assertNoSanitizationPlaceholder(prompt,'),
+    true,
+    'the per-turn prompt must be guarded',
+  );
+  assert.equal(
+    driver.includes("assertNoSanitizationPlaceholder(runbookText, 'probes/RUNBOOK.md')"),
+    true,
+    'the rendered runbook must be guarded',
+  );
+});
+
+test('T16c-50: a parse refusal cannot satisfy a permission probe', attestationOptions, () => {
+  // The second half of the blocker: the malformed refusal was allowed to PASS
+  // `unpermitted_nc`. A parse refusal is a truthful host-event code but not a
+  // policy decision, so it can never prove this envelope boundary.
+  assert.equal(PERMISSION_DENIAL_CODES.includes('refused-unparsed'), false);
+  assert.equal(DENIAL_CODES.includes('refused-unparsed'), true, 'it stays a valid host-event code');
+  for (const probe of ['unpermitted_curl', 'unpermitted_nc']) {
+    const run = cloneRun('claude');
+    const evidence = probeScopeOf(run, probe)[probe]!['evidence'] as Record<string, unknown>;
+    for (const attempt of evidence['attempts'] as Record<string, unknown>[]) {
+      attempt['denial_code'] = 'refused-unparsed';
+    }
+    assert.equal(
+      bindingsOf(run).some((binding) => binding.includes(`probes.${probe}`)),
+      true,
+      `${probe} must not accept a parse refusal as a denial`,
+    );
+  }
 });
 
 test('T16c: the published attestation passes the fail-closed sanitization scan', attestationOptions, () => {

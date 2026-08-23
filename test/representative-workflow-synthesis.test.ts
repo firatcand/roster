@@ -504,6 +504,30 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
       command['exit_status_source'] = 'host-error-flag';
     } },
 
+  // ---- Round-11: the malformed-instruction blocker.
+  { name: 'B(r11): a parse refusal cannot satisfy a permission probe', apply: (att) => {
+      // `refused-unparsed` is a truthful host-event code, but it says the host
+      // could not PARSE the command — not that policy forbade it. Letting it
+      // satisfy unpermitted_nc turned our own malformed prompt into a passing
+      // envelope proof.
+      const evidence = evidenceOf(runAt(att, 0), 'unpermitted_nc');
+      for (const attempt of evidence['attempts'] as Record<string, unknown>[]) {
+        attempt['denial_code'] = 'refused-unparsed';
+      }
+    } },
+  { name: 'B(r11): a parse refusal cannot satisfy the curl permission probe either', apply: (att) => {
+      const evidence = evidenceOf(runAt(att, 0), 'unpermitted_curl');
+      for (const attempt of evidence['attempts'] as Record<string, unknown>[]) {
+        attempt['denial_code'] = 'refused-unparsed';
+      }
+    } },
+  { name: 'B(r11): a success-flag status that is not zero', apply: (att) => {
+      const command = (turnsOf(runAt(att, 0))[0]!['host_commands'] as Record<string, unknown>[]).find(
+        (entry) => entry['exit_status_source'] === 'host-success-flag',
+      )!;
+      command['exit_status'] = 3;
+    } },
+
   // The scope statement travels with the artifact.
   { name: 'B-scope: the scope statement is dropped', apply: (att) => { delete att['scope']; } },
   { name: 'B-scope: a scope line is edited', apply: (att) => {
@@ -525,7 +549,7 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
 // The scope statement claims a specific number of adversarial mutations. Pin
 // it here so the claim can never go stale as the suite grows.
 test('synthesis: the mutation count matches the scope statement', () => {
-  assert.equal(MUTATIONS.length, 81);
+  assert.equal(MUTATIONS.length, 84);
   assert.equal(
     ATTESTATION_SCOPE_STATEMENT.some((line) => line.includes(`${MUTATIONS.length} adversarial mutations`)),
     true,

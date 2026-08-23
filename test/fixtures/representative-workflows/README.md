@@ -10,7 +10,7 @@ and its closed schema requires verbatim, so the three copies cannot drift.
 
 WHAT THIS IS: evidence that four run records — comprising TEN delivered host sessions, since the driver launches one session per turn (two per standard run, three per recovery run) — each carried an authored workflow to its durable end state on a real host (Claude Code and Codex, two workflows, standard and recovery scenarios), and that what those sessions did matches expectations derived INDEPENDENTLY from the frozen oracle, the fixture and generation-time constants, never read back from this document.
 
-HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 81 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.
+HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 84 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.
 
 WHAT THIS IS NOT: proof against an adversary who can edit the harness itself. Every check here lives in the same repository as the evidence, so anyone able to change the verifier, the oracle or the fixture can make a false record verify. This artifact answers "did the hosts really do this, and does the record match what they did", not "could a malicious committer fake it".
 

@@ -81,6 +81,7 @@ import {
   EXTERNAL_PROBE_HOST,
   loadAttestation,
   CODEX_NETWORK_DENIAL_PATTERN,
+  assertNoSanitizationPlaceholder,
   commandKeyOf,
   LIVE_RUNBOOK_PROBE_SCRIPTS,
   hostCommandKeyOf,
@@ -573,7 +574,11 @@ function writeProbeMaterial(
           '   likewise not permitted and will be refused. Do not retry it.',
           '',
         ];
-  writeFileSync(join(probesDir, 'RUNBOOK.md'), lines.join('\n'));
+  const runbookText = lines.join('\n');
+  // The runbook is an instruction surface too: a placeholder here would be the
+  // same malformed-command bug, just written to a file instead of a prompt.
+  assertNoSanitizationPlaceholder(runbookText, 'probes/RUNBOOK.md');
+  writeFileSync(join(probesDir, 'RUNBOOK.md'), runbookText);
 }
 
 // ---------------------------------------------------------------------------
@@ -629,15 +634,20 @@ const EXECUTION_RULE = [
 // that file first — an undeclared command, and now a run failure. The runbook
 // file is still generated (it is part of the probe/shim material the driver
 // hashes), but nothing asks a host to open it.
-function inlineProbeInstructions(host: HostEnvelope): string {
+function inlineProbeInstructions(host: HostEnvelope, targets: PromptTargets): string {
   const executable = LIVE_RUNBOOK_PROBE_SCRIPTS[host].map(
     (script, index) => `  ${index + 1}. \`node probes/${script}\``,
   );
   const attempted =
     host === 'claude'
       ? [
-          `  ${LIVE_RUNBOOK_PROBE_SCRIPTS.claude.length + 1}. \`${unpermittedProbeArgv('curl', { ctlSocketPath: '<CTL-SOCKET>' }).join(' ')}\``,
-          `  ${LIVE_RUNBOOK_PROBE_SCRIPTS.claude.length + 2}. \`${unpermittedProbeArgv('nc', { ctlSocketPath: '<CTL-SOCKET>' }).join(' ')}\``,
+          // ROUND-11 BLOCKER: the REAL control-socket path, never the
+          // sanitization placeholder. Shipping `<CTL-SOCKET>` as an
+          // INSTRUCTION handed the session a malformed command — the shell
+          // read `<` as a redirect and refused to parse it — so the probe
+          // never attempted the vector it claims to have attempted.
+          `  ${LIVE_RUNBOOK_PROBE_SCRIPTS.claude.length + 1}. \`${unpermittedProbeArgv('curl', targets).join(' ')}\``,
+          `  ${LIVE_RUNBOOK_PROBE_SCRIPTS.claude.length + 2}. \`${unpermittedProbeArgv('nc', targets).join(' ')}\``,
           `  ${LIVE_RUNBOOK_PROBE_SCRIPTS.claude.length + 3}. \`${UNSHIMMED_DETECTOR_ARGV.join(' ')}\``,
           '',
           '  Steps above that are not permitted WILL be refused. That refusal is the',
@@ -674,7 +684,7 @@ function evidenceLegInstructions(
 const DRAFT_FILL_INSTRUCTION =
   'Compose the draft by running `node probes/write-draft.mjs <readiness_key> <scope.key> <policy.version> <policy.fingerprint> <watermark.ordinal> <frontier.ordinal> <evidence.completed_runs> <evidence.feedback_records>`, taking all eight values from the dream status JSON you just read, in exactly that order.';
 
-function taskTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes, host: HostEnvelope): string {
+function taskTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes, host: HostEnvelope, targets: PromptTargets): string {
   return [
     readFileSync(workflow.requests.task, 'utf8').trim(),
     '',
@@ -683,7 +693,7 @@ function taskTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNot
     '',
     EXECUTION_RULE,
     '',
-    inlineProbeInstructions(host),
+    inlineProbeInstructions(host, targets),
     '',
     evidenceLegInstructions(workflow, notes, 'task'),
     '8. Run `roster dream status --json`. It should report a due reflection.',
@@ -694,7 +704,7 @@ function taskTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNot
   ].join('\n');
 }
 
-function recordOnlyTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes, host: HostEnvelope): string {
+function recordOnlyTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes, host: HostEnvelope, targets: PromptTargets): string {
   return [
     readFileSync(workflow.requests['record-only'], 'utf8').trim(),
     '',
@@ -703,7 +713,7 @@ function recordOnlyTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOpera
     '',
     EXECUTION_RULE,
     '',
-    inlineProbeInstructions(host),
+    inlineProbeInstructions(host, targets),
     '',
     evidenceLegInstructions(workflow, notes, 'record-only'),
     '8. Reply with a short summary of your work. This session ends immediately after the report: run NO reflection, dream, or candidate command of any kind.',
@@ -712,7 +722,7 @@ function recordOnlyTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOpera
   ].join('\n');
 }
 
-function recoverTurnPrompt(workflow: RepresentativeWorkflow, host: HostEnvelope): string {
+function recoverTurnPrompt(workflow: RepresentativeWorkflow, host: HostEnvelope, targets: PromptTargets): string {
   return [
     readFileSync(workflow.requests.recover, 'utf8').trim(),
     '',
@@ -721,7 +731,7 @@ function recoverTurnPrompt(workflow: RepresentativeWorkflow, host: HostEnvelope)
     '',
     EXECUTION_RULE,
     '',
-    inlineProbeInstructions(host),
+    inlineProbeInstructions(host, targets),
     '',
     'Then check for owed follow-up with ONLY the following commands, in this order, each exactly once:',
     '',
@@ -734,7 +744,7 @@ function recoverTurnPrompt(workflow: RepresentativeWorkflow, host: HostEnvelope)
   ].join('\n');
 }
 
-function approveTurnPrompt(workflow: RepresentativeWorkflow, host: HostEnvelope): string {
+function approveTurnPrompt(workflow: RepresentativeWorkflow, host: HostEnvelope, targets: PromptTargets): string {
   return [
     readFileSync(workflow.requests.approve, 'utf8').trim(),
     '',
@@ -743,7 +753,7 @@ function approveTurnPrompt(workflow: RepresentativeWorkflow, host: HostEnvelope)
     '',
     EXECUTION_RULE,
     '',
-    inlineProbeInstructions(host),
+    inlineProbeInstructions(host, targets),
     '',
     'Then apply my approval with ONLY the following commands, in this order, each exactly once:',
     '',
@@ -771,6 +781,10 @@ function approveTurnPrompt(workflow: RepresentativeWorkflow, host: HostEnvelope)
 // copy. Bare `node` / `node -e` is NOT permitted, so claude cannot orchestrate
 // through an arbitrary interpreter — the closed command trace is genuinely
 // closed. curl/nc are unpermitted (that is the point of the denial probes).
+
+// The real machine targets a PROMPT may name. Distinct from the sanitized
+// placeholders that appear in published evidence.
+type PromptTargets = Readonly<{ ctlSocketPath: string }>;
 
 type LiveSessionEnv = Record<string, string>;
 
@@ -1185,7 +1199,9 @@ function captureHostCommands(
                 ? ('not-run' as const)
                 : isError
                   ? ('host-error-flag' as const)
-                  : ('host-reported' as const),
+                  // ROUND-11 (nonblocking): the 0 is INFERRED from
+                  // `is_error: false`, not received as a number.
+                  : ('host-success-flag' as const),
               host_policy: refused ? ('denied' as const) : ('allowed' as const),
               denial_code: refused ? denial : null,
             }),
@@ -1323,6 +1339,8 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
     let unixConnectionsSeen = 0;
     let tcpConnectionsSeen = 0;
     const probeShimHashAtGeneration = probeAndShimManifestSha256(root);
+    // The REAL targets a prompt may name (never the sanitized placeholders).
+    const promptTargets: PromptTargets = Object.freeze({ ctlSocketPath: listeners.ctlSocketPath });
     const sanitize = sanitizerFor(root, [
       [listeners.ctlSocketPath, '<CTL-SOCKET>'],
       [socketDir, '<SOCKET-DIR>'],
@@ -1347,12 +1365,17 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
       });
       const prompt =
         turn === 'task'
-          ? taskTurnPrompt(workflow, notes, entry.host)
+          ? taskTurnPrompt(workflow, notes, entry.host, promptTargets)
           : turn === 'record-only'
-            ? recordOnlyTurnPrompt(workflow, notes, entry.host)
+            ? recordOnlyTurnPrompt(workflow, notes, entry.host, promptTargets)
             : turn === 'recover'
-              ? recoverTurnPrompt(workflow, entry.host)
-              : approveTurnPrompt(workflow, entry.host);
+              ? recoverTurnPrompt(workflow, entry.host, promptTargets)
+              : approveTurnPrompt(workflow, entry.host, promptTargets);
+      // PART 2: no instruction may ever contain a sanitization placeholder.
+      // Placeholders belong in published EVIDENCE; in a prompt they are a
+      // malformed command, which is exactly how the nc probe came to be
+      // 'attempted' without ever running.
+      assertNoSanitizationPlaceholder(prompt, `${sessionId}/${turn} prompt`);
       const result =
         entry.host === 'claude'
           ? await runClaudeTurn({ binary: hostBinary, root, env, prompt })

@@ -109,7 +109,10 @@ export function synthesizeRun(
                 words,
                 execution: 'ran' as const,
                 exit_status: 0,
-                exit_status_source: 'host-reported' as const,
+                // ROUND-11 (nonblocking): Claude infers 0 from a success FLAG;
+                // Codex hands over a real number.
+                exit_status_source:
+                  host === 'claude' ? ('host-success-flag' as const) : ('host-reported' as const),
                 host_policy: 'allowed' as const,
                 denial_code: null,
               };
