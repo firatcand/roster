@@ -2099,6 +2099,8 @@ test('T16c-44: the read-only grammar refuses every command that can WRITE', () =
     'pwd extra',
     'cat a > out',
     'sed -i s/x/y/ notes/x.json',
+    'echo x > out',
+    'echo x | tee out',
   ]) {
     assert.equal(isReadOnlyInspection(writing), false, `${writing} must NOT be admitted as read-only`);
   }
@@ -2111,6 +2113,7 @@ test('T16c-44: the read-only grammar refuses every command that can WRITE', () =
     'cat a.md | grep readiness | head -3',
     'ls notes | wc -l',
     'cat <HOME>/.agents/skills/roster/SKILL.md',
+    'cat notes/artifact-content.md ; echo ---LS ARTIFACTS--- ; ls -la artifacts',
   ]) {
     assert.equal(isReadOnlyInspection(reading), true, `${reading} must remain admissible`);
   }

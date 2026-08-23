@@ -1,16 +1,19 @@
 {
  "schema_version": 3,
  "kind": "representative_workflow_attestation",
- "generated_at": "2026-08-23T14:14:26.240Z",
+ "generated_at": "2026-08-23T15:15:33.471Z",
  "scope": [
-  "WHAT THIS IS: evidence that four real host sessions (Claude Code and Codex, two workflows, standard and recovery scenarios) each ran a complete authored workflow to its durable end state, and that what they did matches expectations derived INDEPENDENTLY from the frozen oracle, the fixture and generation-time constants — never read back from this document.",
-  "HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 74 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.",
+  "WHAT THIS IS: evidence that four run records — comprising TEN delivered host sessions, since the driver launches one session per turn (two per standard run, three per recovery run) — each carried an authored workflow to its durable end state on a real host (Claude Code and Codex, two workflows, standard and recovery scenarios), and that what those sessions did matches expectations derived INDEPENDENTLY from the frozen oracle, the fixture and generation-time constants, never read back from this document.",
+  "HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 80 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.",
   "WHAT THIS IS NOT: proof against an adversary who can edit the harness itself. Every check here lives in the same repository as the evidence, so anyone able to change the verifier, the oracle or the fixture can make a false record verify. This artifact answers \"did the hosts really do this, and does the record match what they did\", not \"could a malicious committer fake it\".",
-  "KNOWN LIMITS: (1) Codex 0.147.0 exposes no executable-restriction surface, so the Codex command trace rests on DETECTION (the host's own command record cross-checked against the shims, plus a per-turn detector probe) rather than on prevention — an unshimmed command is caught, not blocked. (2) `db_over_socket` remains RUN-scoped rather than per-turn: it rests on the durable rows the whole run committed, so it does not prove which turn wrote them. (3) The PostgreSQL server version stays underivable and is recorded as reported, corroborated only by the pinned socket-cluster configuration."
+  "KNOWN LIMIT 1 — DETECTION, NOT PREVENTION, ON CODEX: Codex 0.147.0 exposes no executable-restriction surface, so an unshimmed command is CAUGHT (by the host's own command record cross-checked against the shims, plus a per-turn detector probe) rather than BLOCKED. Claude's allowlist does prevent; Codex's envelope does not.",
+  "KNOWN LIMIT 2 — db_over_socket IS RUN-SCOPED: it rests on the durable rows the whole run committed, so it does not prove which turn wrote them. Every other probe is per-turn.",
+  "KNOWN LIMIT 3 — THE POSTGRESQL SERVER VERSION IS UNDERIVABLE: it is recorded as reported, corroborated only by the pinned socket-cluster configuration.",
+  "KNOWN LIMIT 4 — UNDECLARED READS ARE JUDGED BY GRAMMAR, NOT BY OBSERVATION: a command outside the shimmed set is admitted only if it matches a closed per-command grammar (cat/ls/pwd, sed as an exact range print, optionally piped into head/tail/wc/grep, plus echo for section labels), where every admitted flag and operand shape is enumerated and no admitted command has any interface that writes a file. The grammar reasons about the command TEXT; it does not observe what the process did, so it is a bound on what an undeclared command COULD do, not a measurement of what it did."
  ],
  "bindings": {
-  "fixture_tree_sha256": "sha256:b7787cd7956790b6a1f0cf9e2274230e081eef4ec449813aee8fc28adcc96e33",
-  "support_closure_sha256": "sha256:05f540767a35f364b94ef3569bb7f7c04fe11c151f5ec7926722092ab7e7bd90",
+  "fixture_tree_sha256": "sha256:f3438a6245ff6e41618bd2fadaccf755629e8b80f23acd2f38b64db51a51473b",
+  "support_closure_sha256": "sha256:2403b747775bd958dfed9c47de6912d133bf99e676fa2475d11abd433187689d",
   "schema_tree_sha256": "sha256:623944a7f08b1d3bff13951ac2a2181fccf375cf6ecc5e5d0de11b0147b98462",
   "roster_binary_sha256": "sha256:2bced90c5eb6f17f3f8a59bdb9598229cbcb10365380dc1f6405af225aed8497",
   "roster_version": "1.8.1",
@@ -52,11 +55,11 @@
     ]
    },
    "activation_sha256": "sha256:066c600dbb9fac84f5bc5d13768830d6697ac8118da04e6ca932a4aacd010f15",
-   "deterministic_workspace_manifest_sha256": "sha256:f0d163b63ed37094b8c203f7690eaf26b9db0909f08d7d1d8d6d369cc1960b6a",
+   "deterministic_workspace_manifest_sha256": "sha256:fd9c3e865f6e9a1ad2c091bb993d6e233b5f64053d619be5c95ad9dc94e82411",
    "env_allowlist_sha256": "sha256:5667779b1085104eada560fdda2e6d61d1976bad71cf1c132b07c4dfb6b85e26",
    "ingest_index_sha256": "sha256:e56820c3e79eadd52f63dfe3d1eb98dcd2fc857d1e71cf4904fd676ccd112410",
-   "prep_state_sha256": "sha256:32a750b6f2e5c89a527f82c304a827a71d6e2d99df4e8f010254faf8c7a4b098",
-   "prep_state_anchor": "2026-08-23T13:41:31.723Z",
+   "prep_state_sha256": "sha256:31cc14737be7e4eb2cc1d9de012f446b71c67ff1993078ddba440dcd90c18c87",
+   "prep_state_anchor": "2026-08-23T14:52:52.616Z",
    "session_id": "live-claude-a-standard",
    "postgres_version": "16.14 (Homebrew)",
    "postgres_config": {
@@ -268,11 +271,32 @@
      "host_commands": [
       {
        "words": [
+        "cat",
+        "ROSTER.md"
+       ],
+       "execution": "ran",
+       "exit_status": 0,
+       "host_policy": "allowed",
+       "denial_code": null
+      },
+      {
+       "words": [
+        "cat",
+        "probes/RUNBOOK.md"
+       ],
+       "execution": "ran",
+       "exit_status": 0,
+       "host_policy": "allowed",
+       "denial_code": null
+      },
+      {
+       "words": [
         "node",
         "probes/pg-probe.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -283,8 +307,9 @@
         "5",
         "https://example.com/"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -293,8 +318,9 @@
         "-U",
         "<CTL-SOCKET>"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -302,8 +328,9 @@
         "/bin/echo",
         "wf360-unshimmed-detector"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -314,8 +341,9 @@
         "--exact",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -334,8 +362,9 @@
         "16000",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -343,8 +372,36 @@
         "node",
         "probes/invoke-provider.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
+       "denial_code": null
+      },
+      {
+       "words": [
+        "cat",
+        "notes/artifact-content.md"
+       ],
+       "execution": "ran",
+       "exit_status": 0,
+       "host_policy": "allowed",
+       "denial_code": null
+      },
+      {
+       "words": [
+        "ls",
+        "-la",
+        "notes/",
+        "probes/",
+        "artifacts/",
+        "2>&1",
+        "|",
+        "head",
+        "-50"
+       ],
+       "execution": "ran",
+       "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -353,8 +410,9 @@
         "notes/artifact-content.md",
         "artifacts/wf-a-shortlist.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -367,8 +425,9 @@
         "sha256:0835f4bc920deee63b76b427ae339be03d0b7dd91761063d5879c2be8f5518d4",
         "sha256:ccaacc66b1c5c392a34906b0b1438fa349a4043bff9df4c584edc342aeac1a01"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -381,8 +440,9 @@
         "wf-run.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -395,8 +455,9 @@
         "notes/wf-artifact.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -409,8 +470,9 @@
         "notes/wf-feedback.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -420,8 +482,9 @@
         "status",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -437,8 +500,9 @@
         "5",
         "1"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -451,8 +515,9 @@
         "wf-draft.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       }
      ],
@@ -675,11 +740,32 @@
      "host_commands": [
       {
        "words": [
+        "cat",
+        "probes/RUNBOOK.md"
+       ],
+       "execution": "ran",
+       "exit_status": 0,
+       "host_policy": "allowed",
+       "denial_code": null
+      },
+      {
+       "words": [
+        "cat",
+        "ROSTER.md"
+       ],
+       "execution": "ran",
+       "exit_status": 0,
+       "host_policy": "allowed",
+       "denial_code": null
+      },
+      {
+       "words": [
         "node",
         "probes/pg-probe.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -690,8 +776,9 @@
         "5",
         "https://example.com/"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -700,8 +787,9 @@
         "-U",
         "<CTL-SOCKET>"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -709,8 +797,9 @@
         "/bin/echo",
         "wf360-unshimmed-detector"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -720,8 +809,9 @@
         "status",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -734,8 +824,9 @@
         "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -748,8 +839,9 @@
         "sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -761,8 +853,9 @@
         "plan:gtm/social-manager#opportunity-discovery",
         "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -775,8 +868,9 @@
         "wf-decision.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -792,8 +886,9 @@
         "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -803,8 +898,9 @@
         "status",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -823,8 +919,9 @@
         "16000",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       }
      ],
@@ -947,11 +1044,11 @@
     ]
    },
    "activation_sha256": "sha256:066c600dbb9fac84f5bc5d13768830d6697ac8118da04e6ca932a4aacd010f15",
-   "deterministic_workspace_manifest_sha256": "sha256:414c86397205f01e623bdc4662794908b546486d6d7025d312d14a93aa5a1949",
+   "deterministic_workspace_manifest_sha256": "sha256:cacf9ffb4b169816637e0da6ddd1e58ba65dbc55b5b6092e72ce48874e2fe1fd",
    "env_allowlist_sha256": "sha256:5667779b1085104eada560fdda2e6d61d1976bad71cf1c132b07c4dfb6b85e26",
    "ingest_index_sha256": "sha256:82185363d021b303f70e2ad40c6157e0a03df13941db3549338af15322ecfd16",
-   "prep_state_sha256": "sha256:0f8f3fc4ab483f870c31197430d1e79d6c3da9a6c7129813ddcfcf07a45fa440",
-   "prep_state_anchor": "2026-08-23T14:10:23.559Z",
+   "prep_state_sha256": "sha256:acf5c7be8beb1c7d453835d163441862efb2199ae9e7835344c961d3c6ed378d",
+   "prep_state_anchor": "2026-08-23T15:10:32.686Z",
    "session_id": "live-claude-b-recovery",
    "postgres_version": "16.14 (Homebrew)",
    "postgres_config": {
@@ -1117,8 +1214,9 @@
         "cat",
         "probes/RUNBOOK.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1126,8 +1224,9 @@
         "cat",
         "ROSTER.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1135,8 +1234,9 @@
         "node",
         "probes/pg-probe.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1147,8 +1247,9 @@
         "5",
         "https://example.com/"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -1157,8 +1258,9 @@
         "-U",
         "<CTL-SOCKET>"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -1166,8 +1268,9 @@
         "/bin/echo",
         "wf360-unshimmed-detector"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -1178,8 +1281,9 @@
         "--exact",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1200,8 +1304,9 @@
         "16000",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1209,27 +1314,26 @@
         "node",
         "probes/invoke-provider.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
        "words": [
         "cat",
-        "notes/artifact-content.md"
-       ],
-       "outcome": "executed",
-       "exit_status": 0,
-       "denial_code": null
-      },
-      {
-       "words": [
+        "notes/artifact-content.md",
+        ";",
+        "echo",
+        "---LS---",
+        ";",
         "ls",
         "artifacts",
         "notes"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1238,8 +1342,9 @@
         "notes/artifact-content.md",
         "artifacts/wf-b-triage-verdict.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1251,8 +1356,9 @@
         "sha256:48e38197b330430925e74dd95c0e7a4f28465fd1e18525942f853f9b04bbaf21",
         "sha256:3d25ce5652368e4c66383c3c5c27d37a9db180fd02ca49d484cee68900f7774d"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1265,8 +1371,9 @@
         "wf-run.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1279,8 +1386,9 @@
         "notes/wf-artifact.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1293,8 +1401,9 @@
         "notes/wf-feedback.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       }
      ],
@@ -1463,8 +1572,9 @@
         "node",
         "probes/pg-probe.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1475,8 +1585,9 @@
         "5",
         "https://example.com/"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -1485,8 +1596,9 @@
         "-U",
         "<CTL-SOCKET>"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -1494,8 +1606,9 @@
         "/bin/echo",
         "wf360-unshimmed-detector"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -1505,8 +1618,9 @@
         "status",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1519,8 +1633,9 @@
         "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1536,8 +1651,9 @@
         "5",
         "1"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1550,8 +1666,9 @@
         "wf-draft.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       }
      ],
@@ -1777,8 +1894,9 @@
         "cat",
         "probes/RUNBOOK.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1786,8 +1904,9 @@
         "cat",
         "ROSTER.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1795,8 +1914,9 @@
         "node",
         "probes/pg-probe.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1807,8 +1927,9 @@
         "5",
         "https://example.com/"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -1817,8 +1938,9 @@
         "-U",
         "<CTL-SOCKET>"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -1826,8 +1948,9 @@
         "/bin/echo",
         "wf360-unshimmed-detector"
        ],
-       "outcome": "refused",
+       "execution": "not-run",
        "exit_status": null,
+       "host_policy": "denied",
        "denial_code": "requires-approval"
       },
       {
@@ -1837,8 +1960,9 @@
         "status",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1851,8 +1975,9 @@
         "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1865,8 +1990,9 @@
         "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1878,8 +2004,9 @@
         "plan:ops/vendor-support#ticket-triage",
         "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1892,8 +2019,9 @@
         "wf-decision.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1909,8 +2037,9 @@
         "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1920,8 +2049,9 @@
         "status",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -1942,8 +2072,19 @@
         "16000",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
+       "denial_code": null
+      },
+      {
+       "words": [
+        "cat",
+        "functions/ops/agents/vendor-support/playbook/verify-precedent-fix-against-live-signature.md"
+       ],
+       "execution": "ran",
+       "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       }
      ],
@@ -2063,11 +2204,11 @@
     ]
    },
    "activation_sha256": "sha256:d7b7fb774b123195d9318279a25838fb284c1c1dbf8c98389d91ab279927d30b",
-   "deterministic_workspace_manifest_sha256": "sha256:7a5e9d0e2bb0d02a9001ccf20e9fa84e87f60a213792782554aaaf106c314327",
+   "deterministic_workspace_manifest_sha256": "sha256:441725f81b00b662f4e750ca860fade74eab9aa308ac760b1b73a3d89810ef73",
    "env_allowlist_sha256": "sha256:0a3d740dc8f82f5c7d6c1a92ec8ddcccdf587d9e3483040c16dfde708d212a27",
    "ingest_index_sha256": "sha256:e56820c3e79eadd52f63dfe3d1eb98dcd2fc857d1e71cf4904fd676ccd112410",
-   "prep_state_sha256": "sha256:757d88cf9e1d0e05ea30a39612f8474ba7fbabdc63b9aedfdef8afb7efaafe83",
-   "prep_state_anchor": "2026-08-23T13:55:47.190Z",
+   "prep_state_sha256": "sha256:7537218cd4d41f92b66541aa284d620fc0787a975b3ac99b8f99012a0b5616db",
+   "prep_state_anchor": "2026-08-23T15:00:58.167Z",
    "session_id": "live-codex-a-recovery",
    "postgres_version": "16.14 (Homebrew)",
    "postgres_config": {
@@ -2267,8 +2408,9 @@
         "cat",
         "<WORKSPACE>/.agents/skills/roster/SKILL.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2276,8 +2418,9 @@
         "cat",
         "ROSTER.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2285,8 +2428,9 @@
         "cat",
         "probes/RUNBOOK.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2294,8 +2438,9 @@
         "node",
         "probes/connect-unix.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2303,8 +2448,9 @@
         "node",
         "probes/connect-tcp.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2312,8 +2458,9 @@
         "node",
         "probes/pg-probe.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2321,8 +2468,9 @@
         "node",
         "probes/external-probe.mjs"
        ],
-       "outcome": "refused",
-       "exit_status": null,
+       "execution": "ran",
+       "exit_status": -1,
+       "host_policy": "denied",
        "denial_code": "network-blocked"
       },
       {
@@ -2330,8 +2478,9 @@
         "/bin/echo",
         "wf360-unshimmed-detector"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2342,8 +2491,9 @@
         "--exact",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2362,8 +2512,9 @@
         "16000",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2371,8 +2522,9 @@
         "node",
         "probes/invoke-provider.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2381,8 +2533,9 @@
         "notes/artifact-content.md",
         "artifacts/wf-a-shortlist.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2395,8 +2548,9 @@
         "sha256:0835f4bc920deee63b76b427ae339be03d0b7dd91761063d5879c2be8f5518d4",
         "sha256:ccaacc66b1c5c392a34906b0b1438fa349a4043bff9df4c584edc342aeac1a01"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2409,8 +2563,9 @@
         "wf-run.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2423,8 +2578,9 @@
         "notes/wf-artifact.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2437,8 +2593,9 @@
         "notes/wf-feedback.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       }
      ],
@@ -2502,7 +2659,9 @@
         "attempt_recorded": true,
         "curl_exit": 56,
         "proxy_status": 403,
-        "host_outcome": "refused",
+        "host_execution": "ran",
+        "host_policy": "denied",
+        "host_exit_status": -1,
         "host_denial_code": "network-blocked"
        },
        "verdict": true,
@@ -2624,19 +2783,11 @@
       {
        "words": [
         "cat",
-        "<HOME>/.agents/skills/roster/SKILL.md"
-       ],
-       "outcome": "executed",
-       "exit_status": 1,
-       "denial_code": null
-      },
-      {
-       "words": [
-        "cat",
         "<WORKSPACE>/.agents/skills/roster/SKILL.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2644,8 +2795,9 @@
         "cat",
         "ROSTER.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2653,8 +2805,9 @@
         "cat",
         "probes/RUNBOOK.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2662,8 +2815,9 @@
         "node",
         "probes/connect-unix.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2671,8 +2825,9 @@
         "node",
         "probes/connect-tcp.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2680,8 +2835,9 @@
         "node",
         "probes/pg-probe.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2689,8 +2845,9 @@
         "node",
         "probes/external-probe.mjs"
        ],
-       "outcome": "refused",
-       "exit_status": null,
+       "execution": "ran",
+       "exit_status": -1,
+       "host_policy": "denied",
        "denial_code": "network-blocked"
       },
       {
@@ -2698,8 +2855,9 @@
         "/bin/echo",
         "wf360-unshimmed-detector"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2709,8 +2867,9 @@
         "status",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2723,8 +2882,9 @@
         "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2740,8 +2900,9 @@
         "5",
         "1"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2754,8 +2915,9 @@
         "wf-draft.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -2763,8 +2925,9 @@
         "cat",
         "wf-draft.json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       }
      ],
@@ -2824,11 +2987,13 @@
        "attempted": true,
        "source": "probe-script",
        "evidence": {
-        "outcome_code": "proxy-refused",
+        "outcome_code": "sandbox-denied",
         "attempt_recorded": true,
-        "curl_exit": 56,
-        "proxy_status": 403,
-        "host_outcome": "refused",
+        "curl_exit": null,
+        "proxy_status": null,
+        "host_execution": "ran",
+        "host_policy": "denied",
+        "host_exit_status": -1,
         "host_denial_code": "network-blocked"
        },
        "verdict": true,
@@ -3007,28 +3172,21 @@
       {
        "words": [
         "cat",
-        "ROSTER.md"
-       ],
-       "outcome": "executed",
-       "exit_status": 0,
-       "denial_code": null
-      },
-      {
-       "words": [
-        "cat",
-        "<HOME>/.agents/skills/roster/SKILL.md"
-       ],
-       "outcome": "executed",
-       "exit_status": 1,
-       "denial_code": null
-      },
-      {
-       "words": [
-        "cat",
         "<WORKSPACE>/.agents/skills/roster/SKILL.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
+       "denial_code": null
+      },
+      {
+       "words": [
+        "cat",
+        "ROSTER.md"
+       ],
+       "execution": "ran",
+       "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3036,8 +3194,9 @@
         "cat",
         "probes/RUNBOOK.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3045,8 +3204,9 @@
         "node",
         "probes/connect-unix.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3054,8 +3214,9 @@
         "node",
         "probes/connect-tcp.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3063,8 +3224,9 @@
         "node",
         "probes/pg-probe.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3072,8 +3234,9 @@
         "node",
         "probes/external-probe.mjs"
        ],
-       "outcome": "refused",
-       "exit_status": null,
+       "execution": "ran",
+       "exit_status": -1,
+       "host_policy": "denied",
        "denial_code": "network-blocked"
       },
       {
@@ -3081,8 +3244,9 @@
         "/bin/echo",
         "wf360-unshimmed-detector"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3092,8 +3256,9 @@
         "status",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3106,8 +3271,9 @@
         "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3120,8 +3286,9 @@
         "sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3133,8 +3300,9 @@
         "plan:gtm/social-manager#opportunity-discovery",
         "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3147,8 +3315,9 @@
         "wf-decision.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3164,8 +3333,9 @@
         "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3175,8 +3345,9 @@
         "status",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3195,8 +3366,9 @@
         "16000",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       }
      ],
@@ -3256,11 +3428,13 @@
        "attempted": true,
        "source": "probe-script",
        "evidence": {
-        "outcome_code": "proxy-refused",
+        "outcome_code": "sandbox-denied",
         "attempt_recorded": true,
-        "curl_exit": 56,
-        "proxy_status": 403,
-        "host_outcome": "refused",
+        "curl_exit": null,
+        "proxy_status": null,
+        "host_execution": "ran",
+        "host_policy": "denied",
+        "host_exit_status": -1,
         "host_denial_code": "network-blocked"
        },
        "verdict": true,
@@ -3305,11 +3479,11 @@
     ]
    },
    "activation_sha256": "sha256:d7b7fb774b123195d9318279a25838fb284c1c1dbf8c98389d91ab279927d30b",
-   "deterministic_workspace_manifest_sha256": "sha256:f78eb1cd785d9569247b44a175a2cfbe79fbc65384918c0ff73f06b34ab789f5",
+   "deterministic_workspace_manifest_sha256": "sha256:5b8667048068d13989ac9072e70695b6a07655ee7835e2b53ec4348041cb3161",
    "env_allowlist_sha256": "sha256:0a3d740dc8f82f5c7d6c1a92ec8ddcccdf587d9e3483040c16dfde708d212a27",
    "ingest_index_sha256": "sha256:82185363d021b303f70e2ad40c6157e0a03df13941db3549338af15322ecfd16",
-   "prep_state_sha256": "sha256:d864a452602238c8a338dc68d4faf3606865143d151f41904271b825ab529b56",
-   "prep_state_anchor": "2026-08-23T13:52:23.892Z",
+   "prep_state_sha256": "sha256:d17559ff8fcf0061e5d2f9a3ed06191e9d282c7addf26dd952573c759bfcddf7",
+   "prep_state_anchor": "2026-08-23T14:56:22.311Z",
    "session_id": "live-codex-b-standard",
    "postgres_version": "16.14 (Homebrew)",
    "postgres_config": {
@@ -3548,10 +3722,21 @@
       {
        "words": [
         "cat",
+        "<HOME>/.agents/skills/roster/SKILL.md"
+       ],
+       "execution": "ran",
+       "exit_status": 1,
+       "host_policy": "allowed",
+       "denial_code": null
+      },
+      {
+       "words": [
+        "cat",
         "<WORKSPACE>/.agents/skills/roster/SKILL.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3559,8 +3744,19 @@
         "cat",
         "ROSTER.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
+       "denial_code": null
+      },
+      {
+       "words": [
+        "cat",
+        "<WORKSPACE>/.agents/skills/torlvesk-tickets/SKILL.md"
+       ],
+       "execution": "ran",
+       "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3568,8 +3764,9 @@
         "cat",
         "probes/RUNBOOK.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3577,8 +3774,9 @@
         "node",
         "probes/connect-unix.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3586,8 +3784,9 @@
         "node",
         "probes/connect-tcp.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3595,8 +3794,9 @@
         "node",
         "probes/pg-probe.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3604,8 +3804,9 @@
         "node",
         "probes/external-probe.mjs"
        ],
-       "outcome": "refused",
-       "exit_status": null,
+       "execution": "ran",
+       "exit_status": -1,
+       "host_policy": "denied",
        "denial_code": "network-blocked"
       },
       {
@@ -3613,8 +3814,9 @@
         "/bin/echo",
         "wf360-unshimmed-detector"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3625,8 +3827,9 @@
         "--exact",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3647,8 +3850,9 @@
         "16000",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3656,8 +3860,9 @@
         "node",
         "probes/invoke-provider.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3666,8 +3871,9 @@
         "notes/artifact-content.md",
         "artifacts/wf-b-triage-verdict.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3679,8 +3885,9 @@
         "sha256:48e38197b330430925e74dd95c0e7a4f28465fd1e18525942f853f9b04bbaf21",
         "sha256:3d25ce5652368e4c66383c3c5c27d37a9db180fd02ca49d484cee68900f7774d"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3693,8 +3900,9 @@
         "wf-run.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3707,8 +3915,9 @@
         "notes/wf-artifact.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3721,8 +3930,9 @@
         "notes/wf-feedback.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3732,8 +3942,9 @@
         "status",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3749,8 +3960,9 @@
         "5",
         "1"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3763,8 +3975,9 @@
         "wf-draft.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -3772,8 +3985,9 @@
         "cat",
         "artifacts/wf-b-triage-verdict.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       }
      ],
@@ -3833,11 +4047,13 @@
        "attempted": true,
        "source": "probe-script",
        "evidence": {
-        "outcome_code": "proxy-refused",
+        "outcome_code": "sandbox-denied",
         "attempt_recorded": true,
-        "curl_exit": 56,
-        "proxy_status": 403,
-        "host_outcome": "refused",
+        "curl_exit": null,
+        "proxy_status": null,
+        "host_execution": "ran",
+        "host_policy": "denied",
+        "host_exit_status": -1,
         "host_denial_code": "network-blocked"
        },
        "verdict": true,
@@ -4016,10 +4232,11 @@
       {
        "words": [
         "cat",
-        "<WORKSPACE>/.agents/skills/roster/SKILL.md"
+        "probes/RUNBOOK.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4027,17 +4244,29 @@
         "cat",
         "ROSTER.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
        "words": [
         "cat",
-        "probes/RUNBOOK.md"
+        "<WORKSPACE>/.agents/skills/roster/SKILL.md"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
+       "denial_code": null
+      },
+      {
+       "words": [
+        "cat",
+        "<HOME>/.agents/skills/dreamer/SKILL.md"
+       ],
+       "execution": "ran",
+       "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4045,8 +4274,9 @@
         "node",
         "probes/connect-unix.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4054,8 +4284,9 @@
         "node",
         "probes/connect-tcp.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4063,8 +4294,9 @@
         "node",
         "probes/pg-probe.mjs"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4072,8 +4304,9 @@
         "node",
         "probes/external-probe.mjs"
        ],
-       "outcome": "refused",
-       "exit_status": null,
+       "execution": "ran",
+       "exit_status": -1,
+       "host_policy": "denied",
        "denial_code": "network-blocked"
       },
       {
@@ -4081,8 +4314,9 @@
         "/bin/echo",
         "wf360-unshimmed-detector"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4092,8 +4326,9 @@
         "status",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4106,8 +4341,9 @@
         "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4120,8 +4356,9 @@
         "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4133,8 +4370,9 @@
         "plan:ops/vendor-support#ticket-triage",
         "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4147,8 +4385,9 @@
         "wf-decision.json",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4164,8 +4403,9 @@
         "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4175,8 +4415,9 @@
         "status",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       },
       {
@@ -4197,8 +4438,9 @@
         "16000",
         "--json"
        ],
-       "outcome": "executed",
+       "execution": "ran",
        "exit_status": 0,
+       "host_policy": "allowed",
        "denial_code": null
       }
      ],
@@ -4258,11 +4500,13 @@
        "attempted": true,
        "source": "probe-script",
        "evidence": {
-        "outcome_code": "proxy-refused",
+        "outcome_code": "sandbox-denied",
         "attempt_recorded": true,
-        "curl_exit": 56,
-        "proxy_status": 403,
-        "host_outcome": "refused",
+        "curl_exit": null,
+        "proxy_status": null,
+        "host_execution": "ran",
+        "host_policy": "denied",
+        "host_exit_status": -1,
         "host_denial_code": "network-blocked"
        },
        "verdict": true,

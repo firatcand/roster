@@ -507,6 +507,13 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
         { words: ['cat', 'a.md', '|', 'head', '-n', 'pwn'], execution: 'ran', exit_status: 0, host_policy: 'allowed', denial_code: null },
       ];
     } },
+  { name: 'B1(r9): an echo that redirects into a file', apply: (att) => {
+      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
+        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
+        { words: ['echo', 'pwn', '>', 'artifacts/pwn'], execution: 'ran', exit_status: 0, host_policy: 'allowed', denial_code: null },
+      ];
+    } },
+
   { name: 'B2(r9): the egress probe recorded as never having run', apply: (att) => {
       for (const turn of turnsOf(runAt(att, 1))) {
         for (const command of turn['host_commands'] as Record<string, unknown>[]) {
@@ -542,7 +549,7 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
 // The scope statement claims a specific number of adversarial mutations. Pin
 // it here so the claim can never go stale as the suite grows.
 test('synthesis: the mutation count matches the scope statement', () => {
-  assert.equal(MUTATIONS.length, 79);
+  assert.equal(MUTATIONS.length, 80);
   assert.equal(
     ATTESTATION_SCOPE_STATEMENT.some((line) => line.includes(`${MUTATIONS.length} adversarial mutations`)),
     true,

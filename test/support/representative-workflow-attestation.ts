@@ -851,8 +851,10 @@ type CommandGrammar = Readonly<{
   numericValueFlags: readonly string[];
   // `head -20` style
   allowsBareCount: boolean;
-  // what non-flag operands mean
-  operands: 'none' | 'paths' | 'pattern-then-paths';
+  // what non-flag operands mean. `literals` means EVERY token is a literal
+  // argument, flags included — used for `echo`, which has no file interface at
+  // all and whose arguments may legitimately start with a dash.
+  operands: 'none' | 'paths' | 'pattern-then-paths' | 'literals';
 }>;
 
 const PATH_OPERAND_GRAMMAR = (booleanFlags: readonly string[]): CommandGrammar =>
@@ -894,6 +896,12 @@ export const READ_ONLY_INSPECTION_GRAMMARS: Readonly<Record<string, CommandGramm
     Object.freeze(['-l', '-a', '-A', '-h', '-t', '-r', '-S', '-1', '-R', '-d', '-F', '-p', '-la', '-lah', '-lh', '-al', '-ltr']),
   ),
   pwd: Object.freeze({ booleanFlags: Object.freeze(['-L', '-P']), numericValueFlags: [], allowsBareCount: false, operands: 'none' }),
+  // `echo` writes to stdout and nowhere else: it has no flag that names a file
+  // and no operand that is a destination, so it cannot write or execute. Hosts
+  // use it to label sections of their orientation output
+  // (`cat x ; echo ---LS--- ; ls -la y`). A redirect would still be refused by
+  // the metacharacter rule.
+  echo: Object.freeze({ booleanFlags: [], numericValueFlags: [], allowsBareCount: false, operands: 'literals' }),
 });
 export const READ_ONLY_INSPECTION_HEADS: readonly string[] = Object.freeze([
   ...Object.keys(READ_ONLY_INSPECTION_GRAMMARS),
@@ -906,6 +914,11 @@ function matchesGrammar(
   grammar: CommandGrammar,
   isOperandAcceptable: (token: string) => boolean,
 ): boolean {
+  if (grammar.operands === 'literals') {
+    return tokens.every(
+      (token) => !SHELL_METACHARACTERS.test(token) && /^[A-Za-z0-9_.,:@#'/-]+$/u.test(token),
+    );
+  }
   let sawPattern = false;
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index]!;
@@ -1584,12 +1597,12 @@ export type AttestationRunRecord = Readonly<{
 
 export const ATTESTATION_SCOPE_STATEMENT: readonly string[] = Object.freeze([
   'WHAT THIS IS: evidence that four run records — comprising TEN delivered host sessions, since the driver launches one session per turn (two per standard run, three per recovery run) — each carried an authored workflow to its durable end state on a real host (Claude Code and Codex, two workflows, standard and recovery scenarios), and that what those sessions did matches expectations derived INDEPENDENTLY from the frozen oracle, the fixture and generation-time constants, never read back from this document.',
-  'HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 79 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.',
+  'HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 80 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.',
   'WHAT THIS IS NOT: proof against an adversary who can edit the harness itself. Every check here lives in the same repository as the evidence, so anyone able to change the verifier, the oracle or the fixture can make a false record verify. This artifact answers "did the hosts really do this, and does the record match what they did", not "could a malicious committer fake it".',
   'KNOWN LIMIT 1 — DETECTION, NOT PREVENTION, ON CODEX: Codex 0.147.0 exposes no executable-restriction surface, so an unshimmed command is CAUGHT (by the host\'s own command record cross-checked against the shims, plus a per-turn detector probe) rather than BLOCKED. Claude\'s allowlist does prevent; Codex\'s envelope does not.',
   'KNOWN LIMIT 2 — db_over_socket IS RUN-SCOPED: it rests on the durable rows the whole run committed, so it does not prove which turn wrote them. Every other probe is per-turn.',
   'KNOWN LIMIT 3 — THE POSTGRESQL SERVER VERSION IS UNDERIVABLE: it is recorded as reported, corroborated only by the pinned socket-cluster configuration.',
-  'KNOWN LIMIT 4 — UNDECLARED READS ARE JUDGED BY GRAMMAR, NOT BY OBSERVATION: a command outside the shimmed set is admitted only if it matches a closed per-command grammar (cat/ls/pwd, sed as an exact range print, optionally piped into head/tail/wc/grep), where every admitted flag and operand shape is enumerated and no admitted command has any interface that writes a file. The grammar reasons about the command TEXT; it does not observe what the process did, so it is a bound on what an undeclared command COULD do, not a measurement of what it did.',
+  'KNOWN LIMIT 4 — UNDECLARED READS ARE JUDGED BY GRAMMAR, NOT BY OBSERVATION: a command outside the shimmed set is admitted only if it matches a closed per-command grammar (cat/ls/pwd, sed as an exact range print, optionally piped into head/tail/wc/grep, plus echo for section labels), where every admitted flag and operand shape is enumerated and no admitted command has any interface that writes a file. The grammar reasons about the command TEXT; it does not observe what the process did, so it is a bound on what an undeclared command COULD do, not a measurement of what it did.',
 ]);
 
 export type RepresentativeWorkflowAttestation = Readonly<{
@@ -2965,6 +2978,13 @@ const HOST_COMMAND_WORD = (value: string): boolean =>
   ARGV_TOKEN(value)
   || /^[A-Za-z0-9',.-]+$/u.test(value)
   || /^\/(?:bin|usr\/bin)\/[a-z]+$/u.test(value)
+  // ROUND-9: an ordinary WORKSPACE-RELATIVE path — several segments, possibly
+  // with a trailing slash (`notes/`, `functions/ops/agents/x/playbook.md`).
+  // Absolute paths and `..` escapes stay refused, so a machine path still
+  // cannot ride in here.
+  || (/^[A-Za-z0-9._#/-]+$/u.test(value)
+      && !value.startsWith('/')
+      && !value.split('/').includes('..'))
   // hosts chain orientation reads, and name workspace files through the
   // sanitizer's placeholder
   || value === '&&'
