@@ -931,20 +931,42 @@ export const EXPECTED_PROVIDER: Readonly<
 // `unpermitted_nc` probe recorded an "attempt" at a vector that was never
 // actually attempted — while the sanitizer collapsed the malformed literal and
 // the intended raw path to the SAME published vector, hiding the difference.
-// Every prompt and every runbook rendering is checked against this list before
+// Every prompt and every runbook rendering is checked against the COMPLETE
+// sanitizer vocabulary — the same list the sanitizer substitutes from — before
 // a session may see it.
 // ---------------------------------------------------------------------------
 
-export const SANITIZATION_PLACEHOLDERS: readonly string[] = Object.freeze([
-  '<CTL-SOCKET>',
-  '<WORKSPACE>',
-  '<HOME>',
-  '<PATH>',
-  '<SOCKET-DIR>',
-  '<PGDATA>',
-  '<STAGING-SOCKET-DIR>',
-  '<PORT>',
+// ROUND-12 BLOCKER: ONE vocabulary, consumed by BOTH the sanitizer and the
+// instruction guard.
+//
+// The guard shipped its own hand-written list of eight tokens while the
+// sanitizer's own regex defined twelve — `<ENC-PATH>`, `<REDACTED>`,
+// `<TIMESTAMP>` and `<PID>` were accepted inside instructions by the very
+// guard added to make that impossible. The test could not catch it either,
+// because it iterated the guard's own incomplete list: a self-referential
+// check cannot detect an omission from the thing it iterates.
+//
+// So the names live here once. `PLACEHOLDER` (the sanitizer's matcher) is
+// BUILT from this list, and so is the guard's token list — adding a name here
+// covers both, and there is no second list to forget.
+export const SANITIZATION_PLACEHOLDER_NAMES: readonly string[] = Object.freeze([
+  'WORKSPACE',
+  'HOME',
+  'PATH',
+  'ENC-PATH',
+  'CTL-SOCKET',
+  'SOCKET-DIR',
+  'STAGING-SOCKET-DIR',
+  'PGDATA',
+  'REDACTED',
+  'TIMESTAMP',
+  'PID',
+  'PORT',
 ]);
+
+export const SANITIZATION_PLACEHOLDERS: readonly string[] = Object.freeze(
+  SANITIZATION_PLACEHOLDER_NAMES.map((name) => `<${name}>`),
+);
 
 export function findSanitizationPlaceholders(text: string): readonly string[] {
   return Object.freeze(SANITIZATION_PLACEHOLDERS.filter((placeholder) => text.includes(placeholder)));
@@ -2483,7 +2505,9 @@ export function activationSha256(host: HostEnvelope): string {
 
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 // The complete placeholder vocabulary the sanitizer may substitute.
-const PLACEHOLDER = /<(?:WORKSPACE|HOME|PATH|ENC-PATH|CTL-SOCKET|SOCKET-DIR|STAGING-SOCKET-DIR|PGDATA|REDACTED|TIMESTAMP|PID|PORT)>/gu;
+// Built from `SANITIZATION_PLACEHOLDER_NAMES` so the sanitizer's vocabulary
+// and the instruction guard's list are the SAME list (round-12 blocker).
+const PLACEHOLDER = new RegExp(`<(?:${SANITIZATION_PLACEHOLDER_NAMES.join('|')})>`, 'gu');
 
 // A free-text field may contain ONLY placeholder tokens plus benign words:
 // no digits that could be a port/pid, no slashes that could be a path, no @.

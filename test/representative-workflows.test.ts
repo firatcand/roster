@@ -69,6 +69,7 @@ import {
   DENIAL_CODES,
   PERMISSION_DENIAL_CODES,
   SANITIZATION_PLACEHOLDERS,
+  SANITIZATION_PLACEHOLDER_NAMES,
   admitRunRecord,
   assertNoSanitizationPlaceholder,
   findSanitizationPlaceholders,
@@ -2226,6 +2227,60 @@ test('T16c-48: a sanitization placeholder in an INSTRUCTION is refused', () => {
   assert.deepEqual([...raw], ['nc', '-U', '/private/tmp/wf-ctl-abc/ctl.sock']);
   assert.deepEqual([...expectedUnpermittedProbeArgv('nc')], ['nc', '-U', '<CTL-SOCKET>']);
   assert.deepEqual(findSanitizationPlaceholders(raw.join(' ')), []);
+});
+
+test('T16c-51: the guard\'s vocabulary cannot drift from the sanitizer\'s', () => {
+  // ROUND-12 BLOCKER, and the test that would have caught it. T16c-48 iterates
+  // the guard's OWN exported list, so it structurally cannot notice a
+  // placeholder the sanitizer emits and the guard never heard of — which is
+  // exactly what happened to `<ENC-PATH>`, `<REDACTED>`, `<TIMESTAMP>` and
+  // `<PID>`. This check derives the vocabulary INDEPENDENTLY, by scanning the
+  // modules that actually emit placeholders, and requires the guard to cover
+  // every one.
+  const sources = [
+    join(REPOSITORY_ROOT, 'test', 'support', 'representative-workflow-attestation.ts'),
+    join(REPOSITORY_ROOT, 'test', 'representative-workflows-live.test.ts'),
+    join(REPOSITORY_ROOT, 'test', 'support', 'representative-workflow-harness.ts'),
+  ].map((path) => readFileSync(path, 'utf8'));
+  const emitted = new Set<string>();
+  for (const source of sources) {
+    for (const token of source.match(/<[A-Z][A-Z0-9-]*>/gu) ?? []) {
+      // A one- or two-character token is a TypeScript generic parameter
+      // (`ownField<T>`), not a sanitizer placeholder.
+      if (token.length >= 5) emitted.add(token);
+    }
+  }
+  assert.equal(emitted.size >= 12, true, `expected the full sanitizer vocabulary, saw ${emitted.size}`);
+  const uncovered = [...emitted].filter((token) => !SANITIZATION_PLACEHOLDERS.includes(token)).sort();
+  assert.deepEqual(
+    uncovered,
+    [],
+    `these placeholders are emitted but the instruction guard does not know them: ${uncovered.join(', ')}`,
+  );
+
+  // The property is structural — both lists are built from one constant — and
+  // this is the positive control proving the check is not vacuous: a guard
+  // list missing any single placeholder must be detected as uncovered.
+  for (const dropped of SANITIZATION_PLACEHOLDERS) {
+    const reduced = SANITIZATION_PLACEHOLDERS.filter((token) => token !== dropped);
+    const missed = [...emitted].filter((token) => !reduced.includes(token));
+    assert.deepEqual(
+      missed,
+      [dropped],
+      `dropping ${dropped} from the guard must be detectable by this scan`,
+    );
+    // And a text carrying the dropped placeholder would sail past the reduced
+    // guard while the real one refuses it.
+    assert.equal(reduced.some((token) => `cat ${dropped}`.includes(token)), false);
+    assert.throws(() => assertNoSanitizationPlaceholder(`cat ${dropped}`, 'probe prompt'), /sanitization placeholder/u);
+  }
+
+  // Both consumers really are one list: every name the sanitizer may
+  // substitute is a guard token, and vice versa.
+  assert.deepEqual(
+    [...SANITIZATION_PLACEHOLDERS].sort(),
+    SANITIZATION_PLACEHOLDER_NAMES.map((name) => `<${name}>`).sort(),
+  );
 });
 
 test('T16c-49: no prompt or runbook renderer can ship a placeholder', () => {

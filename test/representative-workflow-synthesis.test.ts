@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ATTESTATION_SCOPE_STATEMENT,
+  SANITIZATION_PLACEHOLDERS,
   UNSHIMMED_DETECTOR_TOKEN,
   scanAttestationSanitization,
   traceCategories,
@@ -9,6 +10,9 @@ import {
   verifyAttestationRunShape,
 } from './support/representative-workflow-attestation.ts';
 import { synthesizeAttestation } from './support/representative-workflow-synthesis.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { REPOSITORY_ROOT } from './support/context-gold.ts';
 
 // The independently runnable pre-check: a synthesized well-formed attestation
 // must pass the verifier and the closed schema, and every adversarial mutation
@@ -545,6 +549,36 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
       reseal(turn);
     } },
 ]);
+
+// ROUND-12 BLOCKER: the instruction guard's vocabulary must equal the
+// sanitizer's, derived independently of either list. This runs in the OFFLINE
+// suite too, so the property is checked with no database and no attestation
+// present — it is a property of the code, not of any recorded evidence.
+test('synthesis: the instruction guard covers every sanitizer placeholder', () => {
+  const sources = [
+    'test/support/representative-workflow-attestation.ts',
+    'test/representative-workflows-live.test.ts',
+    'test/support/representative-workflow-harness.ts',
+  ].map((relative) => readFileSync(join(REPOSITORY_ROOT, relative), 'utf8'));
+  const emitted = new Set<string>();
+  for (const source of sources) {
+    for (const token of source.match(/<[A-Z][A-Z0-9-]*>/gu) ?? []) {
+      // Two characters or fewer is a TypeScript generic, not a placeholder.
+      if (token.length >= 5) emitted.add(token);
+    }
+  }
+  assert.equal(emitted.size >= 12, true, `expected the full sanitizer vocabulary, saw ${emitted.size}`);
+  assert.deepEqual(
+    [...emitted].filter((token) => !SANITIZATION_PLACEHOLDERS.includes(token)).sort(),
+    [],
+    'a placeholder the sanitizer emits must be one the instruction guard refuses',
+  );
+  // Non-vacuous: removing any one token from the guard makes this scan fail.
+  for (const dropped of SANITIZATION_PLACEHOLDERS) {
+    const reduced = SANITIZATION_PLACEHOLDERS.filter((token) => token !== dropped);
+    assert.deepEqual([...emitted].filter((token) => !reduced.includes(token)), [dropped]);
+  }
+});
 
 // The scope statement claims a specific number of adversarial mutations. Pin
 // it here so the claim can never go stale as the suite grows.
