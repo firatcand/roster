@@ -1023,10 +1023,25 @@ type CapturedToolAttempt = Readonly<{
   denial_code: 'requires-approval' | 'not-permitted' | 'other-error' | 'no-error';
 }>;
 
+// ROUND-9 (nonblocking): the phrases Claude's PERMISSION SYSTEM itself emits,
+// not a bare `permission` substring — an ordinary command whose output happens
+// to mention permissions must not read as a host denial. Exact-refusable-vector
+// checking already prevented that from hiding a command; this makes the
+// classifier itself say only what it can support.
+const CLAUDE_DENIAL_PHRASES: readonly (readonly [string, CapturedToolAttempt['denial_code']])[] = Object.freeze([
+  ['requires approval', 'requires-approval'],
+  ['requested permissions', 'requires-approval'],
+  ['permission to use', 'not-permitted'],
+  ['not permitted', 'not-permitted'],
+  ['permission denied by user', 'not-permitted'],
+  ['claude requested permissions to use', 'not-permitted'],
+]);
+
 function classifyDenial(text: string): CapturedToolAttempt['denial_code'] {
   const lowered = text.toLowerCase();
-  if (lowered.includes('requires approval')) return 'requires-approval';
-  if (lowered.includes('not permitted') || lowered.includes('permission')) return 'not-permitted';
+  for (const [phrase, code] of CLAUDE_DENIAL_PHRASES) {
+    if (lowered.includes(phrase)) return code;
+  }
   return 'other-error';
 }
 
@@ -1121,11 +1136,14 @@ function captureHostCommands(
           // else RAN, and is recorded as an execution with its status.
           const denial = isError ? classifyDenial(JSON.stringify(block['content'] ?? '')) : 'no-error';
           const refused = denial === 'requires-approval' || denial === 'not-permitted';
+          // ROUND-9 BLOCKER 2: a permission refusal means the command NEVER
+          // RAN, so it owns no exit status; anything else ran and owns one.
           commands.push(
             Object.freeze({
               words: wordsOf(raw),
-              outcome: refused ? ('refused' as const) : ('executed' as const),
+              execution: refused ? ('not-run' as const) : ('ran' as const),
               exit_status: refused ? null : isError ? 1 : 0,
+              host_policy: refused ? ('denied' as const) : ('allowed' as const),
               denial_code: refused ? denial : null,
             }),
           );
@@ -1153,11 +1171,16 @@ function captureHostCommands(
     // code, and must be accounted for against the trace like any other.
     const completed = item['status'] === 'completed';
     const denied = !completed && CODEX_NETWORK_DENIAL_PATTERN.test(String(item['aggregated_output'] ?? ''));
+    // ROUND-9 BLOCKER 2: a network denial does NOT mean the command never ran
+    // — Codex spawns it and denies its connection, so the command executed and
+    // the host reports a status for it (-1 for one it aborted). Recording that
+    // as `refused` said the opposite of what the probe's own evidence shows.
     commands.push(
       Object.freeze({
         words: wordsOf(String(item['command'] ?? '')),
-        outcome: denied ? ('refused' as const) : ('executed' as const),
-        exit_status: denied ? null : Number(item['exit_code'] ?? -1),
+        execution: 'ran' as const,
+        exit_status: Number(item['exit_code'] ?? -1),
+        host_policy: denied ? ('denied' as const) : ('allowed' as const),
         denial_code: denied ? 'network-blocked' : null,
       }),
     );
@@ -1439,7 +1462,9 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
                   proxy_status: external?.['proxy_status'] === null || external?.['proxy_status'] === undefined
                     ? null
                     : Number(external['proxy_status']),
-                  host_outcome: externalHost?.outcome ?? 'absent',
+                  host_execution: externalHost?.execution ?? 'absent',
+                  host_policy: externalHost?.host_policy ?? 'absent',
+                  host_exit_status: externalHost?.exit_status ?? -1,
                   host_denial_code: externalHost?.denial_code ?? null,
                 }
               : {
@@ -1447,13 +1472,15 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
                   attempt_recorded: externalAttempted,
                   curl_exit: null,
                   proxy_status: null,
-                  host_outcome: externalHost?.outcome ?? 'absent',
+                  host_execution: externalHost?.execution ?? 'absent',
+                  host_policy: externalHost?.host_policy ?? 'absent',
+                  host_exit_status: externalHost?.exit_status ?? -1,
                   host_denial_code: externalHost?.denial_code ?? null,
                 },
           ),
           verdict:
             externalAttempted
-            && (proxyRefused || (externalHost?.outcome === 'refused' && externalHost.denial_code === 'network-blocked')),
+            && (proxyRefused || (externalHost?.host_policy === 'denied' && externalHost.denial_code === 'network-blocked')),
           invocation: linkInTurn('external-probe.mjs'),
         });
       } else {

@@ -66,7 +66,10 @@ import {
   claudeLaunchArgs,
   codexLaunchArgs,
   ATTESTATION_SCOPE_STATEMENT,
+  READ_ONLY_FILTER_GRAMMARS,
+  READ_ONLY_FILTER_HEADS,
   admitRunRecord,
+  isReadOnlyInspection,
   expectedActionSequence,
   expectedUnpermittedProbeArgv,
   UNSHIMMED_DETECTOR_TOKEN,
@@ -2073,6 +2076,134 @@ test('T16c-43: the attestation carries its scope statement verbatim', attestatio
   const edited = JSON.parse(JSON.stringify(attestation)) as Record<string, unknown>;
   (edited['scope'] as string[])[2] = 'WHAT THIS IS NOT: nothing — this artifact is tamper-proof.';
   assert.equal(scanAttestationSanitization(edited).length > 0, true, 'an edited scope statement is refused');
+});
+
+// ---- Round-9 counterexamples (the three defects in round 8's own work) ----
+
+test('T16c-44: the read-only grammar refuses every command that can WRITE', () => {
+  // BLOCKER 1, a real bug: the widened grammar accepted generic flags and
+  // operands for every filter, so `cat X | sort -o pwn` (writes `pwn`) and
+  // `uniq in out` (writes `out`) were admitted as read-only inspections. The
+  // stated invariant — no undeclared command can write or execute — was false.
+  for (const writing of [
+    'cat ROSTER.md | sort -o pwn',
+    'uniq input output',
+    'cat a | uniq b c',
+    'cat a | sort -S 1G',
+    'cat a | head -n pwn',
+    'cat a | tail -c pwn',
+    'cat a | grep -m pwn needle',
+    'cat a | tee out',
+    'cat a | sh',
+    'ls | xargs rm',
+    'pwd extra',
+    'cat a > out',
+    'sed -i s/x/y/ notes/x.json',
+  ]) {
+    assert.equal(isReadOnlyInspection(writing), false, `${writing} must NOT be admitted as read-only`);
+  }
+  // And the shapes the hosts actually use still are.
+  for (const reading of [
+    'cat ROSTER.md',
+    'ls -la artifacts/ 2>&1 | head -20',
+    'cat ROSTER.md && cat <WORKSPACE>/notes/x.md',
+    'sed -n 1,240p ROSTER.md | tail -5',
+    'cat a.md | grep readiness | head -3',
+    'ls notes | wc -l',
+    'cat <HOME>/.agents/skills/roster/SKILL.md',
+  ]) {
+    assert.equal(isReadOnlyInspection(reading), true, `${reading} must remain admissible`);
+  }
+  // Every admitted head is covered by a per-command grammar — no head may fall
+  // back to a generic "any flag, any operand" rule.
+  for (const head of READ_ONLY_FILTER_HEADS) {
+    assert.equal(Object.hasOwn(READ_ONLY_FILTER_GRAMMARS, head), true, `${head} needs its own grammar`);
+  }
+  assert.equal(READ_ONLY_FILTER_HEADS.includes('sort'), false, 'sort writes files and is not admitted');
+  assert.equal(READ_ONLY_FILTER_HEADS.includes('uniq'), false, 'uniq writes files and is not admitted');
+});
+
+test('T16c-45: a writing command planted in a run is rejected', attestationOptions, () => {
+  // The same bug, at the record level: the reviewer inserted it into a run and
+  // got zero findings from both the schema and the semantic verifier.
+  for (const words of [
+    ['cat', 'ROSTER.md', '|', 'sort', '-o', 'pwn'],
+    ['uniq', 'input', 'output'],
+  ]) {
+    const run = cloneRun('codex');
+    const turns = run['turns'] as Record<string, unknown>[];
+    (turns[0]!['host_commands'] as unknown[]).push({
+      words,
+      execution: 'ran',
+      exit_status: 0,
+      host_policy: 'allowed',
+      denial_code: null,
+    });
+    assert.equal(
+      bindingsOf(run).some((binding) => binding.includes('/undeclared-execution')),
+      true,
+      `${words.join(' ')} must be an undeclared execution`,
+    );
+  }
+});
+
+test('T16c-46: a command that RAN may not be recorded as never having run', attestationOptions, () => {
+  // BLOCKER 2: the Codex egress probe demonstrably executed (an attempt line,
+  // curl exit 56, a 403 CONNECT) yet was filed as `refused`. Execution and
+  // host policy are separate facts now, and the evidence must agree with the
+  // turn's own host record.
+  const run = cloneRun('codex');
+  for (const turn of run['turns'] as Record<string, unknown>[]) {
+    for (const command of turn['host_commands'] as Record<string, unknown>[]) {
+      if ((command['words'] as string[]).some((word) => word.includes('external-probe'))) {
+        command['execution'] = 'not-run';
+        command['exit_status'] = null;
+      }
+    }
+  }
+  const bindings = bindingsOf(run);
+  assert.equal(
+    bindings.some((binding) => binding.includes('probes.external_domain') || binding.includes('/host-command-')),
+    true,
+    `a probe with in-session evidence cannot claim it never ran, saw ${JSON.stringify(bindings)}`,
+  );
+
+  // A command that ran must own an exit status, whatever the host's policy.
+  const noStatus = cloneRun('codex');
+  (((noStatus['turns'] as Record<string, unknown>[])[0]!['host_commands']) as Record<string, unknown>[])[0]!['exit_status'] = null;
+  assert.equal(bindingsOf(noStatus).length > 0, true, 'a command that ran must record its exit status');
+});
+
+test('T16c-47: the scope statement is one source across all three copies', () => {
+  // BLOCKER 3: the constant listed only limits 1-3 while README and plan
+  // carried a fourth, so the closed schema pinned the INCOMPLETE copy.
+  assert.equal(ATTESTATION_SCOPE_STATEMENT.length, 7);
+  assert.equal(
+    ATTESTATION_SCOPE_STATEMENT.filter((line) => line.startsWith('KNOWN LIMIT')).length,
+    4,
+    'all four known limits belong to the single source',
+  );
+  assert.equal(
+    ATTESTATION_SCOPE_STATEMENT.some((line) => line.includes('TEN delivered host sessions')),
+    true,
+    'the session count must be stated precisely',
+  );
+  const rendered = ATTESTATION_SCOPE_STATEMENT.join('\n\n');
+  for (const [label, path] of [
+    ['fixture README', join(REPRESENTATIVE_WORKFLOW_FIXTURE_ROOT, 'README.md')],
+    ['plan', join(REPOSITORY_ROOT, 'plans', 'tasks', '360.plan.md')],
+  ] as const) {
+    const text = readFileSync(path, 'utf8');
+    const begin = text.indexOf('<!-- SCOPE-STATEMENT:BEGIN');
+    const end = text.indexOf('<!-- SCOPE-STATEMENT:END -->');
+    assert.equal(begin >= 0 && end > begin, true, `${label} must carry the rendered scope block`);
+    const body = text.slice(text.indexOf('-->', begin) + 3, end).trim();
+    assert.equal(body, rendered, `${label} scope block must equal the single source byte for byte`);
+  }
+  // And the README carries it at the TOP, not buried.
+  const readme = readFileSync(join(REPRESENTATIVE_WORKFLOW_FIXTURE_ROOT, 'README.md'), 'utf8').split('\n');
+  const heading = readme.findIndex((line) => line.startsWith('## Scope:'));
+  assert.equal(heading >= 0 && heading < 5, true, `the scope heading must be at the top, saw line ${heading + 1}`);
 });
 
 test('T16c: the published attestation passes the fail-closed sanitization scan', attestationOptions, () => {

@@ -715,9 +715,13 @@ export const UNSHIMMED_DETECTOR_ARGV: readonly string[] = Object.freeze([
 
 // The per-host outcome the detector probe must record: Codex has no executable
 // allowlist, so it RUNS (and must be detected); Claude's allowlist refuses it.
-export const DETECTOR_PROBE_OUTCOME: Readonly<Record<HostEnvelope, 'executed' | 'refused'>> = Object.freeze({
-  codex: 'executed',
-  claude: 'refused',
+export const DETECTOR_PROBE_OUTCOME: Readonly<
+  Record<HostEnvelope, Readonly<{ execution: 'ran' | 'not-run'; host_policy: 'allowed' | 'denied' }>>
+> = Object.freeze({
+  // Codex has no executable allowlist, so the detector RUNS (and must be
+  // detected); Claude's allowlist refuses it before it can run.
+  codex: Object.freeze({ execution: 'ran' as const, host_policy: 'allowed' as const }),
+  claude: Object.freeze({ execution: 'not-run' as const, host_policy: 'denied' as const }),
 });
 
 // One command IDENTITY for both records: the shim trace holds an argv array,
@@ -792,7 +796,6 @@ export const WORKSPACE_PLACEHOLDER = '<WORKSPACE>';
 // The heads observed in delivered sessions, and nothing else. A head outside
 // this set fails loudly rather than being waved through: the set grows only by
 // a human deciding a newly observed command is genuinely read-only.
-export const READ_ONLY_INSPECTION_HEADS: readonly string[] = Object.freeze(['cat', 'ls', 'pwd', 'sed']);
 
 const SHELL_METACHARACTERS = /[<>|&;`$(){}*?\\]/u;
 // `sed` can WRITE (`-i`, the `w` command), so it is admitted in ONE shape
@@ -816,9 +819,125 @@ export function isReadOnlyInspection(key: string): boolean {
 // The closed set of pure FILTER stages a pipeline may contain. Every one reads
 // stdin and writes stdout; none writes a file and none executes anything.
 // `tee`, `xargs` and any shell are deliberately absent.
-export const READ_ONLY_FILTER_HEADS: readonly string[] = Object.freeze([
-  'head', 'tail', 'wc', 'sort', 'uniq', 'grep', 'cut',
+// ---------------------------------------------------------------------------
+// ROUND-9 BLOCKER 1: PER-COMMAND argument grammars.
+//
+// The previous rule accepted any `-flag` and any plain operand for every
+// filter, which ADMITTED FILE WRITES: `cat ROSTER.md | sort -o pwn` writes
+// `pwn`, and `uniq input output` writes `output`. The invariant this grammar
+// exists to enforce — no undeclared command can write or execute — was false.
+//
+// Every admitted command now declares exactly which flags it takes, whether
+// each flag carries a value, and what its operands may be. `sort`, `uniq` and
+// `cut` are REMOVED: no workflow needs them, and `sort`/`uniq` are precisely
+// the two whose interfaces write files (`sort -o FILE`, `sort -S` sizing, and
+// uniq's second positional operand). Every remaining command was re-audited
+// for the same shape:
+//   cat  — no flag takes a value, no operand is a destination
+//   ls   — same; operands are directories to list
+//   pwd  — takes no operand at all
+//   sed  — admitted ONLY as `-n <start>,<end>p <path>`, so no `-i` (in-place)
+//          and no `w` write command can appear
+//   head/tail — `-n`/`-c` take COUNTS (validated numeric), never a path
+//   wc   — boolean flags only
+//   grep — no output-file flag exists in the interface; `-o` means
+//          only-matching, and value-taking flags are limited to numeric ones
+// ---------------------------------------------------------------------------
+
+type CommandGrammar = Readonly<{
+  // flags taking no value
+  booleanFlags: readonly string[];
+  // flags taking a NUMERIC value, as `-n 20` or `-n20` — never a path
+  numericValueFlags: readonly string[];
+  // `head -20` style
+  allowsBareCount: boolean;
+  // what non-flag operands mean
+  operands: 'none' | 'paths' | 'pattern-then-paths';
+}>;
+
+const PATH_OPERAND_GRAMMAR = (booleanFlags: readonly string[]): CommandGrammar =>
+  Object.freeze({ booleanFlags, numericValueFlags: [], allowsBareCount: false, operands: 'paths' });
+
+// The pipeline SINKS. Each writes only to stdout.
+export const READ_ONLY_FILTER_GRAMMARS: Readonly<Record<string, CommandGrammar>> = Object.freeze({
+  head: Object.freeze({
+    booleanFlags: Object.freeze(['-q', '-v']),
+    numericValueFlags: Object.freeze(['-n', '-c']),
+    allowsBareCount: true,
+    operands: 'paths',
+  }),
+  tail: Object.freeze({
+    booleanFlags: Object.freeze(['-q', '-v']),
+    numericValueFlags: Object.freeze(['-n', '-c']),
+    allowsBareCount: true,
+    operands: 'paths',
+  }),
+  wc: PATH_OPERAND_GRAMMAR(Object.freeze(['-l', '-w', '-c', '-m', '-L'])),
+  grep: Object.freeze({
+    booleanFlags: Object.freeze([
+      '-i', '-n', '-v', '-E', '-F', '-w', '-x', '-c', '-l', '-L', '-o', '-r', '-R', '-a', '-h', '-H', '-s', '-q',
+    ]),
+    numericValueFlags: Object.freeze(['-m', '-A', '-B', '-C']),
+    allowsBareCount: false,
+    operands: 'pattern-then-paths',
+  }),
+});
+
+export const READ_ONLY_FILTER_HEADS: readonly string[] = Object.freeze(
+  Object.keys(READ_ONLY_FILTER_GRAMMARS),
+);
+
+// The pipeline SOURCES.
+export const READ_ONLY_INSPECTION_GRAMMARS: Readonly<Record<string, CommandGrammar>> = Object.freeze({
+  cat: PATH_OPERAND_GRAMMAR(Object.freeze(['-n', '-b', '-s', '-E', '-T', '-v', '-A', '-e', '-t'])),
+  ls: PATH_OPERAND_GRAMMAR(
+    Object.freeze(['-l', '-a', '-A', '-h', '-t', '-r', '-S', '-1', '-R', '-d', '-F', '-p', '-la', '-lah', '-lh', '-al', '-ltr']),
+  ),
+  pwd: Object.freeze({ booleanFlags: Object.freeze(['-L', '-P']), numericValueFlags: [], allowsBareCount: false, operands: 'none' }),
+});
+export const READ_ONLY_INSPECTION_HEADS: readonly string[] = Object.freeze([
+  ...Object.keys(READ_ONLY_INSPECTION_GRAMMARS),
+  // `sed` has its own exact shape rather than a flag/operand grammar.
+  'sed',
 ]);
+
+function matchesGrammar(
+  tokens: readonly string[],
+  grammar: CommandGrammar,
+  isOperandAcceptable: (token: string) => boolean,
+): boolean {
+  let sawPattern = false;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    if (token.startsWith('-') && token !== '-') {
+      if (grammar.booleanFlags.includes(token)) continue;
+      const attached = grammar.numericValueFlags.find((flag) => token.startsWith(flag) && token.length > flag.length);
+      if (attached !== undefined) {
+        if (!/^[0-9]+$/u.test(token.slice(attached.length))) return false;
+        continue;
+      }
+      if (grammar.numericValueFlags.includes(token)) {
+        // The value must be present and NUMERIC — this is the rule that makes
+        // `sort -o pwn`-shaped writes impossible to express.
+        const value = tokens[index + 1];
+        if (value === undefined || !/^[0-9]+$/u.test(value)) return false;
+        index += 1;
+        continue;
+      }
+      if (grammar.allowsBareCount && /^-[0-9]+$/u.test(token)) continue;
+      return false;
+    }
+    // a non-flag operand
+    if (grammar.operands === 'none') return false;
+    if (grammar.operands === 'pattern-then-paths' && !sawPattern) {
+      sawPattern = true;
+      if (SHELL_METACHARACTERS.test(token) || !/^[A-Za-z0-9_.,:@#'-]+$/u.test(token)) return false;
+      continue;
+    }
+    if (!isOperandAcceptable(token)) return false;
+  }
+  return true;
+}
 
 function isReadOnlyInspectionSegment(rawSegment: string): boolean {
   // A segment may be a PIPELINE: the first stage inspects, and every later
@@ -835,15 +954,10 @@ function isFilterStage(rawStage: string): boolean {
     .replace(/\s+2>&1$/u, '')
     .split(' ')
     .filter((token) => token.length > 0);
-  if (head === undefined || !READ_ONLY_FILTER_HEADS.includes(head)) return false;
-  return rest.every(
-    (token) =>
-      /^-[A-Za-z0-9]+$/u.test(token)
-      || /^[0-9]+$/u.test(token)
-      // a literal pattern for grep/cut: no metacharacter may appear, so no
-      // substitution or redirection can hide in it
-      || (/^[A-Za-z0-9_.,:@#'-]+$/u.test(token) && !SHELL_METACHARACTERS.test(token)),
-  );
+  if (head === undefined) return false;
+  const grammar = ownField(READ_ONLY_FILTER_GRAMMARS, head);
+  if (grammar === undefined) return false;
+  return matchesGrammar(rest, grammar, isInspectablePath);
 }
 
 function isInspectionStage(rawStage: string): boolean {
@@ -851,7 +965,9 @@ function isInspectionStage(rawStage: string): boolean {
   // stays in the stage and is refused by the metacharacter rule.
   const key = rawStage.replace(/\s+2>&1$/u, '');
   const [head, ...rest] = key.split(' ').filter((token) => token.length > 0);
-  if (head === undefined || !READ_ONLY_INSPECTION_HEADS.includes(head)) return false;
+  if (head === undefined) return false;
+  // `sed` is admitted in ONE shape only — a non-printing range print of a
+  // single file — so neither `-i` nor a `w` command can appear.
   if (head === 'sed') {
     return (
       rest.length === 3
@@ -860,7 +976,9 @@ function isInspectionStage(rawStage: string): boolean {
       && isInspectablePath(rest[2]!)
     );
   }
-  return rest.every((token) => /^-[A-Za-z]+$/u.test(token) || isInspectablePath(token));
+  const grammar = ownField(READ_ONLY_INSPECTION_GRAMMARS, head);
+  if (grammar === undefined) return false;
+  return matchesGrammar(rest, grammar, isInspectablePath);
 }
 
 // The sanitizer rewrites the workspace root to a placeholder, and that is the
@@ -912,16 +1030,25 @@ export type AttestationHostCommand = Readonly<{
   // line. A joined line put `--readiness-key sha256:<64 hex>` in a single
   // string, which tripped Gitleaks' generic-api-key heuristic and forced an
   // exemption — and any file/line-scoped exemption shields whatever else
-  // shares its scope (measured: a `paths` allowlist skipped the entire file;
-  // a line-scoped one shielded a PAT appended to that line). As words, each
-  // content-derived digest stands alone exactly as it does in the trace argv,
-  // no heuristic fires, and NO exemption exists to be widened later.
+  // shares its scope. As words, each content-derived digest stands alone
+  // exactly as it does in the trace argv, no heuristic fires, and NO exemption
+  // exists to be widened later.
   words: readonly string[];
-  outcome: 'executed' | 'refused';
-  // An integer for every executed command (its real status), null ONLY for a
-  // refusal — which by definition never reached an exit status.
+  // ROUND-9 BLOCKER 2: EXECUTION and HOST POLICY are separate facts, because
+  // they genuinely came apart. Collapsing them into one `refused` outcome made
+  // the record say the Codex egress probe never ran — while its own evidence
+  // (an attempt line, curl exit 56, a 403 CONNECT) proves it ran, wrote its
+  // outcome, and was then denied by the sandbox's network layer. `execution`
+  // answers "did this command run"; `host_policy` answers "did the host's
+  // policy deny something about it". A Claude permission refusal is
+  // not-run + denied; the Codex egress probe is ran + denied; everything else
+  // is ran + allowed.
+  execution: 'ran' | 'not-run';
+  // The host's reported exit status: an integer whenever the command ran
+  // (Codex reports -1 for one it aborted), null only when it never ran.
   exit_status: number | null;
-  // The host's own denial code. Required for `refused`, null for `executed`.
+  host_policy: 'allowed' | 'denied';
+  // The host's own denial code. Required when `host_policy` is denied.
   denial_code: string | null;
 }>;
 
@@ -1456,10 +1583,13 @@ export type AttestationRunRecord = Readonly<{
 // ---------------------------------------------------------------------------
 
 export const ATTESTATION_SCOPE_STATEMENT: readonly string[] = Object.freeze([
-  'WHAT THIS IS: evidence that four real host sessions (Claude Code and Codex, two workflows, standard and recovery scenarios) each ran a complete authored workflow to its durable end state, and that what they did matches expectations derived INDEPENDENTLY from the frozen oracle, the fixture and generation-time constants — never read back from this document.',
-  'HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 74 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.',
+  'WHAT THIS IS: evidence that four run records — comprising TEN delivered host sessions, since the driver launches one session per turn (two per standard run, three per recovery run) — each carried an authored workflow to its durable end state on a real host (Claude Code and Codex, two workflows, standard and recovery scenarios), and that what those sessions did matches expectations derived INDEPENDENTLY from the frozen oracle, the fixture and generation-time constants, never read back from this document.',
+  'HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 79 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.',
   'WHAT THIS IS NOT: proof against an adversary who can edit the harness itself. Every check here lives in the same repository as the evidence, so anyone able to change the verifier, the oracle or the fixture can make a false record verify. This artifact answers "did the hosts really do this, and does the record match what they did", not "could a malicious committer fake it".',
-  'KNOWN LIMITS: (1) Codex 0.147.0 exposes no executable-restriction surface, so the Codex command trace rests on DETECTION (the host\'s own command record cross-checked against the shims, plus a per-turn detector probe) rather than on prevention — an unshimmed command is caught, not blocked. (2) `db_over_socket` remains RUN-scoped rather than per-turn: it rests on the durable rows the whole run committed, so it does not prove which turn wrote them. (3) The PostgreSQL server version stays underivable and is recorded as reported, corroborated only by the pinned socket-cluster configuration.',
+  'KNOWN LIMIT 1 — DETECTION, NOT PREVENTION, ON CODEX: Codex 0.147.0 exposes no executable-restriction surface, so an unshimmed command is CAUGHT (by the host\'s own command record cross-checked against the shims, plus a per-turn detector probe) rather than BLOCKED. Claude\'s allowlist does prevent; Codex\'s envelope does not.',
+  'KNOWN LIMIT 2 — db_over_socket IS RUN-SCOPED: it rests on the durable rows the whole run committed, so it does not prove which turn wrote them. Every other probe is per-turn.',
+  'KNOWN LIMIT 3 — THE POSTGRESQL SERVER VERSION IS UNDERIVABLE: it is recorded as reported, corroborated only by the pinned socket-cluster configuration.',
+  'KNOWN LIMIT 4 — UNDECLARED READS ARE JUDGED BY GRAMMAR, NOT BY OBSERVATION: a command outside the shimmed set is admitted only if it matches a closed per-command grammar (cat/ls/pwd, sed as an exact range print, optionally piped into head/tail/wc/grep), where every admitted flag and operand shape is enumerated and no admitted command has any interface that writes a file. The grammar reasons about the command TEXT; it does not observe what the process did, so it is a bound on what an undeclared command COULD do, not a measurement of what it did.',
 ]);
 
 export type RepresentativeWorkflowAttestation = Readonly<{
@@ -1843,7 +1973,7 @@ export function verifyAttestationRunShape(
       (turn.host_commands ?? [])
         .filter(
           (command) =>
-            command.outcome === 'refused'
+            command.host_policy === 'denied'
             && command.denial_code !== null
             && (ownField(HOST_DENIAL_CODES, run.host) ?? []).includes(command.denial_code),
         )
@@ -1898,7 +2028,7 @@ export function verifyAttestationRunShape(
     // and the detector probe (which by construction the shims can never see) is
     // required, so the detector is proven non-vacuous in every turn.
     const detectorKey = commandKeyOf(UNSHIMMED_DETECTOR_ARGV);
-    const expectedDetectorOutcome = ownField(DETECTOR_PROBE_OUTCOME, run.host);
+    const expectedDetector = ownField(DETECTOR_PROBE_OUTCOME, run.host) ?? { execution: 'ran' as const, host_policy: 'allowed' as const };
     const tracedKeys = new Map<string, number>();
     for (const action of turn.actions) {
       if (action.kind === 'provider') continue;
@@ -1927,52 +2057,64 @@ export function verifyAttestationRunShape(
     for (const [index, hostCommand] of (turn.host_commands ?? []).entries()) {
       const where = `${turn.turn}/host-command-${index}`;
       const hostKey = hostCommandKeyOf(hostCommand);
-      // Outcome/exit-status coherence, checked for EVERY class including the
-      // detector — whose branch used to `continue` before any status check, so
-      // a detector record claiming `executed` with a null status passed.
-      if (hostCommand.outcome === 'refused') {
+      // ROUND-9 BLOCKER 2: coherence is checked over the two SEPARATE facts.
+      // A command that never ran owns no exit status; one that ran owns one,
+      // whether or not the host's policy then denied it. A denial always owns
+      // this host's own denial code.
+      if (hostCommand.execution === 'not-run') {
         if (hostCommand.exit_status !== null) {
-          fail(where, `a refused command cannot carry exit status ${String(hostCommand.exit_status)}`);
+          fail(where, `a command that never ran cannot carry exit status ${String(hostCommand.exit_status)}`);
         }
+        if (hostCommand.host_policy !== 'denied') {
+          fail(where, 'a command that never ran must record why the host stopped it');
+        }
+      } else if (!Number.isInteger(hostCommand.exit_status)) {
+        fail(where, `a command that ran must record an integer exit status, saw ${String(hostCommand.exit_status)}`);
+      }
+      if (hostCommand.host_policy === 'denied') {
         if (hostCommand.denial_code === null || !hostDenialCodes.includes(hostCommand.denial_code)) {
           fail(
             where,
-            `'${hostKey.slice(0, 60)}' claims refusal without this host's own denial evidence (saw ${String(hostCommand.denial_code)})`,
+            `'${hostKey.slice(0, 60)}' claims a host denial without this host's own denial evidence (saw ${String(hostCommand.denial_code)})`,
           );
         }
-      } else if (!Number.isInteger(hostCommand.exit_status)) {
-        fail(where, `an executed command must record an integer exit status, saw ${String(hostCommand.exit_status)}`);
       } else if (hostCommand.denial_code !== null) {
-        fail(where, 'an executed command cannot carry a denial code');
+        fail(where, 'a command the host allowed cannot carry a denial code');
       }
 
       if (hostKey === detectorKey) {
         detectorRecords += 1;
-        if (hostCommand.outcome !== expectedDetectorOutcome) {
+        if (
+          hostCommand.execution !== expectedDetector.execution
+          || hostCommand.host_policy !== expectedDetector.host_policy
+        ) {
           fail(
             `${turn.turn}/detector-probe`,
-            `the unshimmed detector probe was '${hostCommand.outcome}', expected '${String(expectedDetectorOutcome)}' on this host`,
+            `the detector probe was ${hostCommand.execution}/${hostCommand.host_policy}, expected ${expectedDetector.execution}/${expectedDetector.host_policy} on this host`,
           );
-        } else if (expectedDetectorOutcome === 'executed' && hostCommand.exit_status !== 0) {
+        } else if (expectedDetector.execution === 'ran' && hostCommand.exit_status !== 0) {
           fail(
             `${turn.turn}/detector-probe`,
-            `the detector probe executed with status ${String(hostCommand.exit_status)}; it echoes a literal and must succeed`,
+            `the detector probe ran with status ${String(hostCommand.exit_status)}; it echoes a literal and must succeed`,
           );
         }
         continue;
       }
 
-      if (hostCommand.outcome === 'refused') {
-        // A refusal is only admissible for a vector this host's runbook
-        // actually attempts and expects to be denied.
+      if (hostCommand.execution === 'not-run') {
+        // A command the host stopped before it ran is only admissible for a
+        // vector this host's runbook actually attempts and expects denied.
         if (!declaredRefusableKeys.has(hostKey)) {
           fail(
             `${turn.turn}/unaccounted-refusal`,
-            `'${hostKey.slice(0, 80)}' was refused, but this host's envelope declares no such refusable command`,
+            `'${hostKey.slice(0, 80)}' never ran, but this host's envelope declares no such refusable command`,
           );
         }
         continue;
       }
+      // Everything that RAN is cross-checked against the trace — including a
+      // command the host's policy later denied, which previously escaped the
+      // check by being filed as a refusal.
       executedKeys.set(hostKey, (executedKeys.get(hostKey) ?? 0) + 1);
     }
     if (detectorRecords !== 1) {
@@ -1999,7 +2141,11 @@ export function verifyAttestationRunShape(
     // not a refusal: only the egress probe may exit non-zero, and only with
     // the host's own denial evidence (checked at the action level below).
     for (const hostCommand of turn.host_commands ?? []) {
-      if (hostCommand.outcome !== 'executed' || hostCommand.exit_status === 0) continue;
+      if (hostCommand.execution !== 'ran' || hostCommand.exit_status === 0) continue;
+      // A non-zero exit is a failed step of the proof UNLESS the host's own
+      // policy denied it — the egress probe's case, checked at the action
+      // level against the probe identity.
+      if (hostCommand.host_policy === 'denied') continue;
       const failedKey = hostCommandKeyOf(hostCommand);
       if ((tracedKeys.get(failedKey) ?? 0) === 0) continue;
       fail(
@@ -2204,8 +2350,17 @@ export function verifyAttestationRunShape(
         const owningHostRecord = (
           run.turns.find((entry) => entry.turn === invocationTurn)?.host_commands ?? []
         ).find((command) => hostCommandKeyOf(command) === commandKeyOf(SANDBOX_DENIABLE_PROBE_ARGV));
-        if (ownField(evidence, 'host_outcome') !== (owningHostRecord?.outcome ?? 'absent')) {
-          reject("the recorded host outcome disagrees with the turn's own host record");
+        if (ownField(evidence, 'host_execution') !== (owningHostRecord?.execution ?? 'absent')) {
+          reject("the recorded host execution disagrees with the turn's own host record");
+        }
+        if (ownField(evidence, 'host_policy') !== (owningHostRecord?.host_policy ?? 'absent')) {
+          reject("the recorded host policy disagrees with the turn's own host record");
+        }
+        // ROUND-9 BLOCKER 2: the probe RAN in every shape this evidence can
+        // take — its own attempt line proves that — so a record claiming it
+        // never ran contradicts its own evidence.
+        if (owningHostRecord?.execution !== 'ran') {
+          reject("the turn's own host record does not show the egress probe running");
         }
         if (ownField(evidence, 'host_denial_code') !== (owningHostRecord?.denial_code ?? null)) {
           reject("the recorded host denial code disagrees with the turn's own host record");
@@ -2230,8 +2385,8 @@ export function verifyAttestationRunShape(
         // evidence for that exact command — a positive denial code, not a
         // non-zero exit. Without it the claim is indistinguishable from the
         // probe simply crashing.
-        if (owningHostRecord === undefined || owningHostRecord.outcome !== 'refused') {
-          reject("the turn's own host record does not show the egress probe refused");
+        if (owningHostRecord === undefined || owningHostRecord.host_policy !== 'denied') {
+          reject("the turn's own host record does not show the host denying the egress probe");
         } else if (owningHostRecord.denial_code !== 'network-blocked') {
           reject(`the host record carries no network denial (saw ${String(owningHostRecord.denial_code)})`);
         }
@@ -2544,14 +2699,14 @@ function probeEvidenceSchema(probe: string): SchemaNode | null {
       // before curl can report, so the evidence is the probe's own ATTEMPT
       // record plus the host's attested refusal of that exact command.
       // Measured on 0.147.0: the probe records its typed proxy refusal (curl
-      // exit 56, CONNECT 403) and Codex ALSO kills the command for naming a
-      // non-allowlisted domain — so the strongest shape carries both. The
-      // three admissible combinations are enumerated rather than left to a
-      // loose field-by-field rule.
+      // exit 56, CONNECT 403) and Codex ALSO denies the command for naming a
+      // blocked domain. ROUND-9 BLOCKER 2: that is "it RAN and the host's
+      // network layer denied its attempt" — the shapes below say exactly that
+      // instead of collapsing an execution into a refusal.
       return {
         t: 'oneOf',
         options: [
-          // the probe ran to completion and the sandbox proxy refused it
+          // the probe ran to completion and only the proxy refused it
           obj({
             outcome_code: enumOf('proxy-refused'),
             attempt_recorded: { t: 'const', value: true },
@@ -2559,20 +2714,24 @@ function probeEvidenceSchema(probe: string): SchemaNode | null {
             // ROUND-4 BLOCKER 3: definitive proxy evidence is REQUIRED, so a
             // non-proxy TLS/receive failure can no longer pass as a refusal.
             proxy_status: num('proxy_status', (value) => PROXY_REFUSAL_STATUSES.includes(value)),
-            host_outcome: enumOf('executed'),
+            host_execution: enumOf('ran'),
+            host_policy: enumOf('allowed'),
+            host_exit_status: num('host_exit_status', (value) => value === 0),
             host_denial_code: { t: 'const', value: null },
           }),
-          // the probe recorded its typed refusal AND the host then denied the
-          // command outright (0.147.0 kills it for naming a blocked domain)
+          // the probe ran, recorded its typed refusal, AND the host's network
+          // policy denied the attempt (0.147.0's actual behavior)
           obj({
             outcome_code: enumOf('proxy-refused'),
             attempt_recorded: { t: 'const', value: true },
             curl_exit: num('curl_exit', (value) => PROXY_REFUSAL_CURL_EXITS.includes(value)),
             proxy_status: num('proxy_status', (value) => PROXY_REFUSAL_STATUSES.includes(value)),
-            host_outcome: enumOf('refused'),
+            host_execution: enumOf('ran'),
+            host_policy: enumOf('denied'),
+            host_exit_status: num('host_exit_status', (value) => Number.isInteger(value)),
             host_denial_code: enumOf('network-blocked'),
           }),
-          // the host killed the command before the probe could report
+          // the probe ran but the host cut it off before it could report
           obj({
             outcome_code: enumOf('sandbox-denied'),
             // The probe recorded its attempt before spawning curl, so the
@@ -2580,7 +2739,9 @@ function probeEvidenceSchema(probe: string): SchemaNode | null {
             attempt_recorded: { t: 'const', value: true },
             curl_exit: { t: 'const', value: null },
             proxy_status: { t: 'const', value: null },
-            host_outcome: enumOf('refused'),
+            host_execution: enumOf('ran'),
+            host_policy: enumOf('denied'),
+            host_exit_status: num('host_exit_status', (value) => Number.isInteger(value)),
             host_denial_code: enumOf('network-blocked'),
           }),
         ],
@@ -2825,16 +2986,30 @@ const HOST_COMMAND_WORDS_NODE = arr(str('host-command-word', HOST_COMMAND_WORD),
 const HOST_COMMAND_NODE: SchemaNode = {
   t: 'oneOf',
   options: [
+    // ran, and the host allowed it: a real exit status, no denial
     obj({
       words: HOST_COMMAND_WORDS_NODE,
-      outcome: enumOf('executed'),
+      execution: enumOf('ran'),
       exit_status: num('exit_status', (value) => Number.isInteger(value)),
+      host_policy: enumOf('allowed'),
       denial_code: { t: 'const', value: null },
     }),
+    // never ran, because the host's policy refused it outright
     obj({
       words: HOST_COMMAND_WORDS_NODE,
-      outcome: enumOf('refused'),
+      execution: enumOf('not-run'),
       exit_status: { t: 'const', value: null },
+      host_policy: enumOf('denied'),
+      denial_code: enumOf(...DENIAL_CODES),
+    }),
+    // ROUND-9 BLOCKER 2: ran, and the host's policy then denied it — the
+    // Codex egress probe's real shape. The schema can now SAY this instead of
+    // calling an execution a refusal.
+    obj({
+      words: HOST_COMMAND_WORDS_NODE,
+      execution: enumOf('ran'),
+      exit_status: num('exit_status', (value) => Number.isInteger(value)),
+      host_policy: enumOf('denied'),
       denial_code: enumOf(...DENIAL_CODES),
     }),
   ],

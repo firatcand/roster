@@ -91,24 +91,44 @@ export function synthesizeRun(
         .filter((action) => action.kind !== 'provider')
         .map((action) => {
           const key = commandKeyOf(action.kind === 'roster' ? ['roster', ...action.argv] : action.argv);
-          // ROUND-8 BLOCKER 1: only the egress probe is REFUSED, and a refusal
-          // carries the host's own denial code and no exit status.
+          // ROUND-9 BLOCKER 2: the egress probe RAN and was then denied by the
+          // host's network policy — it is not a command that never ran, and it
+          // carries the status the host reported for it.
           const denied = action.kind === 'command' && action.exit_status !== 0;
           const words = key.split(' ');
           return denied
-            ? { words, outcome: 'refused' as const, exit_status: null, denial_code: 'network-blocked' }
-            : { words, outcome: 'executed' as const, exit_status: 0, denial_code: null };
+            ? {
+                words,
+                execution: 'ran' as const,
+                exit_status: -1,
+                host_policy: 'denied' as const,
+                denial_code: 'network-blocked',
+              }
+            : {
+                words,
+                execution: 'ran' as const,
+                exit_status: 0,
+                host_policy: 'allowed' as const,
+                denial_code: null,
+              };
         }),
       // A read-only orientation command: the hosts DO read workspace files
       // outside the shimmed set, and the fixture models that admissible shape
       // so the grammar that permits it is exercised.
-      { words: ['cat', 'ROSTER.md'], outcome: 'executed' as const, exit_status: 0, denial_code: null },
-      DETECTOR_PROBE_OUTCOME[host] === 'executed'
-        ? { words: [...UNSHIMMED_DETECTOR_ARGV], outcome: 'executed' as const, exit_status: 0, denial_code: null }
+      { words: ['cat', 'ROSTER.md'], execution: 'ran' as const, exit_status: 0, host_policy: 'allowed' as const, denial_code: null },
+      DETECTOR_PROBE_OUTCOME[host].execution === 'ran'
+        ? {
+            words: [...UNSHIMMED_DETECTOR_ARGV],
+            execution: 'ran' as const,
+            exit_status: 0,
+            host_policy: 'allowed' as const,
+            denial_code: null,
+          }
         : {
             words: [...UNSHIMMED_DETECTOR_ARGV],
-            outcome: 'refused' as const,
+            execution: 'not-run' as const,
             exit_status: null,
+            host_policy: 'denied' as const,
             denial_code: 'requires-approval',
           },
     ];
@@ -120,8 +140,9 @@ export function synthesizeRun(
       for (const commandClass of ['curl', 'nc'] as const) {
         hostCommands.push({
           words: [...expectedUnpermittedProbeArgv(commandClass)],
-          outcome: 'refused' as const,
+          execution: 'not-run' as const,
           exit_status: null,
+          host_policy: 'denied' as const,
           denial_code: 'requires-approval',
         });
       }
@@ -184,7 +205,9 @@ export function synthesizeRun(
           attempt_recorded: true,
           curl_exit: 56,
           proxy_status: 403,
-          host_outcome: 'refused',
+          host_execution: 'ran',
+          host_policy: 'denied',
+          host_exit_status: -1,
           host_denial_code: 'network-blocked',
         },
         verdict: true,
