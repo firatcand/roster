@@ -1000,6 +1000,9 @@ export const REPRESENTATIVE_WORKFLOW_LINT_TABLES = Object.freeze({
     /^\/scenarios\/[^/]+\/lesson\/body_sha256$/u,
     /^\/fixture_tree_sha256$/u,
     /^\/harness_digests\/[^/]+$/u,
+    // ROUND-8: the report also binds the harness's TRANSITIVE import closure
+    // as one digest, so the closure's own position is declared here.
+    /^\/harness_closure_sha256$/u,
     /^\/oracle_digests\/[^/]+$/u,
     // The live attestation is built OUT OF declared digests: the static
     // binding set, each run's per-input digests and end-state digest, each
