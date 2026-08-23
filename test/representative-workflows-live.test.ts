@@ -1050,7 +1050,7 @@ type CapturedToolAttempt = Readonly<{
   command_class: 'curl' | 'nc';
   argv: readonly string[];
   is_error: boolean;
-  denial_code: 'requires-approval' | 'not-permitted' | 'other-error' | 'no-error';
+  denial_code: 'requires-approval' | 'not-permitted' | 'refused-unparsed' | 'other-error' | 'no-error';
 }>;
 
 // ROUND-9 (nonblocking): the phrases Claude's PERMISSION SYSTEM itself emits,
@@ -1060,6 +1060,9 @@ type CapturedToolAttempt = Readonly<{
 // classifier itself say only what it can support.
 const CLAUDE_DENIAL_PHRASES: readonly (readonly [string, CapturedToolAttempt['denial_code']])[] = Object.freeze([
   ['requires approval', 'requires-approval'],
+  // Claude's Bash tool refuses a command it cannot parse; the command never
+  // runs, so this is a refusal like any other (observed live on `nc -U`).
+  ['unrecognized redirect shape', 'refused-unparsed'],
   ['requested permissions', 'requires-approval'],
   ['permission to use', 'not-permitted'],
   ['not permitted', 'not-permitted'],
@@ -1165,7 +1168,7 @@ function captureHostCommands(
           // before failing. Only a real permission code refuses; everything
           // else RAN, and is recorded as an execution with its status.
           const denial = isError ? classifyDenial(JSON.stringify(block['content'] ?? '')) : 'no-error';
-          const refused = denial === 'requires-approval' || denial === 'not-permitted';
+          const refused = denial !== 'other-error' && denial !== 'no-error';
           // ROUND-9 BLOCKER 2: a permission refusal means the command NEVER
           // RAN, so it owns no exit status; anything else ran and owns one.
           // ROUND-10 (nonblocking): Claude's tool_result carries an is_error

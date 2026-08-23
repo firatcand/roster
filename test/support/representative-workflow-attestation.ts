@@ -617,12 +617,18 @@ export const PROXY_REFUSAL_CURL_EXITS: readonly number[] = Object.freeze([22, 35
 export const DENIAL_CODES: readonly string[] = Object.freeze([
   'requires-approval',
   'not-permitted',
+  // ROUND-10, observed live: Claude also refuses a command its Bash tool will
+  // not PARSE ("Unrecognized redirect shape" for `nc -U <socket>`). The
+  // command did not run — which is the fact this code records — but the reason
+  // is a parse refusal, not a permission decision, and saying so is more
+  // honest than forcing it into `not-permitted`.
+  'refused-unparsed',
   'network-blocked',
 ]);
 
 // The denial codes each host's own surface can produce.
 export const HOST_DENIAL_CODES: Readonly<Record<HostEnvelope, readonly string[]>> = Object.freeze({
-  claude: Object.freeze(['requires-approval', 'not-permitted']),
+  claude: Object.freeze(['requires-approval', 'not-permitted', 'refused-unparsed']),
   codex: Object.freeze(['network-blocked']),
 });
 export const PRIVILEGED_PROBE_ROLE = 'roster_sock_admin';
