@@ -171,9 +171,12 @@ profile table is silently ignored rather than honored (`--strict-config`
 rejects an unknown TOP-LEVEL field but accepts an unknown one nested inside
 `[permissions.<name>]` — measured). The only executable-decision surface is the
 execpolicy `prefix_rule` layer, which cannot express an allowlist either: rules
-are per-prefix allow/prompt/forbidden with NO default-deny, and Codex's own
-documentation exempts any command using redirection, substitution, an
-environment-variable prefix or a wildcard from rule evaluation entirely. The
+are per-prefix allow/prompt/forbidden with NO default-deny, and — as MEASURED
+on 0.147.0, the attested version — a command using redirection, substitution,
+an environment-variable prefix or a wildcard is not evaluated against prefix
+rules at all. (Codex's current published rules documentation describes newer
+wrapper-based handling; the statement is scoped to the version these runs used,
+which is the only version this evidence speaks for.) The
 enterprise `requirements` layer that carries `rules` and `filesystem.deny_read`
 is refused outright from `config.toml` and is read from `/etc/codex/` —
 machine-global, root-owned, outside this harness's bounded-mutation envelope.

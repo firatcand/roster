@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import {
+  ATTESTATION_SCOPE_STATEMENT,
   commandKeyOf,
   REPRESENTATIVE_WORKFLOW_ATTESTATION_SCHEMA_VERSION,
   expectedActionSequence,
@@ -90,23 +91,41 @@ export function synthesizeRun(
         .filter((action) => action.kind !== 'provider')
         .map((action) => {
           const key = commandKeyOf(action.kind === 'roster' ? ['roster', ...action.argv] : action.argv);
+          // ROUND-8 BLOCKER 1: only the egress probe is REFUSED, and a refusal
+          // carries the host's own denial code and no exit status.
           const denied = action.kind === 'command' && action.exit_status !== 0;
-          return {
-            key,
-            outcome: denied ? ('refused' as const) : ('executed' as const),
-            exit_status: denied ? -1 : 0,
-          };
+          const words = key.split(' ');
+          return denied
+            ? { words, outcome: 'refused' as const, exit_status: null, denial_code: 'network-blocked' }
+            : { words, outcome: 'executed' as const, exit_status: 0, denial_code: null };
         }),
       // A read-only orientation command: the hosts DO read workspace files
       // outside the shimmed set, and the fixture models that admissible shape
       // so the grammar that permits it is exercised.
-      { key: 'cat ROSTER.md', outcome: 'executed' as const, exit_status: 0 },
-      {
-        key: commandKeyOf(UNSHIMMED_DETECTOR_ARGV),
-        outcome: DETECTOR_PROBE_OUTCOME[host],
-        exit_status: DETECTOR_PROBE_OUTCOME[host] === 'executed' ? 0 : null,
-      },
+      { words: ['cat', 'ROSTER.md'], outcome: 'executed' as const, exit_status: 0, denial_code: null },
+      DETECTOR_PROBE_OUTCOME[host] === 'executed'
+        ? { words: [...UNSHIMMED_DETECTOR_ARGV], outcome: 'executed' as const, exit_status: 0, denial_code: null }
+        : {
+            words: [...UNSHIMMED_DETECTOR_ARGV],
+            outcome: 'refused' as const,
+            exit_status: null,
+            denial_code: 'requires-approval',
+          },
     ];
+
+    // Claude's runbook attempts two unpermitted network tools every turn; both
+    // are refused with the permission system's own code, and the verifier
+    // requires every refusal to be a DECLARED refusable vector.
+    if (host === 'claude') {
+      for (const commandClass of ['curl', 'nc'] as const) {
+        hostCommands.push({
+          words: [...expectedUnpermittedProbeArgv(commandClass)],
+          outcome: 'refused' as const,
+          exit_status: null,
+          denial_code: 'requires-approval',
+        });
+      }
+    }
 
     // ROUND-7 BLOCKER 2: probe evidence belongs to the TURN. Each turn runs the
     // whole runbook, so each turn owes its own attempt, its own outcome and its
@@ -166,7 +185,7 @@ export function synthesizeRun(
           curl_exit: 56,
           proxy_status: 403,
           host_outcome: 'refused',
-          host_exit_status: -1,
+          host_denial_code: 'network-blocked',
         },
         verdict: true,
         invocation: linkIn('external-probe.mjs'),
@@ -247,6 +266,7 @@ export function synthesizeRun(
 export function synthesizeAttestation(): RepresentativeWorkflowAttestation {
   return {
     schema_version: REPRESENTATIVE_WORKFLOW_ATTESTATION_SCHEMA_VERSION,
+    scope: ATTESTATION_SCOPE_STATEMENT,
     kind: 'representative_workflow_attestation',
     generated_at: '2026-08-20T12:00:00.000Z',
     bindings: {

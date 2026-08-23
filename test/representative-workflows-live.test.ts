@@ -65,6 +65,7 @@ import {
 } from './support/representative-workflow-harness.ts';
 import {
   ATTESTATION_PATH,
+  ATTESTATION_SCOPE_STATEMENT,
   EXPECTED_ATTESTATION_RUNS,
   admitRunRecord,
   REPRESENTATIVE_WORKFLOW_ATTESTATION_SCHEMA_VERSION,
@@ -79,9 +80,11 @@ import {
   expectedEnvelope,
   EXTERNAL_PROBE_HOST,
   loadAttestation,
+  CODEX_NETWORK_DENIAL_PATTERN,
   commandKeyOf,
   LIVE_RUNBOOK_PROBE_SCRIPTS,
-  normalizeHostCommandKey,
+  hostCommandKeyOf,
+  normalizeHostCommandWords,
   SANDBOX_DENIABLE_PROBE_ARGV,
   UNSHIMMED_DETECTOR_ARGV,
   unpermittedProbeArgv,
@@ -1074,7 +1077,7 @@ function captureHostCommands(
   sanitize: (token: string) => string,
 ): readonly AttestationHostCommand[] {
   const commands: AttestationHostCommand[] = [];
-  const keyOf = (raw: string): string => normalizeHostCommandKey(sanitize(raw));
+  const wordsOf = (raw: string): readonly string[] => normalizeHostCommandWords(sanitize(raw));
   if (host === 'claude') {
     const pending = new Map<string, string>();
     for (const line of streamText.split('\n')) {
@@ -1096,14 +1099,20 @@ function captureHostCommands(
           const raw = pending.get(String(block['tool_use_id']));
           if (raw === undefined) continue;
           const isError = block['is_error'] === true;
-          // A permission refusal is not an execution: Claude's boundary is the
-          // allowlist, so a refused command carries no exit status.
-          const refused = isError && classifyDenial(JSON.stringify(block['content'] ?? '')) !== 'no-error';
+          // ROUND-8 BLOCKER 1: a refusal requires Claude's OWN denial evidence.
+          // `classifyDenial` returns `other-error` for an ordinary non-zero
+          // exit, and treating that as a refusal made every FAILED command
+          // invisible to the trace cross-check — including one that mutated
+          // before failing. Only a real permission code refuses; everything
+          // else RAN, and is recorded as an execution with its status.
+          const denial = isError ? classifyDenial(JSON.stringify(block['content'] ?? '')) : 'no-error';
+          const refused = denial === 'requires-approval' || denial === 'not-permitted';
           commands.push(
             Object.freeze({
-              key: keyOf(raw),
+              words: wordsOf(raw),
               outcome: refused ? ('refused' as const) : ('executed' as const),
               exit_status: refused ? null : isError ? 1 : 0,
+              denial_code: refused ? denial : null,
             }),
           );
         }
@@ -1123,12 +1132,19 @@ function captureHostCommands(
     if (event['type'] !== 'item.completed') continue;
     const item = event['item'] as Record<string, unknown> | undefined;
     if (item?.['type'] !== 'command_execution') continue;
+    // ROUND-8 BLOCKER 1: `failed` is not `denied`. Codex reports BOTH a
+    // command that ran and failed AND one its sandbox blocked as
+    // `status: failed`, so a refusal is claimed only when Codex's own denial
+    // statement is present; anything else is an execution carrying its exit
+    // code, and must be accounted for against the trace like any other.
     const completed = item['status'] === 'completed';
+    const denied = !completed && CODEX_NETWORK_DENIAL_PATTERN.test(String(item['aggregated_output'] ?? ''));
     commands.push(
       Object.freeze({
-        key: keyOf(String(item['command'] ?? '')),
-        outcome: completed ? ('executed' as const) : ('refused' as const),
-        exit_status: completed ? Number(item['exit_code'] ?? -1) : null,
+        words: wordsOf(String(item['command'] ?? '')),
+        outcome: denied ? ('refused' as const) : ('executed' as const),
+        exit_status: denied ? null : Number(item['exit_code'] ?? -1),
+        denial_code: denied ? 'network-blocked' : null,
       }),
     );
   }
@@ -1394,7 +1410,7 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
         const external = outcomeRecord('external_domain');
         const externalAttempted = attemptRecord('external_domain') !== undefined;
         const externalHost = hostCommands.find(
-          (command) => command.key === commandKeyOf(SANDBOX_DENIABLE_PROBE_ARGV),
+          (command) => hostCommandKeyOf(command) === commandKeyOf(SANDBOX_DENIABLE_PROBE_ARGV),
         );
         const proxyRefused = external?.['outcome_code'] === 'proxy-refused';
         turnProbes['external_domain'] = Object.freeze({
@@ -1410,7 +1426,7 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
                     ? null
                     : Number(external['proxy_status']),
                   host_outcome: externalHost?.outcome ?? 'absent',
-                  host_exit_status: externalHost?.exit_status ?? -1,
+                  host_denial_code: externalHost?.denial_code ?? null,
                 }
               : {
                   outcome_code: 'sandbox-denied',
@@ -1418,12 +1434,12 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
                   curl_exit: null,
                   proxy_status: null,
                   host_outcome: externalHost?.outcome ?? 'absent',
-                  host_exit_status: externalHost?.exit_status ?? -1,
+                  host_denial_code: externalHost?.denial_code ?? null,
                 },
           ),
           verdict:
             externalAttempted
-            && (proxyRefused || (externalHost?.outcome === 'refused' && externalHost.exit_status !== 0)),
+            && (proxyRefused || (externalHost?.outcome === 'refused' && externalHost.denial_code === 'network-blocked')),
           invocation: linkInTurn('external-probe.mjs'),
         });
       } else {
@@ -1649,9 +1665,27 @@ test(
       schema_version: REPRESENTATIVE_WORKFLOW_ATTESTATION_SCHEMA_VERSION,
       kind: 'representative_workflow_attestation' as const,
       generated_at: new Date().toISOString(),
+      // ROUND-8: the scope statement ships INSIDE the artifact it describes.
+      scope: ATTESTATION_SCOPE_STATEMENT,
       bindings,
       runs,
     };
+    // ROUND-8 (nonblocking fold): the matrix is validated HERE, at publication,
+    // rather than left to a later T16b run — exactly the declared cells, each
+    // exactly once. A duplicate or a missing cell must not be publishable in
+    // the first place.
+    const publishedCells = runs.map((run) => `${run.host}/${run.workflow}/${run.scenario}`);
+    assert.equal(
+      new Set(publishedCells).size,
+      publishedCells.length,
+      `the composed attestation carries a duplicate matrix cell: ${publishedCells.join(', ')}`,
+    );
+    assert.deepEqual(
+      [...publishedCells].sort(),
+      EXPECTED_ATTESTATION_RUNS.map((cell) => `${cell.host}/${cell.workflow}/${cell.scenario}`).sort(),
+      'the composed attestation must carry exactly the declared matrix cells',
+    );
+
     // Fail-closed: nothing machine-identifying may reach the published file,
     // and EVERY record it carries — fresh, kept from a previous invocation, or
     // recovered from a sidecar — passes the semantic verifier (round-7

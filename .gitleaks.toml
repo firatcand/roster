@@ -32,25 +32,3 @@ description = "Representative-workflow fixture seed-revision labels"
 regexes = [
   '''^wf-[ab]-[a-z0-9-]+-v[0-9]+$''',
 ]
-
-[[allowlists]]
-description = "Content-derived readiness keys inside the live attestation's host-command record"
-# Round 7: the attestation's per-turn host-command record holds the command
-# lines the hosts themselves ran, one of which is
-# `roster dream candidates list --readiness-key sha256:<64 hex> --json`. The
-# generic-api-key heuristic fires because the flag name ends in "key" and a
-# sha256 clears the entropy floor. The value is a CONTENT-DERIVED readiness key
-# — the same digest the frozen oracle publishes and the trace argv already
-# carries — not a credential.
-#
-# The exemption requires BOTH conditions (`condition = "AND"`): the finding
-# must be in this ONE file AND the matched value must be a bare 64-hex digest.
-# A real secret in the same file still trips, and a 64-hex value anywhere else
-# still trips.
-condition = "AND"
-paths = [
-  '''representative-workflows\.json$''',
-]
-regexes = [
-  '''^[0-9a-f]{64}$''',
-]

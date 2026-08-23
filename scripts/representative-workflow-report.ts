@@ -12,7 +12,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { HAS_DB } from '../test/brain-helpers.ts';
 import { REPOSITORY_ROOT } from '../test/support/context-gold.ts';
 import { lintPrivacyArtifacts } from '../test/support/privacy-lint.ts';
@@ -83,16 +83,37 @@ export function fixtureTreeSha256(): string {
   return `sha256:${sha256(canonicalJson(records))}`;
 }
 
-const HARNESS_FILES: readonly string[] = Object.freeze([
+// ROUND-8 (nonblocking fold): the harness binding is TRANSITIVE. Naming three
+// direct files left everything they import unbound — a change in a helper the
+// harness depends on moved no recorded digest. The roots stay named; the
+// closure is walked.
+const HARNESS_ROOTS: readonly string[] = Object.freeze([
   'test/support/representative-workflow-harness.ts',
   'test/representative-workflows.test.ts',
   'scripts/representative-workflow-report.ts',
 ]);
 
 export function harnessDigests(): Record<string, string> {
-  return Object.fromEntries(
-    HARNESS_FILES.map((file) => [file, `sha256:${sha256(readFileSync(join(REPOSITORY_ROOT, file)))}`]),
-  );
+  const closure = new Map<string, string>();
+  const visit = (relativePath: string): void => {
+    if (closure.has(relativePath)) return;
+    const absolute = join(REPOSITORY_ROOT, relativePath);
+    let source: string;
+    try {
+      source = readFileSync(absolute, 'utf8');
+    } catch {
+      return;
+    }
+    closure.set(relativePath, `sha256:${sha256(source)}`);
+    for (const match of source.matchAll(/from\s+'([^']+\.ts)'/gu)) {
+      const target = match[1]!;
+      if (!target.startsWith('.')) continue;
+      const resolved = relative(REPOSITORY_ROOT, join(REPOSITORY_ROOT, dirname(relativePath), target));
+      visit(resolved.replaceAll('\\', '/'));
+    }
+  };
+  for (const root of HARNESS_ROOTS) visit(root);
+  return Object.fromEntries([...closure.entries()].sort(([left], [right]) => left.localeCompare(right)));
 }
 
 // ROUND-7 BLOCKER 3: what `authoritative: true` actually has to mean.
@@ -127,17 +148,106 @@ export function verifyDatedManifest(manifest: Record<string, unknown>): readonly
       findings.push(`oracle digest for workflow-${workflow}.json does not match the checked-in oracle`);
     }
   }
+  // ROUND-8 BLOCKER 2: the COMPLETE gate set, not "at least one and the ones
+  // present are green". Requiring only presence-and-green meant deleting every
+  // gate but one from the manifest produced no findings at all — a report can
+  // no more omit a gate than fail one. The expectation is derived from the
+  // matrix and the gate tables below, so adding a gate to the report without
+  // adding it here fails loudly rather than silently going unchecked.
+  const localCore = (manifest['local_core'] ?? {}) as Record<string, { workflow?: string; gates?: Gate[] }>;
+  const localCoreWorkflows = Object.values(localCore).map((entry) => String(entry.workflow));
+  for (const workflow of REPORT_LOCAL_CORE_WORKFLOWS) {
+    if (!localCoreWorkflows.includes(workflow)) {
+      findings.push(`local-core coverage is missing workflow ${workflow}`);
+      continue;
+    }
+    const entry = Object.values(localCore).find((candidate) => candidate.workflow === workflow)!;
+    const names = (entry.gates ?? []).map((gate) => gate.name).sort();
+    const expected = [...expectedLocalCoreGateNames(workflow)].sort();
+    if (JSON.stringify(names) !== JSON.stringify(expected)) {
+      findings.push(`local-core ${workflow} gates ${JSON.stringify(names)} != expected ${JSON.stringify(expected)}`);
+    }
+  }
+  if (localCoreWorkflows.length !== REPORT_LOCAL_CORE_WORKFLOWS.length) {
+    findings.push(
+      `local-core carries ${localCoreWorkflows.length} entries, expected ${REPORT_LOCAL_CORE_WORKFLOWS.length}`,
+    );
+  }
+
+  const scenarios = (manifest['scenarios'] ?? []) as { workflow?: string; scenario?: string; gates?: Gate[] }[];
+  if (scenarios.length !== REPORT_SCENARIO_MATRIX.length) {
+    findings.push(`the report carries ${scenarios.length} scenarios, expected ${REPORT_SCENARIO_MATRIX.length}`);
+  }
+  for (const cell of REPORT_SCENARIO_MATRIX) {
+    const entry = scenarios.find(
+      (candidate) => candidate.workflow === cell.workflow && candidate.scenario === cell.scenario,
+    );
+    if (entry === undefined) {
+      findings.push(`the report is missing scenario ${cell.workflow}/${cell.scenario}`);
+      continue;
+    }
+    const names = (entry.gates ?? []).map((gate) => gate.name).sort();
+    const expected = [...expectedScenarioGateNames(cell.scenario)].sort();
+    if (JSON.stringify(names) !== JSON.stringify(expected)) {
+      findings.push(
+        `${cell.workflow}/${cell.scenario} gates ${JSON.stringify(names)} != expected ${JSON.stringify(expected)}`,
+      );
+    }
+  }
+
   const gates = [
-    ...Object.values((manifest['local_core'] ?? {}) as Record<string, { gates?: Gate[] }>).flatMap(
-      (entry) => entry.gates ?? [],
-    ),
-    ...((manifest['scenarios'] ?? []) as { gates?: Gate[] }[]).flatMap((entry) => entry.gates ?? []),
+    ...Object.values(localCore).flatMap((entry) => entry.gates ?? []),
+    ...scenarios.flatMap((entry) => entry.gates ?? []),
   ];
-  if (gates.length === 0) findings.push('an authoritative report must carry gates');
+  if (gates.length !== expectedTotalGateCount()) {
+    findings.push(`the report carries ${gates.length} gates, expected ${expectedTotalGateCount()}`);
+  }
   for (const gate of gates) {
     if (gate.ok !== true) findings.push(`gate '${gate.name}' did not pass`);
   }
   return Object.freeze(findings);
+}
+
+// The complete expected gate set, derived from the matrix rather than counted
+// from whatever the manifest happens to contain.
+const REPORT_LOCAL_CORE_WORKFLOWS: readonly WorkflowKey[] = Object.freeze(['a', 'b']);
+
+const REPORT_SCENARIO_MATRIX: readonly Readonly<{ workflow: WorkflowKey; scenario: 'standard' | 'recovery' }>[] =
+  Object.freeze(
+    WORKFLOW_ENVELOPE_MATRIX.map((cell) =>
+      Object.freeze({ workflow: cell.workflow, scenario: cell.scenario })),
+  );
+
+export function expectedLocalCoreGateNames(workflow: string): readonly string[] {
+  return Object.freeze([
+    `local-core-${workflow}-thin-bundle`,
+    `local-core-${workflow}-determinism`,
+    `local-core-${workflow}-validate-closed-set`,
+  ]);
+}
+
+export function expectedScenarioGateNames(scenario: string): readonly string[] {
+  // The cross-envelope checkpoints exist only where two envelopes run the same
+  // scenario, which is the standard pair.
+  return Object.freeze(
+    scenario === 'standard'
+      ? [
+          'coherence',
+          'secret-residue',
+          'ceilings',
+          'cross-envelope-pre-promotion',
+          'cross-envelope-post-promotion',
+          'oracle-equality',
+        ]
+      : ['coherence', 'secret-residue', 'ceilings', 'oracle-equality'],
+  );
+}
+
+export function expectedTotalGateCount(): number {
+  return (
+    REPORT_LOCAL_CORE_WORKFLOWS.reduce((total, workflow) => total + expectedLocalCoreGateNames(workflow).length, 0)
+    + REPORT_SCENARIO_MATRIX.reduce((total, cell) => total + expectedScenarioGateNames(cell.scenario).length, 0)
+  );
 }
 
 function localCoreGates(workflow: WorkflowKey): Gate[] {

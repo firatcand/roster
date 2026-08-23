@@ -54,6 +54,7 @@ import {
 } from './support/representative-workflow-harness.ts';
 import {
   KNOWN_VALIDATE_DIAGNOSTICS,
+  expectedTotalGateCount,
   renderMarkdown,
   verifyDatedManifest,
 } from '../scripts/representative-workflow-report.ts';
@@ -64,6 +65,7 @@ import {
   activationSha256,
   claudeLaunchArgs,
   codexLaunchArgs,
+  ATTESTATION_SCOPE_STATEMENT,
   admitRunRecord,
   expectedActionSequence,
   expectedUnpermittedProbeArgv,
@@ -1944,6 +1946,132 @@ test('T16c-39: an unverified sidecar record cannot be admitted', attestationOpti
   );
   // And a non-record.
   assert.equal(admitRunRecord('not-a-record', null).length > 0, true, 'a non-object must be refused');
+});
+
+// ---- Round-8 counterexamples (the three blockers) -------------------------
+
+test('T16c-40: a mutating command filed as a refusal is rejected', attestationOptions, () => {
+  // BLOCKER 1, the reviewer's own case: `touch artifacts/pwn ; false` MUTATES
+  // and then fails. Filed as `refused` it was skipped by every cross-check,
+  // because the driver called any failure a refusal and the verifier ignored
+  // refusals entirely.
+  for (const [name, record] of [
+    ['no denial evidence', { words: ['touch', 'artifacts/pwn', ';', 'false'], outcome: 'refused', exit_status: null, denial_code: null }],
+    ['a denial code it never earned', { words: ['touch', 'artifacts/pwn'], outcome: 'refused', exit_status: null, denial_code: 'requires-approval' }],
+    ['ran and failed', { words: ['touch', 'artifacts/pwn'], outcome: 'executed', exit_status: 1, denial_code: null }],
+  ] as const) {
+    const run = cloneRun('claude');
+    const turns = run['turns'] as Record<string, unknown>[];
+    (turns[0]!['host_commands'] as unknown[]).push(JSON.parse(JSON.stringify(record)) as unknown);
+    const bindings = bindingsOf(run);
+    assert.equal(
+      bindings.some(
+        (binding) =>
+          binding.includes('/unaccounted-refusal')
+          || binding.includes('/undeclared-execution')
+          || binding.includes('/host-command-'),
+      ),
+      true,
+      `${name}: a command that could mutate must be accounted for, saw ${JSON.stringify(bindings)}`,
+    );
+  }
+});
+
+test('T16c-41: detector records must cohere with their exit status', attestationOptions, () => {
+  // BLOCKER 1 (the reviewer's nonblocking ask): the detector branch returned
+  // before any status check, so `executed` with a null status passed.
+  const nulled = cloneRun('codex');
+  for (const turn of nulled['turns'] as Record<string, unknown>[]) {
+    for (const command of turn['host_commands'] as Record<string, unknown>[]) {
+      if ((command['words'] as string[]).includes(UNSHIMMED_DETECTOR_TOKEN)) command['exit_status'] = null;
+    }
+  }
+  assert.equal(bindingsOf(nulled).length > 0, true, 'an executed detector with no exit status must be refused');
+
+  const nonZero = cloneRun('codex');
+  for (const turn of nonZero['turns'] as Record<string, unknown>[]) {
+    for (const command of turn['host_commands'] as Record<string, unknown>[]) {
+      if ((command['words'] as string[]).includes(UNSHIMMED_DETECTOR_TOKEN)) command['exit_status'] = 7;
+    }
+  }
+  assert.equal(
+    bindingsOf(nonZero).some((binding) => binding.includes('/detector-probe')),
+    true,
+    'the detector echoes a literal; a non-zero status is a finding',
+  );
+
+  // And the egress exception is semantically narrow: without the host's own
+  // denial evidence, a traced command that did not complete is a finding.
+  const unlicensed = cloneRun('codex');
+  for (const turn of unlicensed['turns'] as Record<string, unknown>[]) {
+    for (const command of turn['host_commands'] as Record<string, unknown>[]) {
+      if ((command['words'] as string[]).some((word) => word.includes('external-probe'))) {
+        command['outcome'] = 'executed';
+        command['exit_status'] = -1;
+        command['denial_code'] = null;
+      }
+    }
+  }
+  assert.equal(
+    bindingsOf(unlicensed).length > 0,
+    true,
+    'a non-completing traced command needs the host\'s own denial evidence',
+  );
+});
+
+test('T16c-42: a report missing gates is rejected', () => {
+  // BLOCKER 2: requiring only "at least one gate, and present gates are green"
+  // meant deleting every gate but one produced no findings.
+  const docsDir = join(REPOSITORY_ROOT, 'docs', 'evals', 'representative-workflows');
+  const name = readdirSync(docsDir)
+    .filter((entry) => /^\d{4}-\d{2}-\d{2}\.json$/u.test(entry))
+    .sort()
+    .at(-1)!;
+  const manifest = JSON.parse(readFileSync(join(docsDir, name), 'utf8')) as Record<string, unknown>;
+  assert.deepEqual(verifyDatedManifest(manifest), [], 'the checked-in report must verify');
+  assert.equal(expectedTotalGateCount(), 26, 'the expected gate count is pinned');
+
+  const oneGate = JSON.parse(JSON.stringify(manifest)) as Record<string, unknown>;
+  oneGate['local_core'] = {};
+  const scenarios = oneGate['scenarios'] as { gates: unknown[] }[];
+  oneGate['scenarios'] = [scenarios[0]];
+  scenarios[0]!.gates = [scenarios[0]!.gates[0]];
+  assert.equal(verifyDatedManifest(oneGate).length > 0, true, 'a report reduced to one gate must be refused');
+
+  const droppedGate = JSON.parse(JSON.stringify(manifest)) as Record<string, unknown>;
+  const target = (droppedGate['scenarios'] as { gates: { name: string }[] }[])[2]!;
+  target.gates = target.gates.filter((gate) => gate.name !== 'ceilings');
+  assert.equal(
+    verifyDatedManifest(droppedGate).some((finding) => finding.includes('!= expected')),
+    true,
+    'a single dropped gate must be refused',
+  );
+
+  const droppedLocalCore = JSON.parse(JSON.stringify(manifest)) as Record<string, unknown>;
+  delete (droppedLocalCore['local_core'] as Record<string, unknown>)['1'];
+  assert.equal(
+    verifyDatedManifest(droppedLocalCore).some((finding) => finding.includes('local-core coverage is missing')),
+    true,
+    'incomplete local-core coverage must be refused',
+  );
+});
+
+test('T16c-43: the attestation carries its scope statement verbatim', attestationOptions, () => {
+  // The artifact must state what it is NOT. A document without the statement,
+  // or with an edited one, is refused by the closed schema.
+  assert.deepEqual([...attestation!.scope], [...ATTESTATION_SCOPE_STATEMENT]);
+  assert.equal(
+    attestation!.scope.some((line) => line.startsWith('WHAT THIS IS NOT:')),
+    true,
+    'the scope statement must say what the artifact is not',
+  );
+  const dropped = JSON.parse(JSON.stringify(attestation)) as Record<string, unknown>;
+  delete dropped['scope'];
+  assert.equal(scanAttestationSanitization(dropped).length > 0, true, 'a document with no scope statement is refused');
+
+  const edited = JSON.parse(JSON.stringify(attestation)) as Record<string, unknown>;
+  (edited['scope'] as string[])[2] = 'WHAT THIS IS NOT: nothing — this artifact is tamper-proof.';
+  assert.equal(scanAttestationSanitization(edited).length > 0, true, 'an edited scope statement is refused');
 });
 
 test('T16c: the published attestation passes the fail-closed sanitization scan', attestationOptions, () => {

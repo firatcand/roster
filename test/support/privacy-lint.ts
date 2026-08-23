@@ -17,13 +17,6 @@ export type PrivacyLintTables = Readonly<{
   // its exact shape validates, so a credential parked in a digest field still
   // fails.
   digestPointers: readonly RegExp[];
-  // Positions whose value is a COMMAND LINE that legitimately embeds declared
-  // content-derived identities (a host's own record of `write-run.mjs <request
-  // hash> <cited source-version ids>`). The digest there is mid-string, so the
-  // whole-value exemption above cannot apply; every OTHER rule — machine
-  // paths, entropy, workspace identities — still runs, so this narrows exactly
-  // one check at exactly the declared positions.
-  digestBearingPointers?: readonly RegExp[];
   commitPointers: readonly RegExp[];
   // The scanned schemas' own field names: long mixed-class identifiers the
   // entropy rule would otherwise fire on.
@@ -218,8 +211,7 @@ export function scanPrivacyJsonValue(
   if (digestExempt || commitExempt) return;
   scanPrivacyText(file, value, findings, tables);
   scanPrivacyEntropy(file, value, findings, false, tables);
-  const digestBearing = (tables.digestBearingPointers ?? []).some((pattern) => pattern.test(pointer));
-  if (!digestBearing) scanUnexpectedDigest(file, pointer, value, findings);
+  scanUnexpectedDigest(file, pointer, value, findings);
   if (WORKSPACE_KEYS.has(key) && !tables.workspaceAllowlist.includes(value)) {
     findings.push({ file, rule: 'workspace-identity', detail: `${key}=${value}` });
   }
