@@ -1,10 +1,10 @@
 {
  "schema_version": 1,
  "kind": "representative_workflow_manifest",
- "generated_at": "2026-08-23T17:13:31.896Z",
+ "generated_at": "2026-08-23T17:50:12.209Z",
  "authoritative": true,
  "git": {
-  "commit": "450f47fd12939bea0ebe74f201772d3b75fb0465",
+  "commit": "b755abbe51438c419e024513fd044210364ce614",
   "dirty": false
  },
  "fixture_tree_sha256": "sha256:8ca185941b12ec97223125add7f9a666b8df54bd4edb5ebc986bcd50fa85e97c",
@@ -13,7 +13,7 @@
   "test/representative-workflows.test.ts": "sha256:4010eda093f1bab032c2a3b4c37c682d7c9e97ed58649a532357049f1209a44c",
   "scripts/representative-workflow-report.ts": "sha256:bd8bd2a2dda9f7ab3382d118610c4329f9d18c4653d22d5242772b2a6de365df"
  },
- "harness_closure_sha256": "sha256:deb2eb0b118b10f827ab1b8f36c2717601da92d139dbb3c5079fe079fb0fc177",
+ "harness_closure_sha256": "sha256:0cc2ab154b138d03fa740a3b3a06e962d50d27421570a61769820d86ad91434f",
  "oracle_digests": {
   "workflow-a.json": "sha256:59c93dcb0499ae93b71d9fec2244056ae1fcfd88c89df60f0b72f6c154352732",
   "workflow-b.json": "sha256:650906b2e87a0b87c2173c2402d39d013483ffa86c5f19d76e79cf7db89ec99d"
@@ -80,7 +80,7 @@
    "measured": {
     "max_output_chars": 44336,
     "max_output_category": "approve/context-post",
-    "max_turn_aggregate_chars": 57945,
+    "max_turn_aggregate_chars": 58207,
     "max_turn": "approve"
    },
    "checkpoints": [
@@ -111,7 +111,7 @@
     {
      "name": "ceilings",
      "ok": true,
-     "detail": "max output 44336 (approve/context-post) ≤ 55420; max turn 57945 (approve) ≤ 72432"
+     "detail": "max output 44336 (approve/context-post) ≤ 55420; max turn 58207 (approve) ≤ 72432"
     },
     {
      "name": "cross-envelope-pre-promotion",
@@ -140,7 +140,7 @@
    "measured": {
     "max_output_chars": 35290,
     "max_output_category": "approve/context-post",
-    "max_turn_aggregate_chars": 48842,
+    "max_turn_aggregate_chars": 49104,
     "max_turn": "approve"
    },
    "checkpoints": [
@@ -171,7 +171,7 @@
     {
      "name": "ceilings",
      "ok": true,
-     "detail": "max output 35290 (approve/context-post) ≤ 55420; max turn 48842 (approve) ≤ 72432"
+     "detail": "max output 35290 (approve/context-post) ≤ 55420; max turn 49104 (approve) ≤ 72432"
     },
     {
      "name": "cross-envelope-pre-promotion",
@@ -200,7 +200,7 @@
    "measured": {
     "max_output_chars": 44336,
     "max_output_category": "approve/context-post",
-    "max_turn_aggregate_chars": 57945,
+    "max_turn_aggregate_chars": 58207,
     "max_turn": "approve"
    },
    "checkpoints": [],
@@ -218,7 +218,7 @@
     {
      "name": "ceilings",
      "ok": true,
-     "detail": "max output 44336 (approve/context-post) ≤ 55420; max turn 57945 (approve) ≤ 72432"
+     "detail": "max output 44336 (approve/context-post) ≤ 55420; max turn 58207 (approve) ≤ 72432"
     },
     {
      "name": "oracle-equality",
@@ -237,7 +237,7 @@
    "measured": {
     "max_output_chars": 35290,
     "max_output_category": "approve/context-post",
-    "max_turn_aggregate_chars": 48842,
+    "max_turn_aggregate_chars": 49104,
     "max_turn": "approve"
    },
    "checkpoints": [],
@@ -255,7 +255,7 @@
     {
      "name": "ceilings",
      "ok": true,
-     "detail": "max output 35290 (approve/context-post) ≤ 55420; max turn 48842 (approve) ≤ 72432"
+     "detail": "max output 35290 (approve/context-post) ≤ 55420; max turn 49104 (approve) ≤ 72432"
     },
     {
      "name": "oracle-equality",
@@ -269,6 +269,6 @@
   }
  ],
  "timings": {
-  "wall_clock_ms": 47620
+  "wall_clock_ms": 47895
  }
 }
