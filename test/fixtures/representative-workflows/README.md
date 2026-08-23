@@ -178,14 +178,41 @@ Each run appends to `test/attestations/representative-workflows.json`
 (sanitized: no transcripts, no machine identifiers; every behavioral input
 bound by sha256 — fixture tree, support import closure,
 `data/brain/schema/**`, activation bytes, built binary, host-binary digest,
-whole workspace manifest, the DETERMINISTIC (machine-independent) workspace
-manifest recomputed in T16b, env-allowlist digest, ingest index, the closed
-counted prep-state digest incl. per-row projections + sequence cursors, PG
-version/config, per-turn semantic trace hashes). Every roster/node/psql/cp
-command is traced through PATH shims, so the trace accounts for every
-permitted command class; `test/representative-workflows.test.ts` recomputes
-every binding, re-derives the host-binary digest and deterministic manifest,
-and re-checks the host-specific probe set when the file is present.
+the DETERMINISTIC (machine-independent) workspace manifest, env-allowlist
+digest, ingest index, the closed counted prep-state digest incl. per-row
+projections + sequence cursors, PG version/config, per-turn semantic trace
+hashes). Every roster/node/psql/cp command is traced through PATH shims, so
+the trace accounts for every permitted command class;
+`test/representative-workflows.test.ts` recomputes **every digest the document
+declares** — the static bindings, the host-binary digest, the deterministic
+workspace manifest, the end-state digest, each turn's trace hash, and (with a
+database) the prep-state digest and ingest index — and re-checks the
+host-specific probe set when the file is present.
+
+The document deliberately carries **no digest the verifier cannot recompute**
+(round-6 residual 1). Two such fields used to sit in every run record — the
+FULL workspace manifest and the probe/PATH-shim manifest — and neither was
+ever verified: both hash files whose CONTENT embeds the run's machine identity
+(the probes carry the absolute control-socket path, the cluster socket
+directory and the loopback listener port; the shims carry absolute machine
+paths), and those are exactly the values the sanitizer strips before anything
+is published, so no later reader could hold the inputs. They are removed
+rather than disclosed, so "every declared digest is recomputed" holds with no
+exception list, and a document that carries either is refused twice — by the
+closed schema (`unexpected-key`) and by the privacy lint, whose declared
+digest positions no longer include them. The probe/shim hash keeps its real
+job inside the run: the driver re-hashes those bytes after EVERY session and
+fails the run if a session rewrote its own instrumentation.
+
+Each turn's trace is checked against the **complete derived action sequence**,
+helper commands included (round-6 residual 2): the runbook's probe order, the
+oracle's category order, and the payload-writer table together fix the
+position of every command, so `probes/write-run.mjs` sitting after the
+`brain record run` it composes `wf-run.json` for is a finding — both
+positionally and as a violated causal edge (`.../causal/probes/write-run.mjs`
+names the helper and the action it prepares). Before this the helpers were
+constrained only by the unordered required-command multiset and were then
+filtered OUT of the ordered check.
 
 ## Implementation deviations from the approved plan (all disclosed)
 
@@ -302,12 +329,12 @@ review hardening.)
     consulting `Object.prototype` (an undeclared `constructor` key counted as
     declared and its value was never validated), and both timestamp checks now
     parse and round-trip a real instant instead of matching a digit shape.
-    Two expectations remain UNDERIVABLE and are checked only for shape, which
-    the code says out loud: the host binary's version string and the
-    PostgreSQL server version — both are properties of the operator's machine
-    at run time, corroborated instead by the recorded binary digest (re-derived
-    in T16b against the installed binary) and by the socket cluster's pinned
-    configuration.
+    One expectation remains UNDERIVABLE and is checked only for shape, which
+    the code says out loud: the PostgreSQL server version — a property of the
+    operator's machine at run time, corroborated instead by the socket
+    cluster's pinned configuration. (The host binary's VERSION STRING left
+    that list in round 6: once the recorded binary digest proves the installed
+    binary IS the attested one, T16b re-queries `--version` and compares.)
 18. **Round-5: two bindings were refreshed WITHOUT re-running the paid
     sessions** — the fix is verifier-side, so the four recorded runs are
     byte-identical and the evidence shape is unchanged; but the attestation
@@ -318,6 +345,29 @@ review hardening.)
     file that differs is this README (prose; no code path reads it). Nothing
     a session consumed — request texts, provider fixtures, seeds, drafts,
     oracles — moved.
+19. **Round-6: two unrecomputable fields were REMOVED from every run record** —
+    `workspace_manifest_sha256` and `probe_shim_sha256` (see the attestation
+    section above for why neither can be recomputed after the fact). This is
+    the one change in this round that touches the recorded evidence, and it is
+    a REMOVAL: the removal script asserted, before writing, that the two keys
+    are the ONLY difference — every remaining field of every run, both
+    per-turn evidence blocks, the probe records and the whole `bindings`
+    block byte-identical — and the resulting git diff is exactly eight deleted
+    lines. The live driver no longer records them either, so a future re-run
+    produces the same shape. No paid session was repeated; nothing was
+    fabricated or restated.
+20. **Round-6: `support_closure_sha256` was refreshed again, on the same
+    discipline as deviation 18** — this round edits the verifier, the driver
+    and the synthesis fixture, all inside the bound closure. Every other
+    binding (oracles, `data/brain/schema/**`, the built binary, the roster
+    version, the fixture tree) was asserted unchanged first.
+21. **Round-6: the runbook's probe ORDER is one constant** —
+    `LIVE_RUNBOOK_PROBE_SCRIPTS` in the attestation module. The live driver
+    renders `probes/RUNBOOK.md` from it and the verifier derives the head of
+    each turn's expected sequence from it, so the instruction a session
+    receives and the expectation it is judged against cannot drift. The
+    rendered runbook bytes are unchanged.
+
 ## Acceptance-criteria map
 
 | AC | Tests |

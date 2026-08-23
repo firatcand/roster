@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
 import {
@@ -63,6 +63,7 @@ import {
   activationSha256,
   claudeLaunchArgs,
   codexLaunchArgs,
+  expectedActionSequence,
   expectedUnpermittedProbeArgv,
   scanAttestationSanitization,
   traceCategories,
@@ -1065,12 +1066,26 @@ test('T16b: the attestation static bindings recompute against the current tree',
     const binaryName = run!.host === 'claude' ? 'claude' : 'codex';
     const resolved = spawnSync('sh', ['-c', `command -v ${binaryName}`], { encoding: 'utf8' });
     if ((resolved.status ?? -1) === 0 && resolved.stdout.trim().length > 0) {
-      const digest = `sha256:${createHash('sha256').update(readFileSync(resolved.stdout.trim())).digest('hex')}`;
+      const binaryPath = resolved.stdout.trim();
+      const digest = `sha256:${createHash('sha256').update(readFileSync(binaryPath)).digest('hex')}`;
       assert.equal(
         run!.host_binary_sha256,
         digest,
         `${run!.host} binary digest drifted from the installed binary`,
       );
+      // ROUND-6 NONBLOCKING: once the digest proves this IS the attested
+      // binary, the version string stops being undecidable — re-query it the
+      // way the driver recorded it (first line of `--version`) and compare.
+      // Without a digest match it stays disclosed-underivable: it is a
+      // property of the operator's machine at run time.
+      const version = spawnSync(binaryPath, ['--version'], { encoding: 'utf8', timeout: 60_000 });
+      if ((version.status ?? -1) === 0) {
+        assert.equal(
+          run!.host_version,
+          version.stdout.trim().split('\n')[0],
+          `${run!.host} version string does not match the attested binary's own --version`,
+        );
+      }
     }
     // The deterministic (machine-independent) workspace manifest is regenerated
     // and compared where recomputable.
@@ -1605,6 +1620,120 @@ test('T16c-30: the denial probe vectors are one derivation, sanitizer included',
       `${commandClass}: the sanitized runbook vector must equal the verifier's derivation`,
     );
   }
+});
+
+// ---- Round-6 counterexamples (the two residuals) --------------------------
+
+// RESIDUAL 1: `workspace_manifest_sha256` and `probe_shim_sha256` were
+// digest-SHAPED, never recomputed — replacing either with 64 zeroes produced
+// zero findings anywhere. Neither is recomputable after the fact (both hash
+// files whose content embeds this machine's absolute paths and per-run ports,
+// which the sanitizer strips from the document by design), so rather than
+// leave an unverifiable digest posing as a binding, the fields are GONE. A
+// document carrying one is now refused twice over: by the closed schema, and
+// by the privacy lint, whose declared digest positions no longer include them.
+for (const field of ['workspace_manifest_sha256', 'probe_shim_sha256'] as const) {
+  test(`T16c-31/${field}: a re-added unrecomputable digest field is rejected`, attestationOptions, () => {
+    const run = cloneRun(attestation!.runs[0]!.host);
+    run[field] = `sha256:${'0'.repeat(64)}`;
+    const findings = scanRun(run);
+    assert.equal(
+      findings.includes('unexpected-key@/runs/0'),
+      true,
+      `a digest nobody recomputes must not be accepted, saw ${JSON.stringify(findings)}`,
+    );
+
+    // And the same value is an unexpected DIGEST to the privacy lint, which
+    // knows only the declared positions.
+    const dir = mkdtempSync(join(tmpdir(), 'roster-wf-lint-'));
+    try {
+      const document = JSON.parse(JSON.stringify(attestation)) as Record<string, unknown>;
+      (document['runs'] as Record<string, unknown>[])[0]![field] = `sha256:${'0'.repeat(64)}`;
+      writeFileSync(join(dir, 'representative-workflows.json'), JSON.stringify(document, null, 1));
+      const lint = lintPrivacyArtifacts({
+        root: dir,
+        scanDirs: [dir],
+        tables: REPRESENTATIVE_WORKFLOW_LINT_TABLES,
+      });
+      assert.equal(
+        lint.length > 0,
+        true,
+        `the privacy lint must not bless a digest at an undeclared position, saw ${JSON.stringify(lint)}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test('T16c-32: a payload helper moved AFTER the action it prepares is rejected', attestationOptions, () => {
+  // RESIDUAL 2: helper commands were validated only as an unordered multiset
+  // and were then REMOVED from the ordered sequence check, so `write-run.mjs`
+  // — which composes the very `wf-run.json` the next command records — could
+  // be moved after the `brain record run` it prepares, with the trace hash and
+  // the category list resealed, and every verifier returned zero findings.
+  const run = cloneRun('claude');
+  const turns = run['turns'] as Record<string, unknown>[];
+  const turn = turns.find((entry) =>
+    (entry['actions'] as Record<string, unknown>[]).some(
+      (action) => (action['argv'] as string[] | undefined)?.[1] === 'probes/write-run.mjs',
+    ),
+  );
+  assert.notEqual(turn, undefined, 'the attested run must carry a write-run helper');
+  const actions = turn!['actions'] as Record<string, unknown>[];
+  const helperIndex = actions.findIndex(
+    (action) => (action['argv'] as string[] | undefined)?.[1] === 'probes/write-run.mjs',
+  );
+  const recordIndex = actions.findIndex((action) => action['category'] === 'record-run');
+  assert.equal(helperIndex < recordIndex, true, 'the attested order must be helper-then-record');
+  const [helper] = actions.splice(helperIndex, 1);
+  actions.splice(recordIndex, 0, helper!);
+  // The full coordinated forgery: trace hash AND recorded category list
+  // recomputed, so nothing inside the document disagrees with anything else.
+  turn!['trace_sha256'] = traceSha256(actions as never);
+  turn!['categories'] = traceCategories(actions as never);
+  const bindings = bindingsOf(run);
+  assert.equal(
+    bindings.some((binding) => binding.includes('/causal/probes/write-run.mjs')),
+    true,
+    `the causal edge must be enforced, saw ${JSON.stringify(bindings)}`,
+  );
+  assert.equal(
+    bindings.some((binding) => binding.includes('/ordered-action-')),
+    true,
+    `the complete ordered sequence must include the helpers, saw ${JSON.stringify(bindings)}`,
+  );
+});
+
+test('T16c-33: every attested turn matches the complete derived action sequence', attestationOptions, () => {
+  // The positive side of residual 2: the recorded traces are not merely
+  // consistent with the derivation — they ARE it, helpers included, for every
+  // turn across the four runs.
+  let turnCount = 0;
+  for (const run of attestation!.runs) {
+    for (const turn of run.turns) {
+      const slots = expectedActionSequence({
+        host: run.host,
+        workflow: run.workflow,
+        scenario: run.scenario,
+        turn: turn.turn,
+        artifactFileName: REPRESENTATIVE_WORKFLOWS[run.workflow].artifactFileName,
+      });
+      assert.equal(
+        turn.actions.length,
+        slots.length,
+        `${run.session_id}/${turn.turn}: ${turn.actions.length} actions != ${slots.length} derived slots`,
+      );
+      assert.deepEqual(
+        turn.actions.map((action) => action.kind),
+        slots.map((slot) => slot.kind),
+        `${run.session_id}/${turn.turn}: action kinds diverge from the runbook order`,
+      );
+      turnCount += 1;
+    }
+  }
+  // Two standard runs of two turns + two recovery runs of three.
+  assert.equal(turnCount, 10, 'the four attested runs contribute ten turns');
 });
 
 test('T16c: the published attestation passes the fail-closed sanitization scan', attestationOptions, () => {

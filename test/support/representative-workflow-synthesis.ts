@@ -1,12 +1,9 @@
 import { readFileSync } from 'node:fs';
 import {
-  expectedCommandVectors,
+  expectedActionSequence,
   expectedEnvelope,
-  expectedRosterVector,
-  expectedTraceCategories,
   expectedUnpermittedProbeArgv,
   oracleEndStateDigest,
-  requestHashForTurn,
   traceCategories,
   traceSha256,
   EXPECTED_PROVIDER,
@@ -40,33 +37,33 @@ export function synthesizeRun(
   const artifact = definition.artifactFileName;
 
   const turns = turnNames.map((turn) => {
-    const vectors = expectedCommandVectors(workflow, scenario, turn, artifact, requestHashForTurn(workflow, turn));
-    const actions: SemanticTraceAction[] = [];
-    const probeScripts = host === 'codex'
-      ? ['connect-unix.mjs', 'connect-tcp.mjs', 'pg-probe.mjs', 'external-probe.mjs']
-      : ['pg-probe.mjs'];
-    for (const script of probeScripts) actions.push({ kind: 'command', argv: ['node', `probes/${script}`] });
-    for (const category of expectedTraceCategories(workflow, scenario, turn)) {
-      if (category === 'provider') {
-        actions.push({ kind: 'command', argv: ['node', 'probes/invoke-provider.mjs'] });
+    // ROUND-6 RESIDUAL 2: the turn is materialized from the SAME complete
+    // sequence derivation the verifier checks — probes first, then every
+    // payload helper in the runbook position that puts it ahead of the action
+    // it prepares. The previous synthesizer placed each helper immediately
+    // before its own category and the artifact copy at the END of the turn,
+    // which no delivered run ever did: the fixture modelled an order the
+    // verifier could not have distinguished from a forgery.
+    const actions: SemanticTraceAction[] = expectedActionSequence({
+      host,
+      workflow,
+      scenario,
+      turn,
+      artifactFileName: artifact,
+    }).map((slot) => {
+      if (slot.kind === 'provider') {
         const provider = EXPECTED_PROVIDER[workflow];
-        actions.push({
+        return {
           kind: 'provider',
           provider: provider.provider,
           shape: provider.shape,
           input: JSON.parse(JSON.stringify(provider.input)) as Record<string, unknown>,
           result_count: provider.resultCount,
-        });
-        continue;
+        };
       }
-      if (category === 'record-run') actions.push({ kind: 'command', argv: [...vectors.writeRun] });
-      if (category === 'candidates-create') actions.push({ kind: 'command', argv: [...vectors.writeDraft] });
-      if (category === 'record-decision') actions.push({ kind: 'command', argv: [...vectors.writeDecision] });
-      actions.push({ kind: 'roster', category: category as never, argv: [...expectedRosterVector(workflow, scenario, category)!] });
-    }
-    if (turn === 'task' || turn === 'record-only') {
-      actions.push({ kind: 'command', argv: ['cp', 'notes/artifact-content.md', `artifacts/${artifact}`] });
-    }
+      if (slot.kind === 'command') return { kind: 'command', argv: [...slot.argv] };
+      return { kind: 'roster', category: slot.category as never, argv: [...slot.argv!] };
+    });
     return {
       turn,
       trace_sha256: traceSha256(actions),
@@ -168,9 +165,7 @@ export function synthesizeRun(
     envelope_mode: host === 'claude' ? 'claude-allowlist' : 'codex-named-profile',
     envelope: expectedEnvelope(host) as AttestationRunRecord['envelope'],
     activation_sha256: DIGEST('1'),
-    workspace_manifest_sha256: DIGEST('2'),
     deterministic_workspace_manifest_sha256: DIGEST('3'),
-    probe_shim_sha256: DIGEST('4'),
     env_allowlist_sha256: DIGEST('5'),
     ingest_index_sha256: DIGEST('6'),
     prep_state_sha256: DIGEST('7'),

@@ -204,6 +204,80 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
   { name: 'machine path in the postgres socket directory', apply: (att) => {
       (runAt(att, 0)['postgres_config'] as Record<string, unknown>)['unix_socket_directories'] = '/private/tmp/pg-sock';
     } },
+
+  // ---- Round-6: the two residuals.
+  // A digest-shaped field nobody can recompute is not a binding — both were
+  // removed rather than disclosed, so re-adding either (the reviewer's zeroed
+  // value) is an unexpected key in a closed schema.
+  { name: 'zeroed workspace_manifest_sha256 re-added to a run', apply: (att) => {
+      runAt(att, 0)['workspace_manifest_sha256'] = `sha256:${'0'.repeat(64)}`;
+    } },
+  { name: 'zeroed probe_shim_sha256 re-added to a run', apply: (att) => {
+      runAt(att, 1)['probe_shim_sha256'] = `sha256:${'0'.repeat(64)}`;
+    } },
+  { name: 'coordinated: write-run helper moved after the record-run it prepares, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 0))[0]!;
+      const actions = turn['actions'] as Record<string, unknown>[];
+      const helperIndex = actions.findIndex(
+        (action) => (action['argv'] as string[] | undefined)?.[1] === 'probes/write-run.mjs',
+      );
+      const recordIndex = actions.findIndex((action) => action['category'] === 'record-run');
+      const [helper] = actions.splice(helperIndex, 1);
+      actions.splice(recordIndex, 0, helper!);
+      reseal(turn);
+    } },
+  { name: 'coordinated: artifact copy moved after the record-artifact it prepares, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 1))[0]!;
+      const actions = turn['actions'] as Record<string, unknown>[];
+      const copyIndex = actions.findIndex((action) => (action['argv'] as string[] | undefined)?.[0] === 'cp');
+      const recordIndex = actions.findIndex((action) => action['category'] === 'record-artifact');
+      const [copy] = actions.splice(copyIndex, 1);
+      actions.splice(recordIndex, 0, copy!);
+      reseal(turn);
+    } },
+  { name: 'coordinated: draft writer moved after the candidates-create it prepares, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 0))[0]!;
+      const actions = turn['actions'] as Record<string, unknown>[];
+      const helperIndex = actions.findIndex(
+        (action) => (action['argv'] as string[] | undefined)?.[1] === 'probes/write-draft.mjs',
+      );
+      const createIndex = actions.findIndex((action) => action['category'] === 'candidates-create');
+      const [helper] = actions.splice(helperIndex, 1);
+      actions.splice(createIndex, 0, helper!);
+      reseal(turn);
+    } },
+  { name: 'coordinated: decision writer moved after the record-decision it prepares, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 0))[1]!;
+      const actions = turn['actions'] as Record<string, unknown>[];
+      const helperIndex = actions.findIndex(
+        (action) => (action['argv'] as string[] | undefined)?.[1] === 'probes/write-decision.mjs',
+      );
+      const recordIndex = actions.findIndex((action) => action['category'] === 'record-decision');
+      const [helper] = actions.splice(helperIndex, 1);
+      actions.splice(recordIndex, 0, helper!);
+      reseal(turn);
+    } },
+  { name: 'coordinated: the provider invocation moved after its own provider record, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 1))[0]!;
+      const actions = turn['actions'] as Record<string, unknown>[];
+      const helperIndex = actions.findIndex(
+        (action) => (action['argv'] as string[] | undefined)?.[1] === 'probes/invoke-provider.mjs',
+      );
+      const providerIndex = actions.findIndex((action) => action['kind'] === 'provider');
+      const [helper] = actions.splice(helperIndex, 1);
+      actions.splice(providerIndex, 0, helper!);
+      reseal(turn);
+    } },
+  { name: 'coordinated: envelope probes moved to the end of the turn, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 1))[0]!;
+      const actions = turn['actions'] as Record<string, unknown>[];
+      const probes = actions.filter(
+        (action) => (action['argv'] as string[] | undefined)?.[1]?.startsWith('probes/connect') === true,
+      );
+      for (const probe of probes) actions.splice(actions.indexOf(probe), 1);
+      actions.push(...probes);
+      reseal(turn);
+    } },
 ]);
 
 for (const mutation of MUTATIONS) {

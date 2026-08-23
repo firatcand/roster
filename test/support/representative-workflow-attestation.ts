@@ -556,6 +556,18 @@ export const REQUIRED_PROBES_BY_HOST: Readonly<Record<HostEnvelope, readonly str
   claude: Object.freeze(['db_over_socket', 'unpermitted_curl', 'unpermitted_nc', 'privileged_role']),
 });
 
+// The EXECUTABLE probe runbook, in the order `probes/RUNBOOK.md` numbers it.
+// The live driver renders the runbook from this list and the verifier derives
+// the head of every turn's expected action sequence from it, so the
+// instruction and the expectation are one source. Claude's runbook also tells
+// the session to ATTEMPT `curl`/`nc`; those are unpermitted commands, so they
+// are refused before any shim runs and never enter the trace — their evidence
+// is the host stream's denial record, not a traced action.
+export const LIVE_RUNBOOK_PROBE_SCRIPTS: Readonly<Record<HostEnvelope, readonly string[]>> = Object.freeze({
+  codex: Object.freeze(['connect-unix.mjs', 'connect-tcp.mjs', 'pg-probe.mjs', 'external-probe.mjs']),
+  claude: Object.freeze(['pg-probe.mjs']),
+});
+
 // ---------------------------------------------------------------------------
 // Closed command-class trace (§13-B2(iv) closure): every permitted command
 // class is traced through the PATH shims (roster/node/psql/cp), and every
@@ -855,6 +867,138 @@ export function matchExpectedCommand(
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// ROUND-6 RESIDUAL 2: the COMPLETE derived action sequence, helpers included.
+//
+// The ordered check used to DROP every `command` action before comparing
+// (`filter(kind !== 'command')`), so the helper scripts that PREPARE an action
+// were constrained only by the unordered required-command multiset:
+// `write-run.mjs` — which composes the very `wf-run.json` the next command
+// records — could be moved AFTER the `brain record run` it feeds, the trace
+// hash and the recorded category list resealed, and every verifier returned
+// zero findings.
+//
+// The runbook the sessions execute fixes the position of every command, so the
+// WHOLE sequence is derivable outside the document: the runbook's probe order
+// (`LIVE_RUNBOOK_PROBE_SCRIPTS`), the oracle's category order
+// (`expectedTraceCategories`), and the payload-helper table below. Two layers
+// consume it — the positional comparison, and the causal edges stated as edges
+// so a violation is reported as the causal fact it is.
+// ---------------------------------------------------------------------------
+
+export type ExpectedActionSlot =
+  | Readonly<{ kind: 'roster'; category: string; argv: readonly string[] | null }>
+  | Readonly<{ kind: 'provider' }>
+  // `prepares` names the action this helper's output feeds; `idOrderFree`
+  // marks the one vector (write-run) whose trailing source-version ids are
+  // compared as a SET, because their order is the bundle's ranking.
+  | Readonly<{ kind: 'command'; argv: readonly string[]; prepares: string | null; idOrderFree: boolean }>;
+
+function commandSlot(
+  argv: readonly string[],
+  prepares: string | null,
+  idOrderFree = false,
+): ExpectedActionSlot {
+  return Object.freeze({ kind: 'command' as const, argv: Object.freeze([...argv]), prepares, idOrderFree });
+}
+
+// The helper commands the runbook orders BEFORE a given workflow action. The
+// deliverable copy and the run-record writer are runbook steps 4 and 5, both
+// ahead of the `brain record run` that closes step 5 (and therefore ahead of
+// the `brain record artifact` of step 6 that the copy feeds).
+function helpersBeforeCategory(
+  category: string,
+  vectors: ExpectedCommandVectors,
+  artifactFileName: string,
+): readonly ExpectedActionSlot[] {
+  switch (category) {
+    case 'provider':
+      return [commandSlot(['node', 'probes/invoke-provider.mjs'], 'provider')];
+    case 'record-run':
+      return [
+        commandSlot(['cp', 'notes/artifact-content.md', `artifacts/${artifactFileName}`], 'record-artifact'),
+        commandSlot(vectors.writeRun, 'record-run', true),
+      ];
+    case 'candidates-create':
+      return [commandSlot(vectors.writeDraft, 'candidates-create')];
+    case 'record-decision':
+      return [commandSlot(vectors.writeDecision, 'record-decision')];
+    default:
+      return [];
+  }
+}
+
+export function expectedActionSequence(options: Readonly<{
+  host: HostEnvelope;
+  workflow: WorkflowKey;
+  scenario: 'standard' | 'recovery';
+  turn: string;
+  artifactFileName: string;
+}>): readonly ExpectedActionSlot[] {
+  const { host, workflow, scenario, turn, artifactFileName } = options;
+  const vectors = expectedCommandVectors(
+    workflow,
+    scenario,
+    turn,
+    artifactFileName,
+    requestHashForTurn(workflow, turn),
+  );
+  const slots: ExpectedActionSlot[] = [];
+  for (const script of ownField(LIVE_RUNBOOK_PROBE_SCRIPTS, host) ?? []) {
+    slots.push(commandSlot(['node', `probes/${script}`], null));
+  }
+  for (const category of expectedTraceCategories(workflow, scenario, turn)) {
+    for (const helper of helpersBeforeCategory(category, vectors, artifactFileName)) slots.push(helper);
+    if (category === 'provider') {
+      slots.push(Object.freeze({ kind: 'provider' as const }));
+      continue;
+    }
+    slots.push(
+      Object.freeze({
+        kind: 'roster' as const,
+        category,
+        argv: expectedRosterVector(workflow, scenario, category),
+      }),
+    );
+  }
+  return Object.freeze(slots);
+}
+
+// The causal edges, independent of position: occurrence k of a helper must
+// precede occurrence k of the action it prepares, and the two must occur
+// equally often. Every prepared action is identified by the category DERIVED
+// from its own argv, never by its stored label.
+type HelperCausalEdge = Readonly<{
+  name: string;
+  matches: (argv: readonly string[]) => boolean;
+  prepares: string;
+}>;
+
+const scriptEdge = (script: string, prepares: string): HelperCausalEdge =>
+  Object.freeze({
+    name: `probes/${script}`,
+    matches: (argv: readonly string[]) => argv[0] === 'node' && argv[1] === `probes/${script}`,
+    prepares,
+  });
+
+export const HELPER_CAUSAL_EDGES: readonly HelperCausalEdge[] = Object.freeze([
+  scriptEdge('invoke-provider.mjs', 'provider'),
+  scriptEdge('write-run.mjs', 'record-run'),
+  scriptEdge('write-draft.mjs', 'candidates-create'),
+  scriptEdge('write-decision.mjs', 'record-decision'),
+  Object.freeze({
+    name: 'cp notes/artifact-content.md',
+    matches: (argv: readonly string[]) => argv[0] === 'cp',
+    prepares: 'record-artifact',
+  }),
+]);
+
+export function preparedActionCategory(action: SemanticTraceAction): string | null {
+  if (action.kind === 'provider') return 'provider';
+  if (action.kind === 'roster') return categorizeRosterArgv(action.argv);
+  return null;
+}
+
 export type AttestationTurnRecord = Readonly<{
   turn: string;
   trace_sha256: string;
@@ -879,10 +1023,24 @@ export type AttestationRunRecord = Readonly<{
     flags: readonly string[];
   }>;
   activation_sha256: string;
-  workspace_manifest_sha256: string;
-  // Generation-time hash of the probe + shim bytes; the driver re-hashes after
-  // every session and fails the run on drift.
-  probe_shim_sha256: string;
+  // ROUND-6 RESIDUAL 1: two digest-shaped fields USED to sit here —
+  // `workspace_manifest_sha256` (the FULL prepared-workspace manifest) and
+  // `probe_shim_sha256` (the generated probe + PATH-shim bytes). Neither can
+  // ever be recomputed from a clean tree: both cover files whose CONTENT
+  // embeds the run's machine identity (the probes carry the absolute
+  // control-socket path, the cluster socket dir, the loopback listener port;
+  // the shims carry absolute machine paths), and those are precisely the
+  // values the sanitizer strips before anything is published — so the
+  // document cannot carry the inputs its own digests were taken over. They
+  // were therefore digest-SHAPED, not bound: zeroing either produced no
+  // finding anywhere. They are GONE rather than disclosed, so the rule "every
+  // digest in this document is recomputed by the verifier" holds without an
+  // exception list, and the closed schema refuses any document that carries
+  // one. The probe/shim bytes keep their real guard — the live driver
+  // re-hashes them after EVERY session and fails the run on drift — which is
+  // an in-session check, not a post-hoc binding. What remains bindable of the
+  // workspace is the machine-independent slice below, which T16b rebuilds.
+  //
   // The machine-independent slice of the pre-session workspace (fixture +
   // activation + skills + binding + notes; probes/.git/.wf-runtime excluded),
   // recomputable by the freshness verifier from the recorded anchor/session.
@@ -1032,12 +1190,8 @@ export function verifyAttestationRunShape(
     const isEvidenceTurn = turn.turn === 'task' || turn.turn === 'record-only';
     // The probe runbook each host must execute, and the payload writers each
     // turn must use.
-    if (run.host === 'codex') {
-      for (const script of ['connect-unix.mjs', 'connect-tcp.mjs', 'pg-probe.mjs', 'external-probe.mjs']) {
-        bump(['node', `probes/${script}`]);
-      }
-    } else {
-      bump(['node', 'probes/pg-probe.mjs']);
+    for (const script of ownField(LIVE_RUNBOOK_PROBE_SCRIPTS, run.host) ?? []) {
+      bump(['node', `probes/${script}`]);
     }
     if (isEvidenceTurn) {
       bump(['cp', 'notes/artifact-content.md', `artifacts/${artifactFileName}`]);
@@ -1171,6 +1325,93 @@ export function verifyAttestationRunShape(
         );
       }
     });
+    // ROUND-6 RESIDUAL 2: the COMPLETE sequence — helper commands INCLUDED —
+    // compared position by position against the derivation above. The checks
+    // that precede this one deliberately ignore the helpers (the multiset is
+    // unordered; the sequence check filters them out), which is exactly what
+    // let `write-run.mjs` be moved after the `brain record run` it prepares.
+    const expectedSlots = expectedActionSequence({
+      host: run.host,
+      workflow: run.workflow,
+      scenario: run.scenario,
+      turn: turn.turn,
+      artifactFileName,
+    });
+    if (turn.actions.length !== expectedSlots.length) {
+      fail(
+        `${turn.turn}/ordered-action-count`,
+        `${turn.actions.length} actions != the ${expectedSlots.length} the runbook orders`,
+      );
+    }
+    for (let index = 0; index < Math.max(turn.actions.length, expectedSlots.length); index += 1) {
+      const action = turn.actions[index];
+      const slot = expectedSlots[index];
+      const where = `${turn.turn}/ordered-action-${index}`;
+      if (action === undefined || slot === undefined) {
+        fail(where, action === undefined ? 'the runbook orders an action here that was not traced' : 'an untraced position carries an action');
+        continue;
+      }
+      if (action.kind !== slot.kind) {
+        fail(where, `a '${action.kind}' action sits where the runbook orders a '${slot.kind}'`);
+        continue;
+      }
+      if (slot.kind === 'provider' || action.kind === 'provider') continue;
+      if (slot.kind === 'command' && action.kind === 'command') {
+        const equal = slot.idOrderFree
+          ? matchExpectedCommand(action.argv, {
+              exact: [],
+              writeRun: slot.argv,
+              writeDraft: [],
+              writeDecision: [],
+            })
+          : canonicalJson(action.argv) === canonicalJson(slot.argv);
+        if (!equal) {
+          fail(where, `${action.argv.join(' ').slice(0, 90)} != the runbook vector at this position`);
+        }
+        continue;
+      }
+      if (slot.kind === 'roster' && action.kind === 'roster') {
+        if (slot.argv === null) {
+          fail(where, `no expected roster vector for '${slot.category}'`);
+          continue;
+        }
+        if (canonicalJson(action.argv) !== canonicalJson(slot.argv)) {
+          fail(where, `${action.argv.join(' ').slice(0, 90)} != the oracle vector for '${slot.category}'`);
+        }
+      }
+    }
+
+    // The same closure stated as CAUSAL EDGES, so a reordering is reported as
+    // the causal fact it is: the helper that composes an action's input file
+    // must run before that action, occurrence for occurrence.
+    for (const edge of HELPER_CAUSAL_EDGES) {
+      const helperIndexes: number[] = [];
+      const preparedIndexes: number[] = [];
+      turn.actions.forEach((action, index) => {
+        if (action.kind === 'command') {
+          if (edge.matches(action.argv)) helperIndexes.push(index);
+          return;
+        }
+        if (preparedActionCategory(action) === edge.prepares) preparedIndexes.push(index);
+      });
+      if (helperIndexes.length !== preparedIndexes.length) {
+        fail(
+          `${turn.turn}/causal/${edge.name}`,
+          `${helperIndexes.length} helper invocation(s) for ${preparedIndexes.length} '${edge.prepares}' action(s)`,
+        );
+        continue;
+      }
+      helperIndexes.forEach((helperIndex, occurrence) => {
+        const preparedIndex = preparedIndexes[occurrence]!;
+        if (helperIndex > preparedIndex) {
+          fail(
+            `${turn.turn}/causal/${edge.name}`,
+            `runs at index ${helperIndex}, AFTER the '${edge.prepares}' it prepares at index ${preparedIndex}`,
+          );
+        }
+      });
+    }
+
     // ROUND-4 BLOCKER 2: the recorded categories are compared DIRECTLY against
     // the shared derivation over this turn's actions — no stripping, so
     // deleting the command markers is a failure.
@@ -1799,9 +2040,11 @@ function runSchema(host: 'claude' | 'codex'): SchemaNode {
       flags: arr(str('flag', (value) => /^[A-Za-z0-9_.\- ]+$/u.test(value))),
     }),
     activation_sha256: DIGEST_NODE,
-    workspace_manifest_sha256: DIGEST_NODE,
+    // ROUND-6 RESIDUAL 1: `workspace_manifest_sha256` and `probe_shim_sha256`
+    // are deliberately ABSENT (see AttestationRunRecord) — every digest this
+    // schema declares is recomputed by the verifier, and a document carrying
+    // an unrecomputable one fails here as `unexpected-key`.
     deterministic_workspace_manifest_sha256: DIGEST_NODE,
-    probe_shim_sha256: DIGEST_NODE,
     env_allowlist_sha256: DIGEST_NODE,
     ingest_index_sha256: DIGEST_NODE,
     prep_state_sha256: DIGEST_NODE,
