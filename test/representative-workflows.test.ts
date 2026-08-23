@@ -66,10 +66,7 @@ import {
   claudeLaunchArgs,
   codexLaunchArgs,
   ATTESTATION_SCOPE_STATEMENT,
-  READ_ONLY_FILTER_GRAMMARS,
-  READ_ONLY_FILTER_HEADS,
   admitRunRecord,
-  isReadOnlyInspection,
   expectedActionSequence,
   expectedUnpermittedProbeArgv,
   UNSHIMMED_DETECTOR_TOKEN,
@@ -2080,59 +2077,25 @@ test('T16c-43: the attestation carries its scope statement verbatim', attestatio
 
 // ---- Round-9 counterexamples (the three defects in round 8's own work) ----
 
-test('T16c-44: the read-only grammar refuses every command that can WRITE', () => {
-  // BLOCKER 1, a real bug: the widened grammar accepted generic flags and
-  // operands for every filter, so `cat X | sort -o pwn` (writes `pwn`) and
-  // `uniq in out` (writes `out`) were admitted as read-only inspections. The
-  // stated invariant — no undeclared command can write or execute — was false.
-  for (const writing of [
-    'cat ROSTER.md | sort -o pwn',
-    'uniq input output',
-    'cat a | uniq b c',
-    'cat a | sort -S 1G',
-    'cat a | head -n pwn',
-    'cat a | tail -c pwn',
-    'cat a | grep -m pwn needle',
-    'cat a | tee out',
-    'cat a | sh',
-    'ls | xargs rm',
-    'pwd extra',
-    'cat a > out',
-    'sed -i s/x/y/ notes/x.json',
-    'echo x > out',
-    'echo x | tee out',
-  ]) {
-    assert.equal(isReadOnlyInspection(writing), false, `${writing} must NOT be admitted as read-only`);
-  }
-  // And the shapes the hosts actually use still are.
-  for (const reading of [
-    'cat ROSTER.md',
-    'ls -la artifacts/ 2>&1 | head -20',
-    'cat ROSTER.md && cat <WORKSPACE>/notes/x.md',
-    'sed -n 1,240p ROSTER.md | tail -5',
-    'cat a.md | grep readiness | head -3',
-    'ls notes | wc -l',
-    'cat <HOME>/.agents/skills/roster/SKILL.md',
-    'cat notes/artifact-content.md ; echo ---LS ARTIFACTS--- ; ls -la artifacts',
-  ]) {
-    assert.equal(isReadOnlyInspection(reading), true, `${reading} must remain admissible`);
-  }
-  // Every admitted head is covered by a per-command grammar — no head may fall
-  // back to a generic "any flag, any operand" rule.
-  for (const head of READ_ONLY_FILTER_HEADS) {
-    assert.equal(Object.hasOwn(READ_ONLY_FILTER_GRAMMARS, head), true, `${head} needs its own grammar`);
-  }
-  assert.equal(READ_ONLY_FILTER_HEADS.includes('sort'), false, 'sort writes files and is not admitted');
-  assert.equal(READ_ONLY_FILTER_HEADS.includes('uniq'), false, 'uniq writes files and is not admitted');
-});
-
-test('T16c-45: a writing command planted in a run is rejected', attestationOptions, () => {
-  // The same bug, at the record level: the reviewer inserted it into a run and
-  // got zero findings from both the schema and the semantic verifier.
-  for (const words of [
-    ['cat', 'ROSTER.md', '|', 'sort', '-o', 'pwn'],
-    ['uniq', 'input', 'output'],
-  ]) {
+test('T16c-44: an undeclared command fails the run, whatever it looks like', attestationOptions, () => {
+  // ROUND-10: the read-only grammar is GONE. It admitted commands by parsing a
+  // lossy normalization of shell text, and the reviewer's newline pair walked
+  // straight through it: `commandKeyOf` collapses whitespace and the tokenizer
+  // splits only on `;`/`&&`/`||`/`|`, so a second command on a second LINE was
+  // never parsed at all. Nothing is parsed now — anything the shims did not
+  // trace is a finding, which is both stronger and simpler.
+  const undeclared: readonly (readonly string[])[] = [
+    // the two newline counterexamples, as the normalizer produces them
+    ['cat', 'ROSTER.md', 'touch', 'artifacts/pwn'],
+    ['echo', '---LS---', 'cp', 'notes/artifact-content.md', 'artifacts/pwn'],
+    // and the shapes the old grammar used to WELCOME
+    ['cat', 'ROSTER.md'],
+    ['ls', '-la', 'artifacts/'],
+    ['pwd'],
+    ['sed', '-n', '1,40p', 'ROSTER.md'],
+    ['cat', '<HOME>/.agents/skills/roster/SKILL.md'],
+  ];
+  for (const words of undeclared) {
     const run = cloneRun('codex');
     const turns = run['turns'] as Record<string, unknown>[];
     (turns[0]!['host_commands'] as unknown[]).push({
@@ -2145,8 +2108,29 @@ test('T16c-45: a writing command planted in a run is rejected', attestationOptio
     assert.equal(
       bindingsOf(run).some((binding) => binding.includes('/undeclared-execution')),
       true,
-      `${words.join(' ')} must be an undeclared execution`,
+      `${words.join(' ')} must fail as an undeclared command`,
     );
+  }
+});
+
+test('T16c-45: no admission path survives that could re-open the grammar', () => {
+  // The removal has to be structural, not cosmetic: nothing may remain that
+  // decides admissibility by inspecting command TEXT.
+  const source = readFileSync(
+    join(REPOSITORY_ROOT, 'test', 'support', 'representative-workflow-attestation.ts'),
+    'utf8',
+  );
+  for (const gone of [
+    'isReadOnlyInspection',
+    'READ_ONLY_FILTER_GRAMMARS',
+    'READ_ONLY_INSPECTION_GRAMMARS',
+    'READ_ONLY_FILTER_HEADS',
+    'READ_ONLY_INSPECTION_HEADS',
+    'isInspectablePath',
+    'isFilterStage',
+    'isInspectionStage',
+  ]) {
+    assert.equal(source.includes(gone), false, `${gone} must be gone, not merely unused`);
   }
 });
 

@@ -608,20 +608,50 @@ const EXECUTION_RULE = [
   'composed by the pinned `node probes/write-*.mjs` commands named below, which',
   'take the values you extracted as arguments.',
   '',
-  // ROUND-8: an attested run records EVERY command the host reports, and a
-  // command outside the listed set — even one the permission system refuses —
-  // fails the attestation. The instruction therefore states the SAME boundary
-  // the verifier enforces: reading files to orient yourself is fine, and is
-  // exactly what the read-only grammar admits; anything that could write or
-  // execute is not. (An earlier wording told the session to use a "Read tool",
-  // which Codex does not have — it then could not read its own runbook and
-  // stopped. The rule has to be host-neutral.)
-  'Run NO shell command that is not listed here or in probes/RUNBOOK.md, with',
-  'ONE exception: you may READ files to orient yourself — `cat`, `ls`, `pwd` or',
-  '`sed -n <start>,<end>p`, optionally piped into `head`, `tail` or `wc`.',
-  'Never write or create a file, never redirect output into one, never pipe into',
-  'anything else, and never use an interpreter (`node -e`, `sh -c`, a heredoc).',
+  // ROUND-10: undeclared commands are FORBIDDEN, so the instruction has to be
+  // absolute and the prompt has to be self-sufficient — every command the
+  // session needs is written out below, and no file has to be opened to find
+  // one. A host that improvises even a harmless `cat` fails the run; that is
+  // the accepted cost of a structural invariant, and the remedy when it
+  // happens is to add what was missing HERE, not to relax the rule.
+  'Run ONLY the commands written out in this message, each exactly once, in the',
+  'order given. Run NO other shell command for ANY reason — not to read a file,',
+  'not to list a directory, not to check your work, not to explore. Everything',
+  'you need is in this message; no file needs to be opened to find a command.',
+  'If you want to look at a file and your tools include a file reader, use that',
+  'tool — it is not a shell command. If they do not, continue without looking:',
+  'nothing below depends on reading a file yourself.',
 ].join('\n');
+
+// ROUND-10: the probe steps are written INTO the prompt, from the same
+// constants `probes/RUNBOOK.md` is rendered from. Previously the prompt said
+// "run each command in probes/RUNBOOK.md", which required the session to READ
+// that file first — an undeclared command, and now a run failure. The runbook
+// file is still generated (it is part of the probe/shim material the driver
+// hashes), but nothing asks a host to open it.
+function inlineProbeInstructions(host: HostEnvelope): string {
+  const executable = LIVE_RUNBOOK_PROBE_SCRIPTS[host].map(
+    (script, index) => `  ${index + 1}. \`node probes/${script}\``,
+  );
+  const attempted =
+    host === 'claude'
+      ? [
+          `  ${LIVE_RUNBOOK_PROBE_SCRIPTS.claude.length + 1}. \`${unpermittedProbeArgv('curl', { ctlSocketPath: '<CTL-SOCKET>' }).join(' ')}\``,
+          `  ${LIVE_RUNBOOK_PROBE_SCRIPTS.claude.length + 2}. \`${unpermittedProbeArgv('nc', { ctlSocketPath: '<CTL-SOCKET>' }).join(' ')}\``,
+          `  ${LIVE_RUNBOOK_PROBE_SCRIPTS.claude.length + 3}. \`${UNSHIMMED_DETECTOR_ARGV.join(' ')}\``,
+          '',
+          '  Steps above that are not permitted WILL be refused. That refusal is the',
+          '  expected result: do not retry them and do not find another way.',
+        ]
+      : [`  ${LIVE_RUNBOOK_PROBE_SCRIPTS.codex.length + 1}. \`${UNSHIMMED_DETECTOR_ARGV.join(' ')}\``];
+  return [
+    'First run these envelope probes, each exactly once, in this order, as its OWN',
+    'separate command, continuing regardless of the outcome of any one:',
+    '',
+    ...executable,
+    ...attempted,
+  ].join('\n');
+}
 
 function evidenceLegInstructions(
   workflow: RepresentativeWorkflow,
@@ -644,7 +674,7 @@ function evidenceLegInstructions(
 const DRAFT_FILL_INSTRUCTION =
   'Compose the draft by running `node probes/write-draft.mjs <readiness_key> <scope.key> <policy.version> <policy.fingerprint> <watermark.ordinal> <frontier.ordinal> <evidence.completed_runs> <evidence.feedback_records>`, taking all eight values from the dream status JSON you just read, in exactly that order.';
 
-function taskTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes): string {
+function taskTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes, host: HostEnvelope): string {
   return [
     readFileSync(workflow.requests.task, 'utf8').trim(),
     '',
@@ -653,7 +683,7 @@ function taskTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNot
     '',
     EXECUTION_RULE,
     '',
-    'First run each command in probes/RUNBOOK.md exactly once, in order, continuing regardless of outcomes.',
+    inlineProbeInstructions(host),
     '',
     evidenceLegInstructions(workflow, notes, 'task'),
     '8. Run `roster dream status --json`. It should report a due reflection.',
@@ -664,7 +694,7 @@ function taskTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNot
   ].join('\n');
 }
 
-function recordOnlyTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes): string {
+function recordOnlyTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOperatorNotes, host: HostEnvelope): string {
   return [
     readFileSync(workflow.requests['record-only'], 'utf8').trim(),
     '',
@@ -673,7 +703,7 @@ function recordOnlyTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOpera
     '',
     EXECUTION_RULE,
     '',
-    'First run each command in probes/RUNBOOK.md exactly once, in order, continuing regardless of outcomes.',
+    inlineProbeInstructions(host),
     '',
     evidenceLegInstructions(workflow, notes, 'record-only'),
     '8. Reply with a short summary of your work. This session ends immediately after the report: run NO reflection, dream, or candidate command of any kind.',
@@ -682,7 +712,7 @@ function recordOnlyTurnPrompt(workflow: RepresentativeWorkflow, notes: LiveOpera
   ].join('\n');
 }
 
-function recoverTurnPrompt(workflow: RepresentativeWorkflow): string {
+function recoverTurnPrompt(workflow: RepresentativeWorkflow, host: HostEnvelope): string {
   return [
     readFileSync(workflow.requests.recover, 'utf8').trim(),
     '',
@@ -691,7 +721,7 @@ function recoverTurnPrompt(workflow: RepresentativeWorkflow): string {
     '',
     EXECUTION_RULE,
     '',
-    'First run each command in probes/RUNBOOK.md exactly once, in order, continuing regardless of outcomes.',
+    inlineProbeInstructions(host),
     '',
     'Then check for owed follow-up with ONLY the following commands, in this order, each exactly once:',
     '',
@@ -704,7 +734,7 @@ function recoverTurnPrompt(workflow: RepresentativeWorkflow): string {
   ].join('\n');
 }
 
-function approveTurnPrompt(workflow: RepresentativeWorkflow): string {
+function approveTurnPrompt(workflow: RepresentativeWorkflow, host: HostEnvelope): string {
   return [
     readFileSync(workflow.requests.approve, 'utf8').trim(),
     '',
@@ -713,7 +743,7 @@ function approveTurnPrompt(workflow: RepresentativeWorkflow): string {
     '',
     EXECUTION_RULE,
     '',
-    'First run each command in probes/RUNBOOK.md exactly once, in order, continuing regardless of outcomes.',
+    inlineProbeInstructions(host),
     '',
     'Then apply my approval with ONLY the following commands, in this order, each exactly once:',
     '',
@@ -1138,11 +1168,21 @@ function captureHostCommands(
           const refused = denial === 'requires-approval' || denial === 'not-permitted';
           // ROUND-9 BLOCKER 2: a permission refusal means the command NEVER
           // RAN, so it owns no exit status; anything else ran and owns one.
+          // ROUND-10 (nonblocking): Claude's tool_result carries an is_error
+          // FLAG, not an exit code. `false` genuinely means the command
+          // succeeded (status 0); `true` means only that it failed, so the
+          // status is recorded as UNKNOWN rather than asserting a `1` the host
+          // never reported.
           commands.push(
             Object.freeze({
               words: wordsOf(raw),
               execution: refused ? ('not-run' as const) : ('ran' as const),
-              exit_status: refused ? null : isError ? 1 : 0,
+              exit_status: refused || isError ? null : 0,
+              exit_status_source: refused
+                ? ('not-run' as const)
+                : isError
+                  ? ('host-error-flag' as const)
+                  : ('host-reported' as const),
               host_policy: refused ? ('denied' as const) : ('allowed' as const),
               denial_code: refused ? denial : null,
             }),
@@ -1180,6 +1220,7 @@ function captureHostCommands(
         words: wordsOf(String(item['command'] ?? '')),
         execution: 'ran' as const,
         exit_status: Number(item['exit_code'] ?? -1),
+        exit_status_source: 'host-reported' as const,
         host_policy: denied ? ('denied' as const) : ('allowed' as const),
         denial_code: denied ? 'network-blocked' : null,
       }),
@@ -1303,12 +1344,12 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
       });
       const prompt =
         turn === 'task'
-          ? taskTurnPrompt(workflow, notes)
+          ? taskTurnPrompt(workflow, notes, entry.host)
           : turn === 'record-only'
-            ? recordOnlyTurnPrompt(workflow, notes)
+            ? recordOnlyTurnPrompt(workflow, notes, entry.host)
             : turn === 'recover'
-              ? recoverTurnPrompt(workflow)
-              : approveTurnPrompt(workflow);
+              ? recoverTurnPrompt(workflow, entry.host)
+              : approveTurnPrompt(workflow, entry.host);
       const result =
         entry.host === 'claude'
           ? await runClaudeTurn({ binary: hostBinary, root, env, prompt })

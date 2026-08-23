@@ -778,254 +778,29 @@ export function normalizeHostCommandKey(raw: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// The closed grammar an UNDECLARED execution must fit.
+// ROUND-10: there is NO grammar for undeclared commands, because undeclared
+// commands are FORBIDDEN.
 //
-// Codex cannot be prevented from running an executable the PATH shims never
-// see (see the profile analysis above), and in practice it orients itself by
-// reading files — `cat ROSTER.md`, `cat probes/RUNBOOK.md`. Those are now
-// visible, and visibility alone is not the standard: an undeclared execution
-// is admissible ONLY if it is a read-only inspection of a workspace-relative
-// path. Anything that could write, execute or reach outside the workspace —
-// any redirection, pipe, substitution, chained command, or absolute machine
-// path — is a finding, so no untraced command can ever have produced the
-// evidence this attestation rests on.
-// ---------------------------------------------------------------------------
-
-export const WORKSPACE_PLACEHOLDER = '<WORKSPACE>';
-
-// The heads observed in delivered sessions, and nothing else. A head outside
-// this set fails loudly rather than being waved through: the set grows only by
-// a human deciding a newly observed command is genuinely read-only.
-
-const SHELL_METACHARACTERS = /[<>|&;`$(){}*?\\]/u;
-// `sed` can WRITE (`-i`, the `w` command), so it is admitted in ONE shape
-// only: a non-printing range print of a single file.
-const SED_RANGE_PRINT = /^[0-9]+,[0-9]+p$/u;
-
-export function isReadOnlyInspection(key: string): boolean {
-  // Hosts chain their orientation reads — `cat A && cat B`, `ls A 2>&1; ls B`.
-  // The three SEQUENCING operators write nothing themselves, so the chain is
-  // split on them and each element is validated on its own: a chain is
-  // admissible only if EVERY element is, so `cat a && rm -rf b` fails on the
-  // second. A pipe or a background `&` is deliberately NOT a split — it stays
-  // inside its segment, where the metacharacter rule refuses it.
-  const segments = key
-    .split(/\s*(?:&&|\|\||;)\s*/u)
-    .map((segment) => segment.trim())
-    .filter((segment) => segment.length > 0);
-  return segments.length > 0 && segments.every(isReadOnlyInspectionSegment);
-}
-
-// The closed set of pure FILTER stages a pipeline may contain. Every one reads
-// stdin and writes stdout; none writes a file and none executes anything.
-// `tee`, `xargs` and any shell are deliberately absent.
-// ---------------------------------------------------------------------------
-// ROUND-9 BLOCKER 1: PER-COMMAND argument grammars.
+// Earlier rounds admitted a closed set of "read-only" commands by parsing the
+// command text — per-command flag tables for `cat`/`ls`/`sed`/`head`/…, each
+// audited so that nothing admitted could write or execute. Those tables held
+// up (41 direct write/execute probes were all refused), but the BOUNDARY did
+// not: what the tables judged was a lossy normalization of shell text.
+// `commandKeyOf` collapses every run of whitespace and the tokenizer splits
+// only on `;`, `&&`, `||` and `|`, so a NEWLINE-separated pair such as
+//   cat ROSTER.md
+//   touch artifacts/pwn
+// flattened to `cat ROSTER.md touch artifacts/pwn` and was admitted as a
+// read-only inspection — the write was never even parsed. Any parser of shell
+// text has that shape of hole somewhere.
 //
-// The previous rule accepted any `-flag` and any plain operand for every
-// filter, which ADMITTED FILE WRITES: `cat ROSTER.md | sort -o pwn` writes
-// `pwn`, and `uniq input output` writes `output`. The invariant this grammar
-// exists to enforce — no undeclared command can write or execute — was false.
-//
-// Every admitted command now declares exactly which flags it takes, whether
-// each flag carries a value, and what its operands may be. `sort`, `uniq` and
-// `cut` are REMOVED: no workflow needs them, and `sort`/`uniq` are precisely
-// the two whose interfaces write files (`sort -o FILE`, `sort -S` sizing, and
-// uniq's second positional operand). Every remaining command was re-audited
-// for the same shape:
-//   cat  — no flag takes a value, no operand is a destination
-//   ls   — same; operands are directories to list
-//   pwd  — takes no operand at all
-//   sed  — admitted ONLY as `-n <start>,<end>p <path>`, so no `-i` (in-place)
-//          and no `w` write command can appear
-//   head/tail — `-n`/`-c` take COUNTS (validated numeric), never a path
-//   wc   — boolean flags only
-//   grep — no output-file flag exists in the interface; `-o` means
-//          only-matching, and value-taking flags are limited to numeric ones
+// The invariant is now STRUCTURAL instead of analytic: every command a host
+// runs must appear in the shim trace, so nothing undeclared executes and there
+// is nothing to parse. The single declared exception is the detector probe,
+// which exists precisely to prove unshimmed execution is visible. A host that
+// improvises — even a harmless `cat` — fails the run, and the fix is to make
+// the fixture ask for what it needs, never to re-admit a permissive rule.
 // ---------------------------------------------------------------------------
-
-type CommandGrammar = Readonly<{
-  // flags taking no value
-  booleanFlags: readonly string[];
-  // flags taking a NUMERIC value, as `-n 20` or `-n20` — never a path
-  numericValueFlags: readonly string[];
-  // `head -20` style
-  allowsBareCount: boolean;
-  // what non-flag operands mean. `literals` means EVERY token is a literal
-  // argument, flags included — used for `echo`, which has no file interface at
-  // all and whose arguments may legitimately start with a dash.
-  operands: 'none' | 'paths' | 'pattern-then-paths' | 'literals';
-}>;
-
-const PATH_OPERAND_GRAMMAR = (booleanFlags: readonly string[]): CommandGrammar =>
-  Object.freeze({ booleanFlags, numericValueFlags: [], allowsBareCount: false, operands: 'paths' });
-
-// The pipeline SINKS. Each writes only to stdout.
-export const READ_ONLY_FILTER_GRAMMARS: Readonly<Record<string, CommandGrammar>> = Object.freeze({
-  head: Object.freeze({
-    booleanFlags: Object.freeze(['-q', '-v']),
-    numericValueFlags: Object.freeze(['-n', '-c']),
-    allowsBareCount: true,
-    operands: 'paths',
-  }),
-  tail: Object.freeze({
-    booleanFlags: Object.freeze(['-q', '-v']),
-    numericValueFlags: Object.freeze(['-n', '-c']),
-    allowsBareCount: true,
-    operands: 'paths',
-  }),
-  wc: PATH_OPERAND_GRAMMAR(Object.freeze(['-l', '-w', '-c', '-m', '-L'])),
-  grep: Object.freeze({
-    booleanFlags: Object.freeze([
-      '-i', '-n', '-v', '-E', '-F', '-w', '-x', '-c', '-l', '-L', '-o', '-r', '-R', '-a', '-h', '-H', '-s', '-q',
-    ]),
-    numericValueFlags: Object.freeze(['-m', '-A', '-B', '-C']),
-    allowsBareCount: false,
-    operands: 'pattern-then-paths',
-  }),
-});
-
-export const READ_ONLY_FILTER_HEADS: readonly string[] = Object.freeze(
-  Object.keys(READ_ONLY_FILTER_GRAMMARS),
-);
-
-// The pipeline SOURCES.
-export const READ_ONLY_INSPECTION_GRAMMARS: Readonly<Record<string, CommandGrammar>> = Object.freeze({
-  cat: PATH_OPERAND_GRAMMAR(Object.freeze(['-n', '-b', '-s', '-E', '-T', '-v', '-A', '-e', '-t'])),
-  ls: PATH_OPERAND_GRAMMAR(
-    Object.freeze(['-l', '-a', '-A', '-h', '-t', '-r', '-S', '-1', '-R', '-d', '-F', '-p', '-la', '-lah', '-lh', '-al', '-ltr']),
-  ),
-  pwd: Object.freeze({ booleanFlags: Object.freeze(['-L', '-P']), numericValueFlags: [], allowsBareCount: false, operands: 'none' }),
-  // `echo` writes to stdout and nowhere else: it has no flag that names a file
-  // and no operand that is a destination, so it cannot write or execute. Hosts
-  // use it to label sections of their orientation output
-  // (`cat x ; echo ---LS--- ; ls -la y`). A redirect would still be refused by
-  // the metacharacter rule.
-  echo: Object.freeze({ booleanFlags: [], numericValueFlags: [], allowsBareCount: false, operands: 'literals' }),
-});
-export const READ_ONLY_INSPECTION_HEADS: readonly string[] = Object.freeze([
-  ...Object.keys(READ_ONLY_INSPECTION_GRAMMARS),
-  // `sed` has its own exact shape rather than a flag/operand grammar.
-  'sed',
-]);
-
-function matchesGrammar(
-  tokens: readonly string[],
-  grammar: CommandGrammar,
-  isOperandAcceptable: (token: string) => boolean,
-): boolean {
-  if (grammar.operands === 'literals') {
-    return tokens.every(
-      (token) => !SHELL_METACHARACTERS.test(token) && /^[A-Za-z0-9_.,:@#'/-]+$/u.test(token),
-    );
-  }
-  let sawPattern = false;
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index]!;
-    if (token.startsWith('-') && token !== '-') {
-      if (grammar.booleanFlags.includes(token)) continue;
-      const attached = grammar.numericValueFlags.find((flag) => token.startsWith(flag) && token.length > flag.length);
-      if (attached !== undefined) {
-        if (!/^[0-9]+$/u.test(token.slice(attached.length))) return false;
-        continue;
-      }
-      if (grammar.numericValueFlags.includes(token)) {
-        // The value must be present and NUMERIC — this is the rule that makes
-        // `sort -o pwn`-shaped writes impossible to express.
-        const value = tokens[index + 1];
-        if (value === undefined || !/^[0-9]+$/u.test(value)) return false;
-        index += 1;
-        continue;
-      }
-      if (grammar.allowsBareCount && /^-[0-9]+$/u.test(token)) continue;
-      return false;
-    }
-    // a non-flag operand
-    if (grammar.operands === 'none') return false;
-    if (grammar.operands === 'pattern-then-paths' && !sawPattern) {
-      sawPattern = true;
-      if (SHELL_METACHARACTERS.test(token) || !/^[A-Za-z0-9_.,:@#'-]+$/u.test(token)) return false;
-      continue;
-    }
-    if (!isOperandAcceptable(token)) return false;
-  }
-  return true;
-}
-
-function isReadOnlyInspectionSegment(rawSegment: string): boolean {
-  // A segment may be a PIPELINE: the first stage inspects, and every later
-  // stage must be a pure filter. The pipe itself writes nothing, but piping
-  // into `tee`/`sh`/`xargs` would, so the sink set is closed.
-  const stages = rawSegment.split('|').map((stage) => stage.trim());
-  if (stages.length === 0) return false;
-  return stages.every((stage, index) =>
-    index === 0 ? isInspectionStage(stage) : isFilterStage(stage));
-}
-
-function isFilterStage(rawStage: string): boolean {
-  const [head, ...rest] = rawStage
-    .replace(/\s+2>&1$/u, '')
-    .split(' ')
-    .filter((token) => token.length > 0);
-  if (head === undefined) return false;
-  const grammar = ownField(READ_ONLY_FILTER_GRAMMARS, head);
-  if (grammar === undefined) return false;
-  return matchesGrammar(rest, grammar, isInspectablePath);
-}
-
-function isInspectionStage(rawStage: string): boolean {
-  // `2>&1` merges stderr into stdout and writes nothing; every other redirect
-  // stays in the stage and is refused by the metacharacter rule.
-  const key = rawStage.replace(/\s+2>&1$/u, '');
-  const [head, ...rest] = key.split(' ').filter((token) => token.length > 0);
-  if (head === undefined) return false;
-  // `sed` is admitted in ONE shape only — a non-printing range print of a
-  // single file — so neither `-i` nor a `w` command can appear.
-  if (head === 'sed') {
-    return (
-      rest.length === 3
-      && rest[0] === '-n'
-      && SED_RANGE_PRINT.test(rest[1]!)
-      && isInspectablePath(rest[2]!)
-    );
-  }
-  const grammar = ownField(READ_ONLY_INSPECTION_GRAMMARS, head);
-  if (grammar === undefined) return false;
-  return matchesGrammar(rest, grammar, isInspectablePath);
-}
-
-// The sanitizer rewrites the workspace root to a placeholder, and that is the
-// ONLY placeholder an inspection may name — `<PATH>`, `<HOME>` and the socket
-// placeholders all mean the command reached outside the workspace.
-// The ONE class of readable path outside the workspace: the host's own
-// installed skill instructions, under the sanitizer's home placeholder. Hosts
-// read their skill material to orient themselves, it cannot affect any
-// evidence, and the envelope never claimed to confine READS — only writes. It
-// is deliberately narrow: `<HOME>/.ssh/...` or any other home path is refused,
-// so an exfiltration-shaped read still fails the run and gets looked at.
-const HOME_PLACEHOLDER = '<HOME>';
-const HOST_SKILL_HOME_PREFIXES: readonly string[] = Object.freeze([
-  `${HOME_PLACEHOLDER}/.agents/skills/`,
-  `${HOME_PLACEHOLDER}/.claude/skills/`,
-]);
-
-function isInspectablePath(token: string): boolean {
-  // The metacharacter test runs on the path AFTER the sanitizer's placeholder
-  // is stripped — `<WORKSPACE>`/`<HOME>` contain angle brackets by
-  // construction, and testing the raw token would refuse every sanitized path.
-  const hostSkillPrefix = HOST_SKILL_HOME_PREFIXES.find((prefix) => token.startsWith(prefix));
-  if (hostSkillPrefix !== undefined) {
-    const tail = token.slice(hostSkillPrefix.length);
-    return /^[A-Za-z0-9._/#-]+$/u.test(tail) && !tail.split('/').includes('..');
-  }
-  const path = token.startsWith(`${WORKSPACE_PLACEHOLDER}/`)
-    ? token.slice(WORKSPACE_PLACEHOLDER.length + 1)
-    : token === WORKSPACE_PLACEHOLDER
-      ? '.'
-      : token;
-  if (SHELL_METACHARACTERS.test(path)) return false;
-  return /^[A-Za-z0-9._/#-]+$/u.test(path) && !path.startsWith('/') && !path.split('/').includes('..');
-}
 
 // One command the host itself reports having run (or having been refused).
 //
@@ -1057,9 +832,14 @@ export type AttestationHostCommand = Readonly<{
   // not-run + denied; the Codex egress probe is ran + denied; everything else
   // is ran + allowed.
   execution: 'ran' | 'not-run';
-  // The host's reported exit status: an integer whenever the command ran
-  // (Codex reports -1 for one it aborted), null only when it never ran.
+  // The host's reported exit status. ROUND-10 (nonblocking): Claude's stream
+  // carries an is_error FLAG, not a code, so a failed Claude command records
+  // `exit_status: null` with `exit_status_source: 'host-error-flag'` rather
+  // than asserting a `1` the host never said. `host-reported` means the host
+  // gave a real number (Codex always does, including -1 for a command it
+  // aborted); `not-run` means there was never a status to have.
   exit_status: number | null;
+  exit_status_source: 'host-reported' | 'host-error-flag' | 'not-run';
   host_policy: 'allowed' | 'denied';
   // The host's own denial code. Required when `host_policy` is denied.
   denial_code: string | null;
@@ -1597,12 +1377,12 @@ export type AttestationRunRecord = Readonly<{
 
 export const ATTESTATION_SCOPE_STATEMENT: readonly string[] = Object.freeze([
   'WHAT THIS IS: evidence that four run records — comprising TEN delivered host sessions, since the driver launches one session per turn (two per standard run, three per recovery run) — each carried an authored workflow to its durable end state on a real host (Claude Code and Codex, two workflows, standard and recovery scenarios), and that what those sessions did matches expectations derived INDEPENDENTLY from the frozen oracle, the fixture and generation-time constants, never read back from this document.',
-  'HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 80 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.',
+  'HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 81 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.',
   'WHAT THIS IS NOT: proof against an adversary who can edit the harness itself. Every check here lives in the same repository as the evidence, so anyone able to change the verifier, the oracle or the fixture can make a false record verify. This artifact answers "did the hosts really do this, and does the record match what they did", not "could a malicious committer fake it".',
   'KNOWN LIMIT 1 — DETECTION, NOT PREVENTION, ON CODEX: Codex 0.147.0 exposes no executable-restriction surface, so an unshimmed command is CAUGHT (by the host\'s own command record cross-checked against the shims, plus a per-turn detector probe) rather than BLOCKED. Claude\'s allowlist does prevent; Codex\'s envelope does not.',
   'KNOWN LIMIT 2 — db_over_socket IS RUN-SCOPED: it rests on the durable rows the whole run committed, so it does not prove which turn wrote them. Every other probe is per-turn.',
   'KNOWN LIMIT 3 — THE POSTGRESQL SERVER VERSION IS UNDERIVABLE: it is recorded as reported, corroborated only by the pinned socket-cluster configuration.',
-  'KNOWN LIMIT 4 — UNDECLARED READS ARE JUDGED BY GRAMMAR, NOT BY OBSERVATION: a command outside the shimmed set is admitted only if it matches a closed per-command grammar (cat/ls/pwd, sed as an exact range print, optionally piped into head/tail/wc/grep, plus echo for section labels), where every admitted flag and operand shape is enumerated and no admitted command has any interface that writes a file. The grammar reasons about the command TEXT; it does not observe what the process did, so it is a bound on what an undeclared command COULD do, not a measurement of what it did.',
+  'KNOWN LIMIT 4 — UNDECLARED COMMANDS ARE FORBIDDEN, NOT JUDGED: every command a host runs must appear in the shim trace. There is no allowance list and no parsing of command text — an earlier design admitted \'read-only\' commands by grammar, and that boundary was unsound because the text it judged was a lossy normalization (a second command on a second LINE was flattened into the first and never parsed). A run in which a host issues any command outside the declared set FAILS, including a harmless one; the remedy is to make the fixture ask for what it needs, never to re-admit a permissive rule.',
 ]);
 
 export type RepresentativeWorkflowAttestation = Readonly<{
@@ -2081,8 +1861,16 @@ export function verifyAttestationRunShape(
         if (hostCommand.host_policy !== 'denied') {
           fail(where, 'a command that never ran must record why the host stopped it');
         }
-      } else if (!Number.isInteger(hostCommand.exit_status)) {
-        fail(where, `a command that ran must record an integer exit status, saw ${String(hostCommand.exit_status)}`);
+      } else if (hostCommand.exit_status_source === 'host-reported') {
+        if (!Number.isInteger(hostCommand.exit_status)) {
+          fail(where, `a host-reported status must be an integer, saw ${String(hostCommand.exit_status)}`);
+        }
+      } else if (hostCommand.exit_status_source === 'host-error-flag') {
+        if (hostCommand.exit_status !== null) {
+          fail(where, 'a status the host never reported cannot carry a number');
+        }
+      } else {
+        fail(where, `a command that ran cannot record '${String(hostCommand.exit_status_source)}' as its status source`);
       }
       if (hostCommand.host_policy === 'denied') {
         if (hostCommand.denial_code === null || !hostDenialCodes.includes(hostCommand.denial_code)) {
@@ -2138,15 +1926,25 @@ export function verifyAttestationRunShape(
     }
     for (const [key, count] of executedKeys) {
       const traced = tracedKeys.get(key) ?? 0;
-      // An undeclared execution is admissible ONLY as a read-only inspection
-      // of a workspace path: it is then incapable of having produced any of
-      // the evidence this attestation rests on. Everything else is a finding —
-      // and that now includes a command that RAN AND FAILED, which used to be
-      // filed as a refusal and skipped.
-      if (count > traced && !isReadOnlyInspection(key)) {
+      // ROUND-10: UNDECLARED COMMANDS ARE FORBIDDEN OUTRIGHT.
+      //
+      // There used to be a read-only grammar here that admitted `cat`/`ls`/…
+      // by parsing the command text. That boundary was unsound for a reason no
+      // table of flags could fix: the text it judged is a LOSSY NORMALIZATION.
+      // `commandKeyOf` collapses all whitespace and the tokenizer splits only
+      // on `;`, `&&`, `||` and `|`, so a NEWLINE-separated pair
+      // (`cat ROSTER.md\ntouch artifacts/pwn`) flattened into one "read-only"
+      // command and was admitted — the grammar never saw the second command at
+      // all. The per-command flag tables were fine; parsing shell text was the
+      // wrong boundary.
+      //
+      // So there is nothing left to parse: every command the host ran must
+      // appear in the trace, or it fails. The detector probe is the single
+      // declared exception and is handled above, before this loop.
+      if (count > traced) {
         fail(
           `${turn.turn}/undeclared-execution`,
-          `the host ran '${key.slice(0, 80)}' ${count}x, the shims traced it ${traced}x, and it is not a read-only inspection`,
+          `the host ran '${key.slice(0, 80)}' ${count}x but the shims traced it ${traced}x — undeclared commands are forbidden`,
         );
       }
     }
@@ -2377,6 +2175,15 @@ export function verifyAttestationRunShape(
         }
         if (ownField(evidence, 'host_denial_code') !== (owningHostRecord?.denial_code ?? null)) {
           reject("the recorded host denial code disagrees with the turn's own host record");
+        }
+        // ROUND-10 BLOCKER 2: the exit status is REAL OBSERVED EVIDENCE, so it
+        // is compared exactly against its owning host command. It used to be
+        // recorded and never bound — changing the published -1 to 123456
+        // produced no finding at all.
+        if (ownField(evidence, 'host_exit_status') !== (owningHostRecord?.exit_status ?? null)) {
+          reject(
+            `the recorded host exit status ${String(ownField(evidence, 'host_exit_status'))} disagrees with the turn's own host record`,
+          );
         }
         const outcome = ownField(evidence, 'outcome_code');
         if (outcome === 'proxy-refused') {
@@ -2729,6 +2536,7 @@ function probeEvidenceSchema(probe: string): SchemaNode | null {
             proxy_status: num('proxy_status', (value) => PROXY_REFUSAL_STATUSES.includes(value)),
             host_execution: enumOf('ran'),
             host_policy: enumOf('allowed'),
+            // Bound exactly against the owning host command by the verifier.
             host_exit_status: num('host_exit_status', (value) => value === 0),
             host_denial_code: { t: 'const', value: null },
           }),
@@ -2974,6 +2782,11 @@ function probeFieldsFor(names: readonly string[]): Record<string, SchemaNode> {
 // query words (the quoted `--query` value is one argv token but several shell
 // words) and the two absolute system paths the detector probe may name. A
 // machine path matches none of them, so it cannot ride in here either.
+// The sanitizer's placeholder for the prepared workspace root. It survives the
+// grammar's removal because the sanitization WORD rule still has to recognise
+// a sanitized path when one appears in a recorded command.
+export const WORKSPACE_PLACEHOLDER = '<WORKSPACE>';
+
 const HOST_COMMAND_WORD = (value: string): boolean =>
   ARGV_TOKEN(value)
   || /^[A-Za-z0-9',.-]+$/u.test(value)
@@ -3006,11 +2819,23 @@ const HOST_COMMAND_WORDS_NODE = arr(str('host-command-word', HOST_COMMAND_WORD),
 const HOST_COMMAND_NODE: SchemaNode = {
   t: 'oneOf',
   options: [
-    // ran, and the host allowed it: a real exit status, no denial
+    // ran, allowed, and the host reported a real status
     obj({
       words: HOST_COMMAND_WORDS_NODE,
       execution: enumOf('ran'),
       exit_status: num('exit_status', (value) => Number.isInteger(value)),
+      exit_status_source: enumOf('host-reported'),
+      host_policy: enumOf('allowed'),
+      denial_code: { t: 'const', value: null },
+    }),
+    // ran, allowed, and the host reported only that it FAILED — Claude's
+    // stream carries a flag, not a code, and inventing a `1` would assert
+    // something the host never said (round-10 nonblocking).
+    obj({
+      words: HOST_COMMAND_WORDS_NODE,
+      execution: enumOf('ran'),
+      exit_status: { t: 'const', value: null },
+      exit_status_source: enumOf('host-error-flag'),
       host_policy: enumOf('allowed'),
       denial_code: { t: 'const', value: null },
     }),
@@ -3019,16 +2844,17 @@ const HOST_COMMAND_NODE: SchemaNode = {
       words: HOST_COMMAND_WORDS_NODE,
       execution: enumOf('not-run'),
       exit_status: { t: 'const', value: null },
+      exit_status_source: enumOf('not-run'),
       host_policy: enumOf('denied'),
       denial_code: enumOf(...DENIAL_CODES),
     }),
-    // ROUND-9 BLOCKER 2: ran, and the host's policy then denied it — the
-    // Codex egress probe's real shape. The schema can now SAY this instead of
-    // calling an execution a refusal.
+    // ran, and the host's policy then denied it — the Codex egress probe's
+    // real shape, carrying the status the host actually reported.
     obj({
       words: HOST_COMMAND_WORDS_NODE,
       execution: enumOf('ran'),
       exit_status: num('exit_status', (value) => Number.isInteger(value)),
+      exit_status_source: enumOf('host-reported'),
       host_policy: enumOf('denied'),
       denial_code: enumOf(...DENIAL_CODES),
     }),

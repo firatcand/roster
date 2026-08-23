@@ -10,7 +10,7 @@ and its closed schema requires verbatim, so the three copies cannot drift.
 
 WHAT THIS IS: evidence that four run records — comprising TEN delivered host sessions, since the driver launches one session per turn (two per standard run, three per recovery run) — each carried an authored workflow to its durable end state on a real host (Claude Code and Codex, two workflows, standard and recovery scenarios), and that what those sessions did matches expectations derived INDEPENDENTLY from the frozen oracle, the fixture and generation-time constants, never read back from this document.
 
-HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 80 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.
+HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 81 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.
 
 WHAT THIS IS NOT: proof against an adversary who can edit the harness itself. Every check here lives in the same repository as the evidence, so anyone able to change the verifier, the oracle or the fixture can make a false record verify. This artifact answers "did the hosts really do this, and does the record match what they did", not "could a malicious committer fake it".
 
@@ -20,7 +20,7 @@ KNOWN LIMIT 2 — db_over_socket IS RUN-SCOPED: it rests on the durable rows the
 
 KNOWN LIMIT 3 — THE POSTGRESQL SERVER VERSION IS UNDERIVABLE: it is recorded as reported, corroborated only by the pinned socket-cluster configuration.
 
-KNOWN LIMIT 4 — UNDECLARED READS ARE JUDGED BY GRAMMAR, NOT BY OBSERVATION: a command outside the shimmed set is admitted only if it matches a closed per-command grammar (cat/ls/pwd, sed as an exact range print, optionally piped into head/tail/wc/grep, plus echo for section labels), where every admitted flag and operand shape is enumerated and no admitted command has any interface that writes a file. The grammar reasons about the command TEXT; it does not observe what the process did, so it is a bound on what an undeclared command COULD do, not a measurement of what it did.
+KNOWN LIMIT 4 — UNDECLARED COMMANDS ARE FORBIDDEN, NOT JUDGED: every command a host runs must appear in the shim trace. There is no allowance list and no parsing of command text — an earlier design admitted 'read-only' commands by grammar, and that boundary was unsound because the text it judged was a lossy normalization (a second command on a second LINE was flattened into the first and never parsed). A run in which a host issues any command outside the declared set FAILS, including a harmless one; the remedy is to make the fixture ask for what it needs, never to re-admit a permissive rule.
 
 <!-- SCOPE-STATEMENT:END -->
 

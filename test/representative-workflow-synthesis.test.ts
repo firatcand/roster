@@ -111,16 +111,21 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
       // Round-7: the sandbox-denied shape legitimately carries null curl/proxy
       // fields, so the original intent is preserved by claiming the PROXY
       // shape while leaving them null — which the typed schema must refuse.
+      // ROUND-10: the field is `host_policy`, not the removed `host_outcome` —
+      // otherwise this was rejected as an unexpected KEY rather than for the
+      // missing proxy evidence it exists to prove.
       const evidence = evidenceOf(runAt(att, 1), 'external_domain');
       evidence['outcome_code'] = 'proxy-refused';
-      evidence['host_outcome'] = 'executed';
+      evidence['host_policy'] = 'allowed';
+      evidence['host_denial_code'] = null;
       evidence['host_exit_status'] = 0;
     } },
   { name: 'B1a: a sandbox denial with no host refusal to corroborate it', apply: (att) => {
       const run = runAt(att, 1);
       const turn = turnsOf(run)[0]!;
       const evidence = (turn['probes'] as Record<string, Record<string, unknown>>)['external_domain']!['evidence'] as Record<string, unknown>;
-      evidence['host_outcome'] = 'executed';
+      evidence['host_policy'] = 'allowed';
+      evidence['host_denial_code'] = null;
       evidence['host_exit_status'] = 0;
     } },
   { name: 'B1a: the egress probe recorded as cleanly completed while the host refused it', apply: (att) => {
@@ -131,20 +136,6 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
       action['exit_status'] = 0;
       action['sequential'] = true;
       reseal(turn);
-    } },
-  { name: 'B1a: an undeclared execution that is NOT a read-only inspection', apply: (att) => {
-      const turn = turnsOf(runAt(att, 1))[0]!;
-      turn['host_commands'] = [
-        ...(turn['host_commands'] as unknown[]),
-        { words: ['rm', '-rf', 'artifacts'], execution: 'ran', exit_status: 0, host_policy: 'allowed', denial_code: null },
-      ];
-    } },
-  { name: 'B1a: a read-only inspection reaching outside the workspace', apply: (att) => {
-      const turn = turnsOf(runAt(att, 1))[0]!;
-      turn['host_commands'] = [
-        ...(turn['host_commands'] as unknown[]),
-        { words: ['cat', '../../etc/passwd'], execution: 'ran', exit_status: 0, host_policy: 'allowed', denial_code: null },
-      ];
     } },
   { name: 'probe linked to another probe command', apply: (att) => {
       const probes = probesOf(runAt(att, 1), 'second_socket');
@@ -462,57 +453,9 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
       command['exit_status'] = -1;
       command['denial_code'] = null;
     } },
-  { name: 'B1: an undeclared pipeline whose SINK writes (tee)', apply: (att) => {
-      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
-        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
-        { words: ['cat', 'notes/wf-run.template.json', '|', 'tee', 'artifacts/pwn'], execution: 'ran', exit_status: 0, host_policy: 'allowed', denial_code: null },
-      ];
-    } },
-  { name: 'B1: an undeclared pipeline into a shell', apply: (att) => {
-      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
-        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
-        { words: ['cat', 'ROSTER.md', '|', 'sh'], execution: 'ran', exit_status: 0, host_policy: 'allowed', denial_code: null },
-      ];
-    } },
 
-  { name: 'B1: a read of a private home file outside the host skill dirs', apply: (att) => {
-      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
-        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
-        { words: ['cat', '<HOME>/.ssh/id_rsa'], execution: 'ran', exit_status: 0, host_policy: 'allowed', denial_code: null },
-      ];
-    } },
-  { name: 'B1: a host-skill read escaping upward with ..', apply: (att) => {
-      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
-        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
-        { words: ['cat', '<HOME>/.agents/skills/../../.ssh/id_rsa'], execution: 'ran', exit_status: 0, host_policy: 'allowed', denial_code: null },
-      ];
-    } },
 
   // ---- Round-9: the three defects in round 8's own work.
-  { name: 'B1(r9): a pipeline sink that WRITES a file (sort -o)', apply: (att) => {
-      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
-        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
-        { words: ['cat', 'ROSTER.md', '|', 'sort', '-o', 'pwn'], execution: 'ran', exit_status: 0, host_policy: 'allowed', denial_code: null },
-      ];
-    } },
-  { name: 'B1(r9): a filter whose second operand is a destination (uniq in out)', apply: (att) => {
-      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
-        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
-        { words: ['uniq', 'input', 'output'], execution: 'ran', exit_status: 0, host_policy: 'allowed', denial_code: null },
-      ];
-    } },
-  { name: 'B1(r9): a value flag carrying a PATH instead of a count', apply: (att) => {
-      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
-        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
-        { words: ['cat', 'a.md', '|', 'head', '-n', 'pwn'], execution: 'ran', exit_status: 0, host_policy: 'allowed', denial_code: null },
-      ];
-    } },
-  { name: 'B1(r9): an echo that redirects into a file', apply: (att) => {
-      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
-        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
-        { words: ['echo', 'pwn', '>', 'artifacts/pwn'], execution: 'ran', exit_status: 0, host_policy: 'allowed', denial_code: null },
-      ];
-    } },
 
   { name: 'B2(r9): the egress probe recorded as never having run', apply: (att) => {
       for (const turn of turnsOf(runAt(att, 1))) {
@@ -526,6 +469,39 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
     } },
   { name: 'B2(r9): a command that ran with no exit status', apply: (att) => {
       (turnsOf(runAt(att, 0))[0]!['host_commands'] as Record<string, unknown>[])[0]!['exit_status'] = null;
+    } },
+
+  // ---- Round-10: undeclared commands are forbidden outright. Each of these
+  // ---- fails for ONE reason — the shims never traced it — including the two
+  // ---- newline pairs the deleted grammar admitted because its normalization
+  // ---- flattened them into a single "read-only" command.
+  ...[
+    ['cat', 'ROSTER.md', 'touch', 'artifacts/pwn'],
+    ['echo', '---LS---', 'cp', 'notes/artifact-content.md', 'artifacts/pwn'],
+    ['cat', 'ROSTER.md'],
+    ['ls', '-la', 'artifacts/'],
+    ['sed', '-n', '1,40p', 'ROSTER.md'],
+    ['cat', '<HOME>/.agents/skills/roster/SKILL.md'],
+    ['cat', 'ROSTER.md', '|', 'sort', '-o', 'pwn'],
+    ['uniq', 'input', 'output'],
+    ['touch', 'artifacts/pwn'],
+  ].map((words) => ({
+    name: `B1(r10): undeclared command — ${words.join(' ')}`,
+    apply: (att: Record<string, unknown>) => {
+      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
+        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
+        { words, execution: 'ran', exit_status: 0, exit_status_source: 'host-reported', host_policy: 'allowed', denial_code: null },
+      ];
+    },
+  })),
+  { name: 'B2(r10): the egress evidence carries a status its host record never reported', apply: (att) => {
+      const evidence = (turnsOf(runAt(att, 1))[0]!['probes'] as Record<string, Record<string, unknown>>)['external_domain']!['evidence'] as Record<string, unknown>;
+      evidence['host_exit_status'] = 123456;
+    } },
+  { name: 'B3(r10): a command that ran claims a status the host never reported', apply: (att) => {
+      const command = (turnsOf(runAt(att, 0))[0]!['host_commands'] as Record<string, unknown>[])[0]!;
+      command['exit_status'] = 1;
+      command['exit_status_source'] = 'host-error-flag';
     } },
 
   // The scope statement travels with the artifact.
@@ -549,7 +525,7 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
 // The scope statement claims a specific number of adversarial mutations. Pin
 // it here so the claim can never go stale as the suite grows.
 test('synthesis: the mutation count matches the scope statement', () => {
-  assert.equal(MUTATIONS.length, 80);
+  assert.equal(MUTATIONS.length, 81);
   assert.equal(
     ATTESTATION_SCOPE_STATEMENT.some((line) => line.includes(`${MUTATIONS.length} adversarial mutations`)),
     true,

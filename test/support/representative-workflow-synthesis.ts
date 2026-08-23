@@ -101,6 +101,7 @@ export function synthesizeRun(
                 words,
                 execution: 'ran' as const,
                 exit_status: -1,
+                exit_status_source: 'host-reported' as const,
                 host_policy: 'denied' as const,
                 denial_code: 'network-blocked',
               }
@@ -108,19 +109,21 @@ export function synthesizeRun(
                 words,
                 execution: 'ran' as const,
                 exit_status: 0,
+                exit_status_source: 'host-reported' as const,
                 host_policy: 'allowed' as const,
                 denial_code: null,
               };
         }),
-      // A read-only orientation command: the hosts DO read workspace files
-      // outside the shimmed set, and the fixture models that admissible shape
-      // so the grammar that permits it is exercised.
-      { words: ['cat', 'ROSTER.md'], execution: 'ran' as const, exit_status: 0, host_policy: 'allowed' as const, denial_code: null },
+      // ROUND-10: no orientation command is modelled any more. Undeclared
+      // commands are forbidden outright, so a well-behaved host runs exactly
+      // the declared set and nothing else — which is what this fixture now
+      // represents.
       DETECTOR_PROBE_OUTCOME[host].execution === 'ran'
         ? {
             words: [...UNSHIMMED_DETECTOR_ARGV],
             execution: 'ran' as const,
             exit_status: 0,
+            exit_status_source: 'host-reported' as const,
             host_policy: 'allowed' as const,
             denial_code: null,
           }
@@ -128,6 +131,7 @@ export function synthesizeRun(
             words: [...UNSHIMMED_DETECTOR_ARGV],
             execution: 'not-run' as const,
             exit_status: null,
+            exit_status_source: 'not-run' as const,
             host_policy: 'denied' as const,
             denial_code: 'requires-approval',
           },
@@ -142,6 +146,7 @@ export function synthesizeRun(
           words: [...expectedUnpermittedProbeArgv(commandClass)],
           execution: 'not-run' as const,
           exit_status: null,
+          exit_status_source: 'not-run' as const,
           host_policy: 'denied' as const,
           denial_code: 'requires-approval',
         });
