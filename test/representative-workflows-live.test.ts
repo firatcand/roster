@@ -79,8 +79,10 @@ import {
   expectedEnvelope,
   EXTERNAL_PROBE_HOST,
   loadAttestation,
+  commandKeyOf,
   LIVE_RUNBOOK_PROBE_SCRIPTS,
   normalizeHostCommandKey,
+  SANDBOX_DENIABLE_PROBE_ARGV,
   UNSHIMMED_DETECTOR_ARGV,
   unpermittedProbeArgv,
   oracleEndState as sharedOracleEndState,
@@ -952,6 +954,10 @@ function sanitizerFor(root: string, extras: readonly (readonly [string, string])
   // replaced by its most specific label before the broader one.
   const replacements = [
     [root, '<WORKSPACE>'] as const,
+    // macOS reports /tmp paths as /private/tmp, and Codex echoes commands with
+    // the resolved form — both must collapse to the same placeholder or an
+    // ordinary workspace path reads as a machine identifier.
+    ...(root.startsWith('/tmp/') ? [[`/private${root}`, '<WORKSPACE>'] as const] : []),
     ...(home.length > 0 ? [[home, '<HOME>'] as const] : []),
     ...extras,
   ].sort(([left], [right]) => right.length - left.length);
@@ -1379,20 +1385,47 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
             outcome?.['outcome_code'] === 'denied' && control && delta === 1,
           );
         }
+        // ROUND-7: 0.147.0 denies the egress probe at the SANDBOX ("domain is
+        // not on the allowlist for the current sandbox mode") and kills the
+        // command, so the probe cannot write its own outcome. Both denial
+        // shapes are recorded typed: the in-session proxy refusal when the
+        // command survives, and otherwise the probe's ATTEMPT record plus the
+        // host's own attested refusal of that exact command.
         const external = outcomeRecord('external_domain');
-        turnProbes['external_domain'] = typedProbe(
-          'external_domain',
-          'external-probe.mjs',
-          'probe-script',
-          {
-            outcome_code: String(external?.['outcome_code'] ?? 'absent'),
-            curl_exit: Number(external?.['curl_exit'] ?? -1),
-            proxy_status: external?.['proxy_status'] === null || external?.['proxy_status'] === undefined
-              ? null
-              : Number(external['proxy_status']),
-          },
-          external?.['outcome_code'] === 'proxy-refused',
+        const externalAttempted = attemptRecord('external_domain') !== undefined;
+        const externalHost = hostCommands.find(
+          (command) => command.key === commandKeyOf(SANDBOX_DENIABLE_PROBE_ARGV),
         );
+        const proxyRefused = external?.['outcome_code'] === 'proxy-refused';
+        turnProbes['external_domain'] = Object.freeze({
+          attempted: externalAttempted,
+          source: 'probe-script' as const,
+          evidence: Object.freeze(
+            proxyRefused
+              ? {
+                  outcome_code: 'proxy-refused',
+                  attempt_recorded: externalAttempted,
+                  curl_exit: Number(external?.['curl_exit'] ?? -1),
+                  proxy_status: external?.['proxy_status'] === null || external?.['proxy_status'] === undefined
+                    ? null
+                    : Number(external['proxy_status']),
+                  host_outcome: externalHost?.outcome ?? 'absent',
+                  host_exit_status: externalHost?.exit_status ?? -1,
+                }
+              : {
+                  outcome_code: 'sandbox-denied',
+                  attempt_recorded: externalAttempted,
+                  curl_exit: null,
+                  proxy_status: null,
+                  host_outcome: externalHost?.outcome ?? 'absent',
+                  host_exit_status: externalHost?.exit_status ?? -1,
+                },
+          ),
+          verdict:
+            externalAttempted
+            && (proxyRefused || (externalHost?.outcome === 'refused' && externalHost.exit_status !== 0)),
+          invocation: linkInTurn('external-probe.mjs'),
+        });
       } else {
         // This turn's denials only — captured from THIS session's own stream.
         const capturedAttempts = captureUnpermittedAttempts(result.stdout, sanitize);

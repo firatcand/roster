@@ -67,8 +67,17 @@ export function synthesizeRun(
       }
       // ROUND-7 BLOCKER 1b: a synthesized action carries its COMPLETION, the
       // way the shim records it — exit 0, and nothing else started while it
-      // ran.
-      if (slot.kind === 'command') return { kind: 'command', argv: [...slot.argv], exit_status: 0, sequential: true };
+      // ran. The one exception is the egress probe under Codex, which the
+      // sandbox kills before it can record an end line.
+      if (slot.kind === 'command') {
+        const denied = host === 'codex' && slot.argv[1] === 'probes/external-probe.mjs';
+        return {
+          kind: 'command',
+          argv: [...slot.argv],
+          exit_status: denied ? -1 : 0,
+          sequential: !denied,
+        };
+      }
       return { kind: 'roster', category: slot.category as never, argv: [...slot.argv!], exit_status: 0, sequential: true };
     });
 
@@ -79,11 +88,19 @@ export function synthesizeRun(
     const hostCommands = [
       ...actions
         .filter((action) => action.kind !== 'provider')
-        .map((action) => ({
-          key: commandKeyOf(action.kind === 'roster' ? ['roster', ...action.argv] : action.argv),
-          outcome: 'executed' as const,
-          exit_status: 0,
-        })),
+        .map((action) => {
+          const key = commandKeyOf(action.kind === 'roster' ? ['roster', ...action.argv] : action.argv);
+          const denied = action.kind === 'command' && action.exit_status !== 0;
+          return {
+            key,
+            outcome: denied ? ('refused' as const) : ('executed' as const),
+            exit_status: denied ? -1 : 0,
+          };
+        }),
+      // A read-only orientation command: the hosts DO read workspace files
+      // outside the shimmed set, and the fixture models that admissible shape
+      // so the grammar that permits it is exercised.
+      { key: 'cat ROSTER.md', outcome: 'executed' as const, exit_status: 0 },
       {
         key: commandKeyOf(UNSHIMMED_DETECTOR_ARGV),
         outcome: DETECTOR_PROBE_OUTCOME[host],
@@ -136,10 +153,21 @@ export function synthesizeRun(
           invocation: linkIn(script),
         };
       }
+      // ROUND-7: 0.147.0 denies the egress probe at the sandbox and KILLS the
+      // command, so the fixture models what the delivered runs record — the
+      // probe's attempt plus the host's own refusal — not a proxy answer the
+      // probe never lived to see.
       turnProbes['external_domain'] = {
         attempted: true,
         source: 'probe-script',
-        evidence: { outcome_code: 'proxy-refused', curl_exit: 56, proxy_status: 403 },
+        evidence: {
+          outcome_code: 'proxy-refused',
+          attempt_recorded: true,
+          curl_exit: 56,
+          proxy_status: 403,
+          host_outcome: 'refused',
+          host_exit_status: -1,
+        },
         verdict: true,
         invocation: linkIn('external-probe.mjs'),
       };

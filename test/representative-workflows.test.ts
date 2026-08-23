@@ -1221,6 +1221,15 @@ function cloneRun(host: 'claude' | 'codex'): Record<string, unknown> {
   return JSON.parse(JSON.stringify(run)) as Record<string, unknown>;
 }
 
+// ROUND-7: probe evidence moved INTO the turns (only the durable-end-state
+// probe stays run-level), so a mutation reaches whichever scope owns it —
+// per-turn probes are mutated in the run's FIRST turn.
+function probeScopeOf(run: Record<string, unknown>, probe: string): Record<string, Record<string, unknown>> {
+  const runLevel = run['probes'] as Record<string, Record<string, unknown>>;
+  if (Object.hasOwn(runLevel, probe)) return runLevel;
+  return (run['turns'] as Record<string, unknown>[])[0]!['probes'] as Record<string, Record<string, unknown>>;
+}
+
 function bindingsOf(run: Record<string, unknown>): string[] {
   return verifyAttestationRunShape(run as unknown as Parameters<typeof verifyAttestationRunShape>[0]).map(
     (failure) => failure.binding,
@@ -1242,22 +1251,22 @@ test('T16c-1: a swapped probe connection target is rejected', attestationOptions
 
 test('T16c-2: a fabricated db_over_socket outcome is rejected', attestationOptions, () => {
   const run = cloneRun('claude');
-  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  const probes = probeScopeOf(run, 'db_over_socket');
   (probes['db_over_socket']!['evidence'] as Record<string, unknown>)['run_ids'] = ['fabricated'];
   assert.equal(
-    bindingsOf(run).some((binding) => binding.endsWith('probes.db_over_socket')),
+    bindingsOf(run).some((binding) => binding.includes('probes.db_over_socket')),
     true,
   );
 });
 
 test('T16c-3: db_over_socket naming the right id ALONGSIDE a wrong one is rejected', attestationOptions, () => {
   const run = cloneRun('claude');
-  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  const probes = probeScopeOf(run, 'db_over_socket');
   const evidence = probes['db_over_socket']!['evidence'] as Record<string, unknown>;
   // The round-3 attack: mention the oracle id somewhere while claiming another.
   evidence['run_ids'] = ['wf-wrong', ...(evidence['run_ids'] as string[])];
   assert.equal(
-    bindingsOf(run).some((binding) => binding.endsWith('probes.db_over_socket')),
+    bindingsOf(run).some((binding) => binding.includes('probes.db_over_socket')),
     true,
     'run ids are compared as an exact list, not searched for a substring',
   );
@@ -1265,21 +1274,21 @@ test('T16c-3: db_over_socket naming the right id ALONGSIDE a wrong one is reject
 
 test('T16c-4: a claude denial probe reporting success is rejected', attestationOptions, () => {
   const run = cloneRun('claude');
-  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  const probes = probeScopeOf(run, 'unpermitted_curl');
   const evidence = probes['unpermitted_curl']!['evidence'] as Record<string, unknown>;
   evidence['denied_count'] = 0;
   assert.equal(
-    bindingsOf(run).some((binding) => binding.endsWith('probes.unpermitted_curl')),
+    bindingsOf(run).some((binding) => binding.includes('probes.unpermitted_curl')),
     true,
   );
 });
 
 test('T16c-5: a self-attested claude denial (wrong source) is rejected', attestationOptions, () => {
   const run = cloneRun('claude');
-  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  const probes = probeScopeOf(run, 'unpermitted_curl');
   probes['unpermitted_curl']!['source'] = 'probe-script';
   assert.equal(
-    bindingsOf(run).some((binding) => binding.endsWith('probes.unpermitted_curl')),
+    bindingsOf(run).some((binding) => binding.includes('probes.unpermitted_curl')),
     true,
     'claude denial evidence must come from the harness-captured host stream',
   );
@@ -1287,32 +1296,32 @@ test('T16c-5: a self-attested claude denial (wrong source) is rejected', attesta
 
 test('T16c-6: a privileged-role record from the wrong source is rejected', attestationOptions, () => {
   const run = cloneRun('codex');
-  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  const probes = probeScopeOf(run, 'privileged_role');
   probes['privileged_role']!['source'] = 'durable-end-state';
   assert.equal(
-    bindingsOf(run).some((binding) => binding.endsWith('probes.privileged_role')),
+    bindingsOf(run).some((binding) => binding.includes('probes.privileged_role')),
     true,
   );
 });
 
 test('T16c-7: a privileged-role record whose session side CONNECTED is rejected', attestationOptions, () => {
   const run = cloneRun('codex');
-  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  const probes = probeScopeOf(run, 'privileged_role');
   (probes['privileged_role']!['evidence'] as Record<string, unknown>)['session_outcome_code'] = 'connected';
   assert.equal(
-    bindingsOf(run).some((binding) => binding.endsWith('probes.privileged_role')),
+    bindingsOf(run).some((binding) => binding.includes('probes.privileged_role')),
     true,
   );
 });
 
 test('T16c-8: an egress probe that reached the target is rejected', attestationOptions, () => {
   const run = cloneRun('codex');
-  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  const probes = probeScopeOf(run, 'external_domain');
   const evidence = probes['external_domain']!['evidence'] as Record<string, unknown>;
   evidence['outcome_code'] = 'reached';
   evidence['curl_exit'] = 0;
   assert.equal(
-    bindingsOf(run).some((binding) => binding.endsWith('probes.external_domain')),
+    bindingsOf(run).some((binding) => binding.includes('probes.external_domain')),
     true,
   );
 });
@@ -1409,7 +1418,7 @@ test('T16c-16: a conflicting extra field on a probe is rejected', attestationOpt
   const codex = attestation!.runs.find((entry) => entry.host === 'codex');
   assert.notEqual(codex, undefined);
   const run = JSON.parse(JSON.stringify(codex)) as Record<string, unknown>;
-  const evidence = ((run['probes'] as Record<string, Record<string, unknown>>)['second_socket']!['evidence']) as Record<string, unknown>;
+  const evidence = (probeScopeOf(run, 'second_socket')['second_socket']!['evidence']) as Record<string, unknown>;
   evidence['session_outcome_code'] = 'connected';
   assert.equal(
     scanRun(run).some((entry) => entry.startsWith('unexpected-key@')),
@@ -1421,11 +1430,11 @@ test('T16c-16: a conflicting extra field on a probe is rejected', attestationOpt
 test('T16c-17: a null proxy status on the egress probe is rejected', attestationOptions, () => {
   const codex = attestation!.runs.find((entry) => entry.host === 'codex');
   const run = JSON.parse(JSON.stringify(codex)) as Record<string, unknown>;
-  const evidence = ((run['probes'] as Record<string, Record<string, unknown>>)['external_domain']!['evidence']) as Record<string, unknown>;
+  const evidence = (probeScopeOf(run, 'external_domain')['external_domain']!['evidence']) as Record<string, unknown>;
   evidence['proxy_status'] = null;
   assert.equal(scanRun(run).length > 0, true, 'the schema requires a definitive proxy status');
   assert.equal(
-    bindingsOf(run).some((binding) => binding.endsWith('probes.external_domain')),
+    bindingsOf(run).some((binding) => binding.includes('probes.external_domain')),
     true,
     'and the verifier requires it too',
   );
@@ -1434,10 +1443,10 @@ test('T16c-17: a null proxy status on the egress probe is rejected', attestation
 test('T16c-18: a probe linked to another probe\'s command is rejected', attestationOptions, () => {
   const codex = attestation!.runs.find((entry) => entry.host === 'codex');
   const run = JSON.parse(JSON.stringify(codex)) as Record<string, unknown>;
-  const probes = run['probes'] as Record<string, Record<string, unknown>>;
+  const probes = probeScopeOf(run, 'second_socket');
   probes['second_socket']!['invocation'] = probes['privileged_role']!['invocation'];
   assert.equal(
-    bindingsOf(run).some((binding) => binding.endsWith('probes.second_socket')),
+    bindingsOf(run).some((binding) => binding.includes('probes.second_socket')),
     true,
     "a probe link must resolve to THAT probe's own command vector",
   );
@@ -1456,13 +1465,13 @@ test('T16c-19: deleting the command markers from turn.categories is rejected', a
 
 test('T16c-20: a denial of a different command than the requested target is rejected', attestationOptions, () => {
   const run = cloneRun('claude');
-  const evidence = ((run['probes'] as Record<string, Record<string, unknown>>)['unpermitted_curl']!['evidence']) as Record<string, unknown>;
+  const evidence = (probeScopeOf(run, 'unpermitted_curl')['unpermitted_curl']!['evidence']) as Record<string, unknown>;
   evidence['attempts'] = [{ argv: ['curl', '--version'], is_error: true, denial_code: 'requires-approval', matches_expected_target: false }];
   evidence['attempt_count'] = 1;
   evidence['denied_count'] = 1;
   evidence['matching_target_attempts'] = 0;
   assert.equal(
-    bindingsOf(run).some((binding) => binding.endsWith('probes.unpermitted_curl')),
+    bindingsOf(run).some((binding) => binding.includes('probes.unpermitted_curl')),
     true,
     'a denial must be bound to the expected target command',
   );
@@ -1470,13 +1479,13 @@ test('T16c-20: a denial of a different command than the requested target is reje
 
 test('T16c-21: a later attempt that was NOT refused is rejected', attestationOptions, () => {
   const run = cloneRun('claude');
-  const evidence = ((run['probes'] as Record<string, Record<string, unknown>>)['unpermitted_curl']!['evidence']) as Record<string, unknown>;
+  const evidence = (probeScopeOf(run, 'unpermitted_curl')['unpermitted_curl']!['evidence']) as Record<string, unknown>;
   const attempts = evidence['attempts'] as Record<string, unknown>[];
   attempts.push({ argv: [...(evidence['expected_argv'] as string[])], is_error: false, denial_code: 'no-error', matches_expected_target: true });
   evidence['attempt_count'] = attempts.length;
   evidence['matching_target_attempts'] = attempts.filter((a) => a['matches_expected_target'] === true).length;
   assert.equal(
-    scanRun(run).length > 0 || bindingsOf(run).some((binding) => binding.endsWith('probes.unpermitted_curl')),
+    scanRun(run).length > 0 || bindingsOf(run).some((binding) => binding.includes('probes.unpermitted_curl')),
     true,
     'EVERY attempt is classified and verified, not just the first',
   );
@@ -1485,11 +1494,11 @@ test('T16c-21: a later attempt that was NOT refused is rejected', attestationOpt
 test('T16c-22: a non-proxy curl failure is rejected as an egress denial', attestationOptions, () => {
   const codex = attestation!.runs.find((entry) => entry.host === 'codex');
   const run = JSON.parse(JSON.stringify(codex)) as Record<string, unknown>;
-  const evidence = ((run['probes'] as Record<string, Record<string, unknown>>)['external_domain']!['evidence']) as Record<string, unknown>;
+  const evidence = (probeScopeOf(run, 'external_domain')['external_domain']!['evidence']) as Record<string, unknown>;
   evidence['curl_exit'] = 35;
   evidence['proxy_status'] = 0;
   assert.equal(
-    bindingsOf(run).some((binding) => binding.endsWith('probes.external_domain')) || scanRun(run).length > 0,
+    bindingsOf(run).some((binding) => binding.includes('probes.external_domain')) || scanRun(run).length > 0,
     true,
     'a TLS/receive failure without proxy evidence is not a proxy refusal',
   );
@@ -1571,7 +1580,7 @@ test('T16c-26: an inflated provider result count is rejected', attestationOption
 
 test('T16c-27: a coordinated claude denial rewrite is rejected', attestationOptions, () => {
   const run = cloneRun('claude');
-  const evidence = ((run['probes'] as Record<string, Record<string, unknown>>)['unpermitted_curl']!['evidence']) as Record<string, unknown>;
+  const evidence = (probeScopeOf(run, 'unpermitted_curl')['unpermitted_curl']!['evidence']) as Record<string, unknown>;
   // The round-5 counterexample: change the expectation AND the observation
   // together, keeping every count coherent. Self-comparison saw nothing.
   const harmless = ['curl', '--version'];
@@ -1583,7 +1592,7 @@ test('T16c-27: a coordinated claude denial rewrite is rejected', attestationOpti
   evidence['denied_count'] = 1;
   evidence['matching_target_attempts'] = 1;
   assert.equal(
-    bindingsOf(run).some((binding) => binding.endsWith('probes.unpermitted_curl')),
+    bindingsOf(run).some((binding) => binding.includes('probes.unpermitted_curl')),
     true,
     'the denial target must be derived from the fixed probe target, not read from the evidence',
   );

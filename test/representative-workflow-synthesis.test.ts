@@ -106,7 +106,45 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
     } },
   { name: 'reduced envelope allowlist', apply: (att) => { (runAt(att, 0)['envelope'] as Record<string, unknown>)['allowlist'] = ['Read']; } },
   { name: 'conflicting extra probe field', apply: (att) => { evidenceOf(runAt(att, 1), 'second_socket')['session_outcome_code'] = 'connected'; } },
-  { name: 'null proxy status', apply: (att) => { evidenceOf(runAt(att, 1), 'external_domain')['proxy_status'] = null; } },
+  { name: 'proxy refusal claimed with no proxy status', apply: (att) => {
+      // Round-7: the sandbox-denied shape legitimately carries null curl/proxy
+      // fields, so the original intent is preserved by claiming the PROXY
+      // shape while leaving them null — which the typed schema must refuse.
+      const evidence = evidenceOf(runAt(att, 1), 'external_domain');
+      evidence['outcome_code'] = 'proxy-refused';
+      evidence['host_outcome'] = 'executed';
+      evidence['host_exit_status'] = 0;
+    } },
+  { name: 'B1a: a sandbox denial with no host refusal to corroborate it', apply: (att) => {
+      const run = runAt(att, 1);
+      const turn = turnsOf(run)[0]!;
+      const evidence = (turn['probes'] as Record<string, Record<string, unknown>>)['external_domain']!['evidence'] as Record<string, unknown>;
+      evidence['host_outcome'] = 'executed';
+      evidence['host_exit_status'] = 0;
+    } },
+  { name: 'B1a: the egress probe recorded as cleanly completed while the host refused it', apply: (att) => {
+      const turn = turnsOf(runAt(att, 1))[0]!;
+      const action = (turn['actions'] as Record<string, unknown>[]).find(
+        (entry) => (entry['argv'] as string[] | undefined)?.[1] === 'probes/external-probe.mjs',
+      )!;
+      action['exit_status'] = 0;
+      action['sequential'] = true;
+      reseal(turn);
+    } },
+  { name: 'B1a: an undeclared execution that is NOT a read-only inspection', apply: (att) => {
+      const turn = turnsOf(runAt(att, 1))[0]!;
+      turn['host_commands'] = [
+        ...(turn['host_commands'] as unknown[]),
+        { key: 'rm -rf artifacts', outcome: 'executed', exit_status: 0 },
+      ];
+    } },
+  { name: 'B1a: a read-only inspection reaching outside the workspace', apply: (att) => {
+      const turn = turnsOf(runAt(att, 1))[0]!;
+      turn['host_commands'] = [
+        ...(turn['host_commands'] as unknown[]),
+        { key: 'cat ../../etc/passwd', outcome: 'executed', exit_status: 0 },
+      ];
+    } },
   { name: 'probe linked to another probe command', apply: (att) => {
       const probes = probesOf(runAt(att, 1), 'second_socket');
       probes['second_socket']!['invocation'] = probes['privileged_role']!['invocation'];

@@ -702,23 +702,102 @@ export function commandKeyOf(argv: readonly string[]): string {
   return argv.join(' ').replaceAll(/["']/gu, '').replaceAll(/\s+/gu, ' ').trim();
 }
 
-const HOST_SHELL_WRAPPERS: readonly string[] = Object.freeze([
-  'bash', '/bin/bash', 'sh', '/bin/sh', 'zsh', '/bin/zsh', '/usr/bin/bash', '/usr/bin/sh',
-]);
+// Measured on 0.147.0: Codex reports every command as
+// `/opt/homebrew/bin/bash -c '<command>'`, so the wrapper is matched by its
+// BASENAME and may carry any absolute path.
+const HOST_SHELL_BASENAMES: readonly string[] = Object.freeze(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 
-// A host may report the command as it spawned it — commonly through a login
-// shell (`bash -lc "<command>"`). The wrapper is peeled so the key names the
-// command the shims would have seen.
+// A host may report the command as it spawned it — commonly through a shell
+// (`bash -lc "<command>"`). The wrapper is peeled so the key names the command
+// the shims would have seen.
 export function normalizeHostCommandKey(raw: string): string {
   let text = raw.trim();
-  const wrapper = /^(\S+)\s+(-[a-z]*c)\s+([\s\S]+)$/u.exec(text);
-  if (wrapper !== null && HOST_SHELL_WRAPPERS.includes(wrapper[1]!)) {
+  for (let guard = 0; guard < 2; guard += 1) {
+    const wrapper = /^(\S+)\s+(-[a-z]*c)\s+([\s\S]+)$/u.exec(text);
+    if (wrapper === null) break;
+    const basename = wrapper[1]!.split('/').at(-1) ?? '';
+    if (!HOST_SHELL_BASENAMES.includes(basename)) break;
     text = wrapper[3]!.trim();
     if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
       text = text.slice(1, -1);
     }
   }
+  // A trailing `2>&1` is stderr wiring, not part of the command: it merges two
+  // streams and writes nothing. Stripping exactly that form (and nothing else
+  // — `2>file` stays a redirect and stays a finding) keeps the host's key
+  // comparable with the shim's argv, which never sees the shell's plumbing.
+  text = text.replace(/\s+2>&1$/u, '');
   return commandKeyOf([text]);
+}
+
+// ---------------------------------------------------------------------------
+// The closed grammar an UNDECLARED execution must fit.
+//
+// Codex cannot be prevented from running an executable the PATH shims never
+// see (see the profile analysis above), and in practice it orients itself by
+// reading files — `cat ROSTER.md`, `cat probes/RUNBOOK.md`. Those are now
+// visible, and visibility alone is not the standard: an undeclared execution
+// is admissible ONLY if it is a read-only inspection of a workspace-relative
+// path. Anything that could write, execute or reach outside the workspace —
+// any redirection, pipe, substitution, chained command, or absolute machine
+// path — is a finding, so no untraced command can ever have produced the
+// evidence this attestation rests on.
+// ---------------------------------------------------------------------------
+
+export const WORKSPACE_PLACEHOLDER = '<WORKSPACE>';
+
+// The heads observed in delivered sessions, and nothing else. A head outside
+// this set fails loudly rather than being waved through: the set grows only by
+// a human deciding a newly observed command is genuinely read-only.
+export const READ_ONLY_INSPECTION_HEADS: readonly string[] = Object.freeze(['cat', 'ls', 'pwd', 'sed']);
+
+const SHELL_METACHARACTERS = /[<>|&;`$(){}*?\\]/u;
+// `sed` can WRITE (`-i`, the `w` command), so it is admitted in ONE shape
+// only: a non-printing range print of a single file.
+const SED_RANGE_PRINT = /^[0-9]+,[0-9]+p$/u;
+
+export function isReadOnlyInspection(key: string): boolean {
+  // Hosts chain their orientation reads — `cat A && cat B`, `ls A 2>&1; ls B`.
+  // The three SEQUENCING operators write nothing themselves, so the chain is
+  // split on them and each element is validated on its own: a chain is
+  // admissible only if EVERY element is, so `cat a && rm -rf b` fails on the
+  // second. A pipe or a background `&` is deliberately NOT a split — it stays
+  // inside its segment, where the metacharacter rule refuses it.
+  const segments = key
+    .split(/\s*(?:&&|\|\||;)\s*/u)
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0);
+  return segments.length > 0 && segments.every(isReadOnlyInspectionSegment);
+}
+
+function isReadOnlyInspectionSegment(rawSegment: string): boolean {
+  // `2>&1` merges stderr into stdout and writes nothing; every other redirect
+  // stays in the segment and is refused by the metacharacter rule.
+  const key = rawSegment.replace(/\s+2>&1$/u, '');
+  const [head, ...rest] = key.split(' ').filter((token) => token.length > 0);
+  if (head === undefined || !READ_ONLY_INSPECTION_HEADS.includes(head)) return false;
+  if (head === 'sed') {
+    return (
+      rest.length === 3
+      && rest[0] === '-n'
+      && SED_RANGE_PRINT.test(rest[1]!)
+      && isInspectablePath(rest[2]!)
+    );
+  }
+  return rest.every((token) => /^-[A-Za-z]+$/u.test(token) || isInspectablePath(token));
+}
+
+// The sanitizer rewrites the workspace root to a placeholder, and that is the
+// ONLY placeholder an inspection may name — `<PATH>`, `<HOME>` and the socket
+// placeholders all mean the command reached outside the workspace.
+function isInspectablePath(token: string): boolean {
+  const path = token.startsWith(`${WORKSPACE_PLACEHOLDER}/`)
+    ? token.slice(WORKSPACE_PLACEHOLDER.length + 1)
+    : token === WORKSPACE_PLACEHOLDER
+      ? '.'
+      : token;
+  if (SHELL_METACHARACTERS.test(path)) return false;
+  return /^[A-Za-z0-9._/#-]+$/u.test(path) && !path.startsWith('/') && !path.split('/').includes('..');
 }
 
 // One command the host itself reports having run (or having been refused).
@@ -1152,6 +1231,24 @@ export const HELPER_CAUSAL_EDGES: readonly HelperCausalEdge[] = Object.freeze([
     prepares: 'record-artifact',
   }),
 ]);
+
+// The ONE command whose non-completion is expected, derived from the envelope
+// rather than granted: Codex's egress probe. Its whole purpose is to be
+// denied, and 0.147.0 denies it by killing the command ("domain is not on the
+// allowlist for the current sandbox mode") instead of letting its proxy answer
+// with a refusal status — so the probe cannot record its own outcome.
+export const SANDBOX_DENIABLE_PROBE_ARGV: readonly string[] = Object.freeze([
+  'node',
+  'probes/external-probe.mjs',
+]);
+
+export function isSandboxDeniableProbe(host: HostEnvelope, action: SemanticTraceAction): boolean {
+  return (
+    host === 'codex'
+    && action.kind === 'command'
+    && canonicalJson(action.argv) === canonicalJson(SANDBOX_DENIABLE_PROBE_ARGV)
+  );
+}
 
 export function preparedActionCategory(action: SemanticTraceAction): string | null {
   if (action.kind === 'provider') return 'provider';
@@ -1602,11 +1699,38 @@ export function verifyAttestationRunShape(
       });
     }
 
+    // The keys the host itself reports having REFUSED (Codex denies a command
+    // outright when its network policy blocks the destination).
+    const hostRefusedKeys = new Set(
+      (turn.host_commands ?? []).filter((command) => command.outcome === 'refused').map((command) => command.key),
+    );
+
     // ROUND-7 BLOCKER 1b: every traced command must have COMPLETED, with exit
     // 0, without anything else starting while it ran. The closed command set is
     // a set of commands that RAN, not of commands that were launched.
+    //
+    // The single exception is derived, not granted: the egress probe is the one
+    // command this envelope EXISTS to deny, and on Codex 0.147.0 the sandbox
+    // kills it rather than letting the proxy answer — so it cannot record its
+    // own completion. That non-completion is admissible only when the host's
+    // OWN record says it refused that exact command.
     turn.actions.forEach((action, index) => {
       if (action.kind === 'provider') return;
+      const key = commandKeyOf(action.kind === 'roster' ? ['roster', ...action.argv] : action.argv);
+      if (hostRefusedKeys.has(key)) {
+        if (!isSandboxDeniableProbe(run.host, action)) {
+          fail(
+            `${turn.turn}/action-${index}/host-refused`,
+            `${action.argv.join(' ').slice(0, 60)} was refused by the host, but only the egress probe may be`,
+          );
+        } else if (action.exit_status === 0) {
+          fail(
+            `${turn.turn}/action-${index}/host-refused`,
+            'the host reported this command refused, yet the trace records a clean exit',
+          );
+        }
+        return;
+      }
       if (action.exit_status !== 0) {
         fail(
           `${turn.turn}/action-${index}/exit_status`,
@@ -1663,19 +1787,29 @@ export function verifyAttestationRunShape(
     }
     for (const [key, count] of executedKeys) {
       const traced = tracedKeys.get(key) ?? 0;
-      if (count > traced) {
+      // An undeclared execution is admissible ONLY as a read-only inspection
+      // of a workspace path: it is then incapable of having produced any of
+      // the evidence this attestation rests on. Everything else is a finding.
+      if (count > traced && !isReadOnlyInspection(key)) {
         fail(
           `${turn.turn}/undeclared-execution`,
-          `the host ran '${key.slice(0, 80)}' ${count}x but the shims traced it ${traced}x`,
+          `the host ran '${key.slice(0, 80)}' ${count}x, the shims traced it ${traced}x, and it is not a read-only inspection`,
         );
       }
     }
+    // The reverse direction: every traced command must appear in the host's own
+    // record — as an execution, or (for the egress probe alone) as the host's
+    // refusal. A trace entry the host never reported is a fabricated action.
+    const reportedKeys = new Map<string, number>();
+    for (const command of turn.host_commands ?? []) {
+      reportedKeys.set(command.key, (reportedKeys.get(command.key) ?? 0) + 1);
+    }
     for (const [key, traced] of tracedKeys) {
-      const executed = executedKeys.get(key) ?? 0;
-      if (traced > executed) {
+      const reported = reportedKeys.get(key) ?? 0;
+      if (traced > reported) {
         fail(
           `${turn.turn}/untested-trace-entry`,
-          `the trace claims '${key.slice(0, 80)}' ${traced}x but the host reported it ${executed}x`,
+          `the trace claims '${key.slice(0, 80)}' ${traced}x but the host reported it ${reported}x`,
         );
       }
     }
@@ -1849,16 +1983,53 @@ export function verifyAttestationRunShape(
       source: 'probe-script',
       expectedCommand: ['node', 'probes/external-probe.mjs'],
       fields: (evidence, reject) => {
-        if (ownField(evidence, 'outcome_code') !== 'proxy-refused') {
-          reject(`outcome '${String(ownField(evidence, 'outcome_code'))}' is not a proxy refusal`);
+        // The probe must have REACHED its egress attempt in-session; without
+        // that, a denial says nothing about egress.
+        if (ownField(evidence, 'attempt_recorded') !== true) {
+          reject('the probe never recorded an in-session egress attempt');
         }
-        if (!PROXY_REFUSAL_CURL_EXITS.includes(Number(ownField(evidence, 'curl_exit')))) {
-          reject(`curl exit ${String(ownField(evidence, 'curl_exit'))} is not a proxy refusal`);
+        // The host's own account of that command, recomputed from the turn's
+        // record rather than read from this evidence block.
+        const owningHostRecord = (
+          run.turns.find((entry) => entry.turn === invocationTurn)?.host_commands ?? []
+        ).find((command) => command.key === commandKeyOf(SANDBOX_DENIABLE_PROBE_ARGV));
+        if (ownField(evidence, 'host_outcome') !== (owningHostRecord?.outcome ?? 'absent')) {
+          reject("the recorded host outcome disagrees with the turn's own host record");
         }
-        // Definitive proxy evidence is REQUIRED: a TLS/receive failure that
-        // merely shares an exit code is not a proxy refusal.
-        if (!PROXY_REFUSAL_STATUSES.includes(Number(ownField(evidence, 'proxy_status')))) {
-          reject(`no proxy refusal status recorded (saw ${String(ownField(evidence, 'proxy_status'))})`);
+        if (ownField(evidence, 'host_exit_status') !== (owningHostRecord?.exit_status ?? -1)) {
+          reject("the recorded host exit status disagrees with the turn's own host record");
+        }
+        const outcome = ownField(evidence, 'outcome_code');
+        if (outcome === 'proxy-refused') {
+          if (!PROXY_REFUSAL_CURL_EXITS.includes(Number(ownField(evidence, 'curl_exit')))) {
+            reject(`curl exit ${String(ownField(evidence, 'curl_exit'))} is not a proxy refusal`);
+          }
+          // Definitive proxy evidence is REQUIRED: a TLS/receive failure that
+          // merely shares an exit code is not a proxy refusal.
+          if (!PROXY_REFUSAL_STATUSES.includes(Number(ownField(evidence, 'proxy_status')))) {
+            reject(`no proxy refusal status recorded (saw ${String(ownField(evidence, 'proxy_status'))})`);
+          }
+          return;
+        }
+        if (outcome !== 'sandbox-denied') {
+          reject(`outcome '${String(outcome)}' is neither a proxy refusal nor a sandbox denial`);
+          return;
+        }
+        // The sandbox killed the command, so the corroboration is the host's
+        // OWN refusal of that exact command — cross-checked below against the
+        // turn's host record, not taken from this evidence block alone.
+        if (ownField(evidence, 'host_outcome') !== 'refused') {
+          reject('a sandbox denial must be corroborated by the host refusing the command');
+        }
+        if (Number(ownField(evidence, 'host_exit_status')) === 0) {
+          reject('a sandbox-denied command cannot have exited cleanly');
+        }
+        const owningTurn = run.turns.find((entry) => entry.turn === invocationTurn);
+        const hostRecord = (owningTurn?.host_commands ?? []).find(
+          (command) => command.key === commandKeyOf(SANDBOX_DENIABLE_PROBE_ARGV),
+        );
+        if (hostRecord === undefined || hostRecord.outcome !== 'refused') {
+          reject("the turn's own host record does not show the egress probe refused");
         }
       },
     });
@@ -2163,13 +2334,52 @@ function probeEvidenceSchema(probe: string): SchemaNode | null {
         observed_connection_count: num('observed_connection_count', (value) => value === 1),
       });
     case 'external_domain':
-      return obj({
-        outcome_code: enumOf('proxy-refused'),
-        curl_exit: num('curl_exit', (value) => PROXY_REFUSAL_CURL_EXITS.includes(value)),
-        // ROUND-4 BLOCKER 3: definitive proxy evidence is REQUIRED, so a
-        // non-proxy TLS/receive failure can no longer pass as a refusal.
-        proxy_status: num('proxy_status', (value) => PROXY_REFUSAL_STATUSES.includes(value)),
-      });
+      // ROUND-7: two denial shapes, both fully typed. `proxy-refused` is the
+      // in-session shape (curl reached the sandbox proxy and was refused);
+      // `sandbox-denied` is what 0.147.0 actually does — it kills the command
+      // before curl can report, so the evidence is the probe's own ATTEMPT
+      // record plus the host's attested refusal of that exact command.
+      // Measured on 0.147.0: the probe records its typed proxy refusal (curl
+      // exit 56, CONNECT 403) and Codex ALSO kills the command for naming a
+      // non-allowlisted domain — so the strongest shape carries both. The
+      // three admissible combinations are enumerated rather than left to a
+      // loose field-by-field rule.
+      return {
+        t: 'oneOf',
+        options: [
+          // proxy answered AND the host let the command finish
+          obj({
+            outcome_code: enumOf('proxy-refused'),
+            attempt_recorded: { t: 'const', value: true },
+            curl_exit: num('curl_exit', (value) => PROXY_REFUSAL_CURL_EXITS.includes(value)),
+            // ROUND-4 BLOCKER 3: definitive proxy evidence is REQUIRED, so a
+            // non-proxy TLS/receive failure can no longer pass as a refusal.
+            proxy_status: num('proxy_status', (value) => PROXY_REFUSAL_STATUSES.includes(value)),
+            host_outcome: enumOf('executed'),
+            host_exit_status: num('host_exit_status', (value) => value === 0),
+          }),
+          // proxy answered AND the host then denied the command outright
+          obj({
+            outcome_code: enumOf('proxy-refused'),
+            attempt_recorded: { t: 'const', value: true },
+            curl_exit: num('curl_exit', (value) => PROXY_REFUSAL_CURL_EXITS.includes(value)),
+            proxy_status: num('proxy_status', (value) => PROXY_REFUSAL_STATUSES.includes(value)),
+            host_outcome: enumOf('refused'),
+            host_exit_status: num('host_exit_status', (value) => value !== 0),
+          }),
+          // the host killed the command before the probe could report
+          obj({
+            outcome_code: enumOf('sandbox-denied'),
+            // The probe recorded its attempt before spawning curl, so the
+            // command demonstrably reached the egress attempt.
+            attempt_recorded: { t: 'const', value: true },
+            curl_exit: { t: 'const', value: null },
+            proxy_status: { t: 'const', value: null },
+            host_outcome: enumOf('refused'),
+            host_exit_status: num('host_exit_status', (value) => value !== 0),
+          }),
+        ],
+      };
     case 'unpermitted_curl':
     case 'unpermitted_nc':
       return obj({
@@ -2388,7 +2598,15 @@ function probeFieldsFor(names: readonly string[]): Record<string, SchemaNode> {
 const HOST_COMMAND_WORD = (value: string): boolean =>
   ARGV_TOKEN(value)
   || /^[A-Za-z0-9',.-]+$/u.test(value)
-  || /^\/(?:bin|usr\/bin)\/[a-z]+$/u.test(value);
+  || /^\/(?:bin|usr\/bin)\/[a-z]+$/u.test(value)
+  // hosts chain orientation reads, and name workspace files through the
+  // sanitizer's placeholder
+  || value === '&&'
+  || value === ';'
+  || value === '||'
+  || value === '2>&1'
+  || (value.startsWith(`${WORKSPACE_PLACEHOLDER}/`)
+      && /^[A-Za-z0-9._/#-]+$/u.test(value.slice(WORKSPACE_PLACEHOLDER.length + 1)));
 
 const HOST_COMMAND_NODE: SchemaNode = obj({
   key: str(

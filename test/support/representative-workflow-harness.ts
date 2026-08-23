@@ -1016,6 +1016,13 @@ export const REPRESENTATIVE_WORKFLOW_LINT_TABLES = Object.freeze({
     /^\/runs\/\d+\/turns\/\d+\/trace_sha256$/u,
     /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/argv\/\d+$/u,
   ]),
+  // ROUND-7: the host's own command record names the same commands the trace
+  // does, so the same content-derived identities (request hash, cited
+  // source-version ids) appear INSIDE its command line. One declared position,
+  // and only the unexpected-digest check is narrowed there.
+  digestBearingPointers: Object.freeze([
+    /^\/runs\/\d+\/turns\/\d+\/host_commands\/\d+\/key$/u,
+  ]),
   commitPointers: Object.freeze([/^\/git\/commit$/u]),
   schemaVocabulary: new Set<string>(),
   workspaceAllowlist: Object.freeze(['context-gold-workspace']),
