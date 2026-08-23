@@ -10,7 +10,7 @@
  ],
  "bindings": {
   "fixture_tree_sha256": "sha256:b7787cd7956790b6a1f0cf9e2274230e081eef4ec449813aee8fc28adcc96e33",
-  "support_closure_sha256": "sha256:e28f79abb6b6183aa43015f7d724f1af27edd4159d28f447bc9a4d7f205793b3",
+  "support_closure_sha256": "sha256:05f540767a35f364b94ef3569bb7f7c04fe11c151f5ec7926722092ab7e7bd90",
   "schema_tree_sha256": "sha256:623944a7f08b1d3bff13951ac2a2181fccf375cf6ecc5e5d0de11b0147b98462",
   "roster_binary_sha256": "sha256:2bced90c5eb6f17f3f8a59bdb9598229cbcb10365380dc1f6405af225aed8497",
   "roster_version": "1.8.1",

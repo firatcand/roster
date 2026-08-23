@@ -1,18 +1,19 @@
 {
  "schema_version": 1,
  "kind": "representative_workflow_manifest",
- "generated_at": "2026-08-23T12:46:32.242Z",
+ "generated_at": "2026-08-23T14:22:09.208Z",
  "authoritative": true,
  "git": {
-  "commit": "d3277977cfd8cae5d12a2f1af8168737f7eef84c",
+  "commit": "5e89c36f7692d24cb33bf0d117c49ed1fe0ab5c6",
   "dirty": false
  },
- "fixture_tree_sha256": "sha256:69ff9f7975afdb14df3fb0e1f0947208e0761dec280fce98d03a751468d38f14",
+ "fixture_tree_sha256": "sha256:b7787cd7956790b6a1f0cf9e2274230e081eef4ec449813aee8fc28adcc96e33",
  "harness_digests": {
-  "test/support/representative-workflow-harness.ts": "sha256:42ba8ceb05b9c77b993cf2929415dc1a43fa2e45c91cfc032ef09e2edf6f44bd",
-  "test/representative-workflows.test.ts": "sha256:94819e8fd230eb99561687576c2f2dcfe53b6f87190fd801e86798d6638879b8",
-  "scripts/representative-workflow-report.ts": "sha256:02c277a5bd48b322353cb8470754cf4ed4eb5c9a4c364ea6c8051ba3ba1c9d13"
+  "test/support/representative-workflow-harness.ts": "sha256:e628aa1ea73fe2d95c05af8eb55b1c8df066e2e35e6a586af1b9531b81a86086",
+  "test/representative-workflows.test.ts": "sha256:df4bf8a1f56fe998a117b2fb02f3decbaf4277d4827351b8deea57e9fe473d07",
+  "scripts/representative-workflow-report.ts": "sha256:bd8bd2a2dda9f7ab3382d118610c4329f9d18c4653d22d5242772b2a6de365df"
  },
+ "harness_closure_sha256": "sha256:ccf584b32a6b0bcaa4bd845c38bb49dc31848f5aca458a11cf44f1d79b6cb52c",
  "oracle_digests": {
   "workflow-a.json": "sha256:59c93dcb0499ae93b71d9fec2244056ae1fcfd88c89df60f0b72f6c154352732",
   "workflow-b.json": "sha256:650906b2e87a0b87c2173c2402d39d013483ffa86c5f19d76e79cf7db89ec99d"
@@ -268,6 +269,6 @@
   }
  ],
  "timings": {
-  "wall_clock_ms": 47645
+  "wall_clock_ms": 47586
  }
 }
