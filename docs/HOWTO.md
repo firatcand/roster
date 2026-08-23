@@ -400,18 +400,18 @@ The **runtime** role (`ROSTER_BRAIN_URL`) is what agents use day-to-day — it c
 
 ```bash
 infisical run --env dev --path /<brain-secrets-path> -- \
-  roster brain ingest --manifest-file ./ingest/acme-brief.json --bytes-file ./ingest/acme-brief.md --json
+  roster brain ingest --manifest-file ingest/acme-brief.json --bytes-file ingest/acme-brief.md --json
 ```
 
-The manifest is one bounded JSON object shaped like the source-ingest contract minus `bytes`; `--bytes-file` may be omitted **only** when `source.kind` is `workspace-file`, in which case the bytes are read from `source.workspacePath`. A `structured-record` ingest therefore always passes `--bytes-file`, and both paths are workspace-relative. The output carries content-addressed identities only — never the manifest, the bytes, or an object key.
+The manifest is one bounded JSON object shaped like the source-ingest contract minus `bytes`; `--bytes-file` may be omitted **only** when `source.kind` is `workspace-file`, in which case the bytes are read from `source.workspacePath`. A `structured-record` ingest therefore always passes `--bytes-file`. Both paths are workspace-relative and must be **canonical**: `ingest/acme-brief.json`, never `./ingest/…`, `ingest//…`, or an absolute path — a `.` or `..` component is refused with `PATH_ESCAPE` before anything is read. The output carries content-addressed identities only — never the manifest, the bytes, or an object key.
 
 **Every semantic write cites a source version — the two-step.** `save`, `event`, and `merge` no longer insert into the brain directly: the runtime role holds no INSERT on `brain.entities`, `brain.facts`, `brain.events`, or `brain.entity_merges` and reaches them only through admin-owned brokers that demand an immutable `structured-record` citation.
 
 ```bash
 # Step 1 (admin path): mint the citation.
 SOURCE_VERSION=$(infisical run --env dev --path /<brain-secrets-path> -- \
-  roster brain ingest --manifest-file ./ingest/acme-brief.json \
-  --bytes-file ./ingest/acme-brief.record.json --json \
+  roster brain ingest --manifest-file ingest/acme-brief.json \
+  --bytes-file ingest/acme-brief.record.json --json \
   | jq -r '.ingest.source_version_id')
 
 # Step 2 (runtime path): every write derived from that material cites it.

@@ -8,6 +8,8 @@ import { duplicateMergeHint, redactBrainProviderFailure } from '../src/commands/
 import { ConditionalWriteUnsupported } from '../src/lib/brain/s3.ts';
 import { RosterError } from '../src/lib/errors.ts';
 import { parseBrainArgs } from '../src/lib/brain-args.ts';
+import { normalizeSourceIngest, type SourceIngestInput } from '../src/lib/brain/source-contracts.ts';
+import { normalizeWorkspaceRelativePath } from '../src/lib/workspace-layout.ts';
 
 const BIN = resolve(process.cwd(), 'bin/roster.js');
 const PROJECT_ROOT = process.cwd();
@@ -342,6 +344,39 @@ test('the linted guidance corpus is derived from package.json#files', () => {
   }
 });
 
+// FIX 2's canary. `--manifest-file` / `--bytes-file` values are WORKSPACE-RELATIVE
+// and normalizeWorkspaceRelativePath (workspace-layout.ts) refuses any '.', '..',
+// empty or absolute component with PATH_ESCAPE — so the habitual './ingest/x.json'
+// a shell accepts is a path Roster never reads. The docs shipped exactly that.
+// Lint the whole guarded corpus rather than the two lines that were wrong: the
+// next doc to add an ingest example inherits the guard.
+test('every documented workspace-relative path is one the product would accept', () => {
+  const flags = ['--manifest-file', '--bytes-file'];
+  const offenders: string[] = [];
+  for (const relative of shippedGuidanceFiles()) {
+    const lines = readFileSync(join(PROJECT_ROOT, relative), 'utf8').split('\n');
+    lines.forEach((line, index) => {
+      for (const flag of flags) {
+        // The value is the next whitespace-delimited token. A placeholder
+        // (`<ws path>`, `ingest/<name>.json`) is documentation of the shape, not
+        // a path, so only concrete-looking values are normalized.
+        const match = new RegExp(`${flag}\\s+(\\S+)`, 'gu');
+        for (const found of line.matchAll(match)) {
+          const value = found[1]!.replace(/[`'"]/gu, '');
+          if (value.length === 0 || value.startsWith('<')) continue;
+          const concrete = value.replaceAll(/<[^>]+>/gu, 'placeholder');
+          try {
+            normalizeWorkspaceRelativePath(concrete);
+          } catch {
+            offenders.push(`${relative}:${index + 1} ${flag} ${value}`);
+          }
+        }
+      }
+    });
+  }
+  assert.deepEqual(offenders, [], `uncanonical workspace paths in shipped guidance:\n${offenders.join('\n')}`);
+});
+
 // #383 §6.5: `record --file` may not touch caller-supplied content until the
 // declaration and the runtime credential have both been accepted. A path that
 // does not exist proves it: if the file were read first the failure would be a
@@ -641,6 +676,15 @@ const CITATION_ARG = `sha256:${'ab12cd34'.repeat(8)}`;
 // omits --bytes-file is a command the executor refuses for every non
 // workspace-file origin. Lift the fenced example out of the doc, substitute its
 // placeholders, and require that it parses.
+//
+// Parsing alone was NOT enough, and this is the defect that proves it: the
+// example paired `trust: brain-structured` with `assurance: caller-asserted`,
+// which parseBrainArgs happily accepts as an opaque --manifest string and
+// normalizeSourceIngest then refuses. A doc example that the CLI accepts and the
+// contract rejects is still a broken instruction, so the canary now runs the
+// manifest through the SAME normalizer the executor uses. Every placeholder is
+// substituted with a value of the shape the doc says to supply, so the canary
+// tests the example's shape rather than a rewrite of it.
 test('the organizer ingest example is a command that actually parses', () => {
   const doc = readFileSync(join(PROJECT_ROOT, 'agents/brain-organizer.md'), 'utf8');
   // The organizer's fences are indented inside a numbered list, so the split is
@@ -655,9 +699,13 @@ test('the organizer ingest example is a command that actually parses', () => {
   const line = joined.split('\n').find((entry) => entry.includes('roster brain ingest'))!;
   const command = line.slice(line.indexOf('roster brain ingest')).split('|')[0]!.trim();
 
+  const workspaceId = 'acme-workspace';
   const concrete = command
     .replaceAll('<name>', 'acme-brief')
-    .replaceAll('<workspace-id>', 'acme-workspace');
+    .replaceAll('<workspace-id>', workspaceId)
+    .replaceAll('<host>', 'claude')
+    .replaceAll('<session-id>', 'session-01example');
+  assert.equal(/<[a-z-]+>/u.test(concrete), false, `every placeholder must be substituted: ${concrete}`);
   const tokens = shellSplit(concrete);
   assert.deepEqual(tokens.slice(0, 2), ['roster', 'brain']);
   const parsed = parseBrainArgs(tokens.slice(2));
@@ -668,12 +716,51 @@ test('the organizer ingest example is a command that actually parses', () => {
   assert.ok(parsed.bytesFile, 'a structured-record example must pass --bytes-file');
   const manifest = JSON.parse(parsed.manifest ?? '{}') as { source?: { kind?: string } };
   assert.equal(manifest.source?.kind, 'structured-record');
+
+  // The bytes are the one field --manifest never carries; the executor reads
+  // them from --bytes-file. Everything else comes from the doc verbatim.
+  const normalized = normalizeSourceIngest(workspaceId, {
+    ...(manifest as Omit<SourceIngestInput, 'bytes'>),
+    bytes: Buffer.from('{"stableKey":"acme-brief"}', 'utf8'),
+  });
+  assert.equal(normalized.trust, 'brain-structured');
+  assert.equal(normalized.source.kind, 'structured-record');
+  // brain-structured trust demands host or human evidence (source-contracts.ts):
+  // caller-asserted is what shipped, and what this pins against.
+  assert.equal(
+    normalized.actor.assurance === 'host-attested' || normalized.actor.assurance === 'human-confirmed',
+    true,
+    `brain-structured trust needs host or human evidence, got '${normalized.actor.assurance}'`,
+  );
+  // The workspace label is what scopes the citation to this Brain.
+  assert.deepEqual(normalized.labels.map((label) => label.workspace), [workspaceId]);
+
+  // Prove the canary can still FAIL: the exact pairing this fix removed must be
+  // refused by the same normalizer, so a future edit reintroducing it is caught.
+  assert.throws(
+    () => normalizeSourceIngest(workspaceId, {
+      ...(manifest as Omit<SourceIngestInput, 'bytes'>),
+      actor: { actorId: 'brain-organizer', assurance: 'caller-asserted' },
+      bytes: Buffer.from('{}', 'utf8'),
+    }),
+    (error: unknown) => (error as { code?: string }).code === 'BRAIN_SOURCE_INPUT_INVALID',
+  );
 });
 
 test('the duplicate-save remediation is a command that actually parses', () => {
   // Slugs are caller-supplied free text, so the hint must survive a space, a
   // quote, and shell metacharacters without changing what it means.
-  for (const slug of ['acme-old', 'acme old', "o'brien", 'a;echo pwned', 'a$(echo x)', 'a b\'c']) {
+  //
+  // FIX 3: the DASH-leading cases are the ones that shipped broken. Shell-quoting
+  // makes '-acme' survive the shell intact and then parseMerge read it as an
+  // unknown flag — the hint parsed for well-behaved slugs only. `brain.entities.slug`
+  // is free `text`, so each of these is a slug the database can really hold, and
+  // '--json'/'--source-version' are included because a slug that COLLIDES with a
+  // real flag name is the sharpest version of the same bug.
+  for (const slug of [
+    'acme-old', 'acme old', "o'brien", 'a;echo pwned', 'a$(echo x)', 'a b\'c',
+    '-acme', '--acme', '-', '--', '--json', '--source-version', '-n acme',
+  ]) {
     const hint = duplicateMergeHint(slug);
     assert.ok(hint.includes('--source-version'), hint);
 
@@ -698,4 +785,23 @@ test('the duplicate-save remediation is a command that actually parses', () => {
     parseBrainArgs(['merge', 'acme', 'old', 'acme', '--source-version', CITATION_ARG]).kind,
     'err',
   );
+
+  // `--` closes the flags and nothing after it is reinterpreted — including a
+  // second '--', which is a positional, not a second separator.
+  const dashed = parseBrainArgs(['merge', '--source-version', CITATION_ARG, '--', '--', '-x']);
+  assert.equal(dashed.kind, 'ok');
+  if (dashed.kind !== 'ok' || dashed.subcommand !== 'merge') throw new Error('wrong shape');
+  assert.equal(dashed.fromSlug, '--');
+  assert.equal(dashed.intoSlug, '-x');
+
+  // Without the separator a dash-leading slug is still an unknown flag: `--` is
+  // the opt-in, so no existing invocation changes meaning.
+  assert.equal(parseBrainArgs(['merge', '-acme', 'acme', '--source-version', CITATION_ARG]).kind, 'err');
+
+  // A flag AFTER `--` is a positional, so the arity check is what refuses it —
+  // the citation must precede the separator, which is how the hint spells it.
+  assert.equal(parseBrainArgs(['merge', '--', 'a', 'b', '--source-version', CITATION_ARG]).kind, 'err');
+
+  // Every other verb keeps the grammar it had: `--` is not a global affordance.
+  assert.equal(parseBrainArgs(['get', '--kind', 'org', '--slug', 'acme', '--']).kind, 'err');
 });

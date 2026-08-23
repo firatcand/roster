@@ -438,7 +438,7 @@ Every verb runs through verified workspace authority. All verbs accept `--json`.
 | `brain get --kind <k> --slug <s>` | Entity truth (latest facts) + timeline (events, edges). |
 | `brain event --kind <event-kind> --source-version sha256:<64 hex> [--slug <entity-slug>] --data '{json}'` | Append an event (metric snapshot, note, correction) through `brain.append_event_cited`; `--slug` optionally attaches it to an entity. |
 | `brain link <src-slug> <rel> <dst-slug>` | Create a typed edge between two entities. Recorded **uncited** — edge citation ships in #397, and every output says so (`"cited": false`). |
-| `brain merge <from-slug> <into-slug> --source-version sha256:<64 hex>` | Resolve a duplicate through `brain.merge_entities_cited` (append-only merge; from-slug becomes an alias). |
+| `brain merge [--source-version sha256:<64 hex>] [--] <from-slug> <into-slug>` | Resolve a duplicate through `brain.merge_entities_cited` (append-only merge; from-slug becomes an alias). `--source-version` is required. Slugs are free text, so `--` is honoured as the POSIX end-of-flags separator: put the flags before it and any slug — including one beginning with `-` — is read as a positional. |
 | `brain fs put --kind <k> --slug <s> [--filename <name>] [--actor <a>] <file>` | Upload a file into the tracked `brain.storage` namespace + append a ledger row. |
 | `brain fs get --kind <k> --slug <s> <filename> [--out <path>]` | Download the file bytes (verifies the stored hash). A ledger row under a namespace the workspace no longer declares is refused with `BRAIN_FS_FOREIGN_BUCKET`. |
 | `brain fs ls [--kind <k> [--slug <s>]]` | List current (non-tombstoned) files; `--slug` requires `--kind`. Ledger only — no object-storage access. |

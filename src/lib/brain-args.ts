@@ -670,16 +670,27 @@ function parseLink(rest: readonly string[]): ParsedBrainArgs {
   };
 }
 
+// `merge` is the one verb whose positionals are caller-supplied entity slugs, and
+// `brain.entities.slug` is free `text` — a slug may legally begin with '-'. Every
+// other slug reaches the CLI as a flag VALUE (`--slug`), which readValue guards,
+// but here it is a bare positional that `arg.startsWith('-')` would read as an
+// unknown flag. So merge honours the POSIX `--` end-of-flags separator: after it,
+// every remaining token is a positional whatever it looks like. `duplicateMergeHint`
+// emits it, which is what makes that copy-paste remediation correct for the slugs
+// it is handed rather than only for the well-behaved ones.
 function parseMerge(rest: readonly string[]): ParsedBrainArgs {
   let json = false;
   let entKind: string | undefined;
   let actor: string | undefined;
   let sourceVersion: string | undefined;
+  let endOfFlags = false;
   const positionals: string[] = [];
 
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!;
-    if (arg === '--json') json = true;
+    if (endOfFlags) positionals.push(arg);
+    else if (arg === '--') endOfFlags = true;
+    else if (arg === '--json') json = true;
     else if (arg === '--kind') {
       const v = readValue(rest, i, 'merge', '--kind'); if ('kind' in v) return v; entKind = v.value; i = v.next;
     } else if (arg === '--actor') {

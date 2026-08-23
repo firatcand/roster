@@ -72,16 +72,26 @@ it does not redefine it.
    extracted record once with `source.kind: "structured-record"` and reuse its id
    for every write derived from it:
 
+   `brain-structured` trust is only accepted with **host-attested** (or
+   human-confirmed) actor evidence — you are running inside Claude Code or Codex,
+   so name that host and its session id. `caller-asserted` is refused with
+   `BRAIN_SOURCE_INPUT_INVALID`: a record the Brain treats as structured company
+   knowledge may not rest on the caller's own say-so.
+
    ```bash
    # The manifest's source.kind MUST be "structured-record", and the record bytes
    # are a separate WORKSPACE-RELATIVE file: --bytes-file is required for every
    # origin except workspace-file.
    printf '%s' "$RECORD_JSON" > ingest/<name>.record.json
    SOURCE_VERSION=$(roster brain ingest \
-     --manifest '{"requestKey":"<name>","source":{"kind":"structured-record","stableKey":"<name>"},"labels":[{"workspace":"<workspace-id>"}],"privacy":"internal","trust":"brain-structured","actor":{"actorId":"brain-organizer","assurance":"caller-asserted"},"mediaType":"application/json","provenance":{}}' \
+     --manifest '{"requestKey":"<name>","source":{"kind":"structured-record","stableKey":"<name>"},"labels":[{"workspace":"<workspace-id>"}],"privacy":"internal","trust":"brain-structured","actor":{"actorId":"brain-organizer","assurance":"host-attested","host":"<host>","sessionId":"<session-id>"},"mediaType":"application/json","provenance":{}}' \
      --bytes-file ingest/<name>.record.json --json \
      | jq -r '.ingest.source_version_id')
    ```
+
+   `<host>` is `claude` or `codex`; `<session-id>` is that host's session
+   identifier. Both are required by `host-attested` evidence — omitting either,
+   or adding a field, is refused.
 
    A long source document may ALSO be ingested as a `workspace-file` so its bytes
    and extraction are preserved — but that version is for retrieval only. It can

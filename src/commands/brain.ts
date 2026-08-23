@@ -487,8 +487,14 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
+// The flags come FIRST and `--` closes them, because shell-quoting alone does not
+// make a slug safe to paste: quoting stops the SHELL from splitting or expanding
+// it, but `-acme` still reaches parseMerge as a token beginning with '-' and is
+// read as an unknown flag. Slugs are free text (`brain.entities.slug` is `text`),
+// so a leading dash is a legal slug, and a remediation that fails on it is exactly
+// as broken as one that fails on a space.
 export function duplicateMergeHint(slug: string): string {
-  return `roster brain merge ${shellQuote(slug)} <into-slug> --source-version <sha256:…>`;
+  return `roster brain merge --source-version <sha256:…> -- ${shellQuote(slug)} <into-slug>`;
 }
 
 export type BrainSaveOptions = RuntimeVerbOptions & {
