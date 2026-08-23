@@ -3,7 +3,7 @@
  "kind": "representative_workflow_attestation",
  "generated_at": "2026-08-23T12:30:25.646Z",
  "bindings": {
-  "fixture_tree_sha256": "sha256:da1123c8c2f10e239cae1ae7ea5e395be1b65d1531409d0f29a8f119a4518615",
+  "fixture_tree_sha256": "sha256:69ff9f7975afdb14df3fb0e1f0947208e0761dec280fce98d03a751468d38f14",
   "support_closure_sha256": "sha256:132963d1d291c2b43946ac7c534e1dd8ab85b18cc73c31c4ac938342b52d3ed5",
   "schema_tree_sha256": "sha256:623944a7f08b1d3bff13951ac2a2181fccf375cf6ecc5e5d0de11b0147b98462",
   "roster_binary_sha256": "sha256:2bced90c5eb6f17f3f8a59bdb9598229cbcb10365380dc1f6405af225aed8497",

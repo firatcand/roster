@@ -5,28 +5,52 @@
 # contain secret-SHAPED strings (`sk-…`, `ghp_…`) as DETECTION fixtures for the
 # scanner ported from forge — they are NOT real credentials. Scope is only the
 # listed dedicated test files, so real-secret detection elsewhere is unaffected.
+#
+# Because a subdirectory `--source` scan does NOT auto-discover this repo-root
+# config, the plan's per-directory pre-PR scans pass `--config .gitleaks.toml`
+# explicitly (see plans/tasks/360.plan.md §10 and the fixture README).
 title = "roster gitleaks config"
 
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Secret-detection test fixtures hold intentional fake secret-shaped strings"
 paths = [
   '''test/tripwire-.*\.test\.ts''',
   '''test/authored-secret-detector\.test\.ts''',
 ]
-# The representative-workflow fixture's `fixtureVersionKey` labels
-# (wf-a-positioning-v1, …) trip the generic-api-key heuristic because the JSON
-# key name contains "Key" and two of the label values clear the entropy floor.
-# The values are seed-revision LABELS, not secrets; the exemption is a narrow
-# MATCH regex anchored to that exact label shape (never a path exemption, so a
-# real secret parked in the same file is still caught). Verified: a real
-# high-entropy token in any file still trips this config.
-#
-# Because a subdirectory `--source` scan does NOT auto-discover this repo-root
-# config, the plan's per-directory pre-PR scans pass `--config .gitleaks.toml`
-# explicitly (see plans/tasks/360.plan.md §10 and the fixture README).
+
+[[allowlists]]
+description = "Representative-workflow fixture seed-revision labels"
+# The `fixtureVersionKey` labels (wf-a-positioning-v1, …) trip the
+# generic-api-key heuristic because the JSON key name contains "Key" and two of
+# the label values clear the entropy floor. The values are seed-revision
+# LABELS, not secrets; the exemption is a narrow MATCH regex anchored to that
+# exact label shape (never a path exemption, so a real secret parked in the
+# same file is still caught).
 regexes = [
   '''^wf-[ab]-[a-z0-9-]+-v[0-9]+$''',
+]
+
+[[allowlists]]
+description = "Content-derived readiness keys inside the live attestation's host-command record"
+# Round 7: the attestation's per-turn host-command record holds the command
+# lines the hosts themselves ran, one of which is
+# `roster dream candidates list --readiness-key sha256:<64 hex> --json`. The
+# generic-api-key heuristic fires because the flag name ends in "key" and a
+# sha256 clears the entropy floor. The value is a CONTENT-DERIVED readiness key
+# — the same digest the frozen oracle publishes and the trace argv already
+# carries — not a credential.
+#
+# The exemption requires BOTH conditions (`condition = "AND"`): the finding
+# must be in this ONE file AND the matched value must be a bare 64-hex digest.
+# A real secret in the same file still trips, and a 64-hex value anywhere else
+# still trips.
+condition = "AND"
+paths = [
+  '''representative-workflows\.json$''',
+]
+regexes = [
+  '''^[0-9a-f]{64}$''',
 ]

@@ -160,6 +160,67 @@ the record deliberately does NOT carry is the profile VALUES (the workspace
 root and socket path are machine paths, excluded by the sanitization schema)
 and the positional `exec`/`--cd` arguments; those are proven by the probes.
 
+### What closes the command trace (round 7)
+
+The PATH shims see only what PATH resolves — `roster`, `node`, `cp`. Codex can
+run an absolute binary or a shell builtin around them, and its permission
+surface cannot stop it: the 0.147.0 permission PROFILE is a closed five-field
+record (`description`, `extends`, `workspace_roots`, `filesystem`, `network`)
+with no executable restriction, and an invented `commands`/`exec` key inside a
+profile table is silently ignored rather than honored (`--strict-config`
+rejects an unknown TOP-LEVEL field but accepts an unknown one nested inside
+`[permissions.<name>]` — measured). The only executable-decision surface is the
+execpolicy `prefix_rule` layer, which cannot express an allowlist either: rules
+are per-prefix allow/prompt/forbidden with NO default-deny, and Codex's own
+documentation exempts any command using redirection, substitution, an
+environment-variable prefix or a wildcard from rule evaluation entirely. The
+enterprise `requirements` layer that carries `rules` and `filesystem.deny_read`
+is refused outright from `config.toml` and is read from `/etc/codex/` —
+machine-global, root-owned, outside this harness's bounded-mutation envelope.
+
+So the trace is closed by DETECTION rather than prevention, and the detection
+is what the verifier checks:
+
+- every turn records the host's OWN command account (Codex `--json`
+  `command_execution` items; Claude `stream-json` Bash `tool_use`/`tool_result`
+  pairs), and the verifier RECOMPUTES the difference against the shim trace —
+  neither record is read as the other's expectation;
+- an execution the shims never traced is admissible only through a closed
+  read-only grammar: chains split on the sequencing operators (`&&`, `||`,
+  `;`), each element a `cat`/`ls`/`pwd` — or `sed -n <start>,<end>p` — over a
+  workspace-relative path, with a trailing `2>&1` tolerated because it merges
+  streams and writes nothing. A pipe, a file redirect, a substitution, a
+  background `&`, an absolute path, a `..` escape or any other head is a
+  finding. Both hosts do read files this way (`cat ROSTER.md && cat
+  …/SKILL.md`, `ls -la …/artifacts/ 2>&1; ls …/notes/`), and none of it can
+  have produced the evidence the attestation rests on;
+- a DETECTOR PROBE runs in every turn — `/bin/echo`, an absolute path the
+  shims can never see. Codex executes it (so the detector demonstrably catches
+  unshimmed execution); Claude's allowlist refuses it (so its boundary is
+  demonstrably enforced). A turn missing it, or carrying the wrong host
+  outcome, fails;
+- every traced command records its COMPLETION — the real exit status, plus
+  whether anything else started while it ran. A helper that failed or was
+  backgrounded no longer satisfies helper-before-consumer ordering, because
+  the causal edge requires the helper to have finished, successfully, first.
+
+The single expected non-completion is derived, not granted: Codex 0.147.0
+denies the egress probe at the sandbox ("domain is not on the allowlist for
+the current sandbox mode") and kills the command, so that probe cannot record
+its own outcome. It is admissible ONLY for that one probe and ONLY when the
+host's own record shows it refused; the delivered runs carry the strongest
+shape — the probe's typed proxy refusal (curl exit 56, CONNECT 403) AND the
+host's attested denial.
+
+Probe evidence is PER TURN (round 7). Each turn runs the whole runbook, so
+each turn owes its own attempt, its own outcome and its own invocation link,
+and every input is consumed as a per-turn DELTA — the attempts file, the
+postmaster log and the control listeners are sliced at each turn's watermark,
+and the positive controls reconnect before every turn. Only `db_over_socket`
+is run-level, resting on the durable rows the whole run committed. A
+three-turn record reduced to a single denial and a single postmaster
+occurrence now fails on the turns it emptied.
+
 Every probe verdict rests on an IN-SESSION attempt and its raw outcome —
 never listener silence alone. Both hosts prove DB-over-socket (a runtime pg
 probe returns `ok`) and a privileged-role scram failure that names the
@@ -175,6 +236,8 @@ runs are subscription-billed host sessions and the child env refuses
 `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`.
 
 Each run appends to `test/attestations/representative-workflows.json`
+(schema v3 — per-turn probe records, per-turn host-attested command records,
+and traced command completion)
 (sanitized: no transcripts, no machine identifiers; every behavioral input
 bound by sha256 — fixture tree, support import closure,
 `data/brain/schema/**`, activation bytes, built binary, host-binary digest,
@@ -183,6 +246,12 @@ digest, ingest index, the closed counted prep-state digest incl. per-row
 projections + sequence cursors, PG version/config, per-turn semantic trace
 hashes). Every roster/node/psql/cp command is traced through PATH shims, so
 the trace accounts for every permitted command class;
+Every record that enters the file — freshly driven, kept from an earlier
+invocation, or recovered from the crash-insurance sidecar — passes ONE
+admission gate (`admitRunRecord`): declared matrix cell, filename agreement,
+delivered outcome, and the full semantic verifier. The sidecar path used to
+append its JSON verbatim.
+
 `test/representative-workflows.test.ts` recomputes **every digest the document
 declares** — the static bindings, the host-binary digest, the deterministic
 workspace manifest, the end-state digest, each turn's trace hash, and (with a
@@ -367,6 +436,29 @@ review hardening.)
     each turn's expected sequence from it, so the instruction a session
     receives and the expectation it is judged against cannot drift. The
     rendered runbook bytes are unchanged.
+
+22. **Round-7: the recorded evidence shape changed (schema v3) and all four
+    runs were re-recorded** — per-turn probe records, per-turn host-attested
+    command records, and completion status on every traced command. The four
+    live sessions were re-run; three assumptions the harness held were
+    corrected BY those runs (the Codex shell wrapper is an absolute path; both
+    hosts read files outside the shimmed set; the egress probe is killed by
+    the sandbox rather than answered by the proxy), and each correction is a
+    derived rule, not a waiver.
+23. **Round-7: the dated report's own hashes are recomputed and its gates must
+    be green** before `authoritative: true` counts — `verifyDatedManifest` is
+    the one derivation T16 and T16c-38 share.
+24. **Round-7: host binary verification no longer fails open** — a present
+    binary must match digest AND `--version` (a failing `--version` is a hard
+    failure), an absent one is a recorded, re-proven skip, and the two must
+    account for all four runs.
+25. **Round-7: one narrowly scoped gitleaks allowlist was added** — the
+    attestation's host-command record contains
+    `--readiness-key sha256:<64 hex>`, a content-derived identity the frozen
+    oracle publishes, and the `generic-api-key` heuristic fires on it. The
+    exemption requires BOTH the file AND a bare-64-hex value; verified
+    non-vacuous (the same value in another file, and a real `sk-` token
+    anywhere, still trip).
 
 ## Acceptance-criteria map
 
