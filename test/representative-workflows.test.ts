@@ -1798,9 +1798,10 @@ test('T16c-34: a command the host ran but the shims never traced is rejected', a
   const run = cloneRun('codex');
   const turns = run['turns'] as Record<string, unknown>[];
   (turns[0]!['host_commands'] as Record<string, unknown>[]).push({
-    key: '/usr/bin/whoami',
+    words: ['/usr/bin/whoami'],
     outcome: 'executed',
     exit_status: 0,
+    denial_code: null,
   });
   assert.equal(
     bindingsOf(run).some((binding) => binding.endsWith('/undeclared-execution')),
@@ -1815,7 +1816,7 @@ test('T16c-35: dropping the unshimmed detector probe is rejected', attestationOp
     const run = cloneRun(host);
     for (const turn of run['turns'] as Record<string, unknown>[]) {
       turn['host_commands'] = (turn['host_commands'] as Record<string, unknown>[]).filter(
-        (command) => !String(command['key']).includes(UNSHIMMED_DETECTOR_TOKEN),
+        (command) => !(command['words'] as string[]).includes(UNSHIMMED_DETECTOR_TOKEN),
       );
     }
     assert.equal(

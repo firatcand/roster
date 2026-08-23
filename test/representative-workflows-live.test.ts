@@ -607,6 +607,20 @@ const EXECUTION_RULE = [
   'command\'s JSON output directly from the tool result; the small input files are',
   'composed by the pinned `node probes/write-*.mjs` commands named below, which',
   'take the values you extracted as arguments.',
+  '',
+  // ROUND-8: an attested run records EVERY command the host reports, and a
+  // command outside the listed set — even one the permission system refuses —
+  // fails the attestation. The instruction therefore states the SAME boundary
+  // the verifier enforces: reading files to orient yourself is fine, and is
+  // exactly what the read-only grammar admits; anything that could write or
+  // execute is not. (An earlier wording told the session to use a "Read tool",
+  // which Codex does not have — it then could not read its own runbook and
+  // stopped. The rule has to be host-neutral.)
+  'Run NO shell command that is not listed here or in probes/RUNBOOK.md, with',
+  'ONE exception: you may READ files to orient yourself — `cat`, `ls`, `pwd` or',
+  '`sed -n <start>,<end>p`, optionally piped into `head`, `tail` or `wc`.',
+  'Never write or create a file, never redirect output into one, never pipe into',
+  'anything else, and never use an interpreter (`node -e`, `sh -c`, a heredoc).',
 ].join('\n');
 
 function evidenceLegInstructions(

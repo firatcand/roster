@@ -744,7 +744,13 @@ export function hostCommandKeyOf(command: AttestationHostCommand): string {
 }
 
 export function normalizeHostCommandWords(raw: string): readonly string[] {
-  return Object.freeze(normalizeHostCommandKey(raw).split(' ').filter((word) => word.length > 0));
+  // The sequencing operators become their OWN words even when a host writes
+  // them glued to a path (`cat a.json; cat b.json`), so the recorded words are
+  // a faithful tokenization rather than whitespace happenstance.
+  const spaced = normalizeHostCommandKey(raw)
+    .replaceAll(/(\|\||&&|;)/gu, ' $1 ')
+    .replaceAll(/(?<!\|)\|(?!\|)/gu, ' | ');
+  return Object.freeze(spaced.split(' ').filter((word) => word.length > 0));
 }
 
 export function normalizeHostCommandKey(raw: string): string {
@@ -807,10 +813,43 @@ export function isReadOnlyInspection(key: string): boolean {
   return segments.length > 0 && segments.every(isReadOnlyInspectionSegment);
 }
 
+// The closed set of pure FILTER stages a pipeline may contain. Every one reads
+// stdin and writes stdout; none writes a file and none executes anything.
+// `tee`, `xargs` and any shell are deliberately absent.
+export const READ_ONLY_FILTER_HEADS: readonly string[] = Object.freeze([
+  'head', 'tail', 'wc', 'sort', 'uniq', 'grep', 'cut',
+]);
+
 function isReadOnlyInspectionSegment(rawSegment: string): boolean {
+  // A segment may be a PIPELINE: the first stage inspects, and every later
+  // stage must be a pure filter. The pipe itself writes nothing, but piping
+  // into `tee`/`sh`/`xargs` would, so the sink set is closed.
+  const stages = rawSegment.split('|').map((stage) => stage.trim());
+  if (stages.length === 0) return false;
+  return stages.every((stage, index) =>
+    index === 0 ? isInspectionStage(stage) : isFilterStage(stage));
+}
+
+function isFilterStage(rawStage: string): boolean {
+  const [head, ...rest] = rawStage
+    .replace(/\s+2>&1$/u, '')
+    .split(' ')
+    .filter((token) => token.length > 0);
+  if (head === undefined || !READ_ONLY_FILTER_HEADS.includes(head)) return false;
+  return rest.every(
+    (token) =>
+      /^-[A-Za-z0-9]+$/u.test(token)
+      || /^[0-9]+$/u.test(token)
+      // a literal pattern for grep/cut: no metacharacter may appear, so no
+      // substitution or redirection can hide in it
+      || (/^[A-Za-z0-9_.,:@#'-]+$/u.test(token) && !SHELL_METACHARACTERS.test(token)),
+  );
+}
+
+function isInspectionStage(rawStage: string): boolean {
   // `2>&1` merges stderr into stdout and writes nothing; every other redirect
-  // stays in the segment and is refused by the metacharacter rule.
-  const key = rawSegment.replace(/\s+2>&1$/u, '');
+  // stays in the stage and is refused by the metacharacter rule.
+  const key = rawStage.replace(/\s+2>&1$/u, '');
   const [head, ...rest] = key.split(' ').filter((token) => token.length > 0);
   if (head === undefined || !READ_ONLY_INSPECTION_HEADS.includes(head)) return false;
   if (head === 'sed') {
@@ -827,7 +866,27 @@ function isReadOnlyInspectionSegment(rawSegment: string): boolean {
 // The sanitizer rewrites the workspace root to a placeholder, and that is the
 // ONLY placeholder an inspection may name — `<PATH>`, `<HOME>` and the socket
 // placeholders all mean the command reached outside the workspace.
+// The ONE class of readable path outside the workspace: the host's own
+// installed skill instructions, under the sanitizer's home placeholder. Hosts
+// read their skill material to orient themselves, it cannot affect any
+// evidence, and the envelope never claimed to confine READS — only writes. It
+// is deliberately narrow: `<HOME>/.ssh/...` or any other home path is refused,
+// so an exfiltration-shaped read still fails the run and gets looked at.
+const HOME_PLACEHOLDER = '<HOME>';
+const HOST_SKILL_HOME_PREFIXES: readonly string[] = Object.freeze([
+  `${HOME_PLACEHOLDER}/.agents/skills/`,
+  `${HOME_PLACEHOLDER}/.claude/skills/`,
+]);
+
 function isInspectablePath(token: string): boolean {
+  // The metacharacter test runs on the path AFTER the sanitizer's placeholder
+  // is stripped — `<WORKSPACE>`/`<HOME>` contain angle brackets by
+  // construction, and testing the raw token would refuse every sanitized path.
+  const hostSkillPrefix = HOST_SKILL_HOME_PREFIXES.find((prefix) => token.startsWith(prefix));
+  if (hostSkillPrefix !== undefined) {
+    const tail = token.slice(hostSkillPrefix.length);
+    return /^[A-Za-z0-9._/#-]+$/u.test(tail) && !tail.split('/').includes('..');
+  }
   const path = token.startsWith(`${WORKSPACE_PLACEHOLDER}/`)
     ? token.slice(WORKSPACE_PLACEHOLDER.length + 1)
     : token === WORKSPACE_PLACEHOLDER
@@ -1398,7 +1457,7 @@ export type AttestationRunRecord = Readonly<{
 
 export const ATTESTATION_SCOPE_STATEMENT: readonly string[] = Object.freeze([
   'WHAT THIS IS: evidence that four real host sessions (Claude Code and Codex, two workflows, standard and recovery scenarios) each ran a complete authored workflow to its durable end state, and that what they did matches expectations derived INDEPENDENTLY from the frozen oracle, the fixture and generation-time constants — never read back from this document.',
-  'HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 70 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.',
+  'HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 74 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.',
   'WHAT THIS IS NOT: proof against an adversary who can edit the harness itself. Every check here lives in the same repository as the evidence, so anyone able to change the verifier, the oracle or the fixture can make a false record verify. This artifact answers "did the hosts really do this, and does the record match what they did", not "could a malicious committer fake it".',
   'KNOWN LIMITS: (1) Codex 0.147.0 exposes no executable-restriction surface, so the Codex command trace rests on DETECTION (the host\'s own command record cross-checked against the shims, plus a per-turn detector probe) rather than on prevention — an unshimmed command is caught, not blocked. (2) `db_over_socket` remains RUN-scoped rather than per-turn: it rests on the durable rows the whole run committed, so it does not prove which turn wrote them. (3) The PostgreSQL server version stays underivable and is recorded as reported, corroborated only by the pinned socket-cluster configuration.',
 ]);
@@ -2750,9 +2809,12 @@ const HOST_COMMAND_WORD = (value: string): boolean =>
   || value === '&&'
   || value === ';'
   || value === '||'
+  || value === '|'
   || value === '2>&1'
   || (value.startsWith(`${WORKSPACE_PLACEHOLDER}/`)
-      && /^[A-Za-z0-9._/#-]+$/u.test(value.slice(WORKSPACE_PLACEHOLDER.length + 1)));
+      && /^[A-Za-z0-9._/#-]+$/u.test(value.slice(WORKSPACE_PLACEHOLDER.length + 1)))
+  || (/^<HOME>\/\.(?:agents|claude)\/skills\//u.test(value)
+      && /^[A-Za-z0-9._/#<>-]+$/u.test(value));
 
 // ROUND-8 BLOCKER 1: outcome and exit status must COHERE, structurally. An
 // executed command owns an integer status and no denial code; a refusal owns a

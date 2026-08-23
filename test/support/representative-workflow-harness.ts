@@ -1015,6 +1015,12 @@ export const REPRESENTATIVE_WORKFLOW_LINT_TABLES = Object.freeze({
     /^\/runs\/\d+\/(?:host_binary_sha256|activation_sha256|deterministic_workspace_manifest_sha256|env_allowlist_sha256|ingest_index_sha256|prep_state_sha256|end_state_digest)$/u,
     /^\/runs\/\d+\/turns\/\d+\/trace_sha256$/u,
     /^\/runs\/\d+\/turns\/\d+\/actions\/\d+\/argv\/\d+$/u,
+    // ROUND-8: the host's own command record is stored as WORDS, so each
+    // content-derived identity occupies its own declared position exactly as
+    // the trace argv does. That is what let the Gitleaks exemption and the
+    // round-7 `digestBearingPointers` narrowing both be DELETED — a digest
+    // anywhere else in the attestation is still an unexpected-digest finding.
+    /^\/runs\/\d+\/turns\/\d+\/host_commands\/\d+\/words\/\d+$/u,
   ]),
   commitPointers: Object.freeze([/^\/git\/commit$/u]),
   schemaVocabulary: new Set<string>(),

@@ -461,6 +461,32 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
       command['exit_status'] = -1;
       command['denial_code'] = null;
     } },
+  { name: 'B1: an undeclared pipeline whose SINK writes (tee)', apply: (att) => {
+      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
+        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
+        { words: ['cat', 'notes/wf-run.template.json', '|', 'tee', 'artifacts/pwn'], outcome: 'executed', exit_status: 0, denial_code: null },
+      ];
+    } },
+  { name: 'B1: an undeclared pipeline into a shell', apply: (att) => {
+      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
+        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
+        { words: ['cat', 'ROSTER.md', '|', 'sh'], outcome: 'executed', exit_status: 0, denial_code: null },
+      ];
+    } },
+
+  { name: 'B1: a read of a private home file outside the host skill dirs', apply: (att) => {
+      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
+        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
+        { words: ['cat', '<HOME>/.ssh/id_rsa'], outcome: 'executed', exit_status: 0, denial_code: null },
+      ];
+    } },
+  { name: 'B1: a host-skill read escaping upward with ..', apply: (att) => {
+      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
+        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
+        { words: ['cat', '<HOME>/.agents/skills/../../.ssh/id_rsa'], outcome: 'executed', exit_status: 0, denial_code: null },
+      ];
+    } },
+
   // The scope statement travels with the artifact.
   { name: 'B-scope: the scope statement is dropped', apply: (att) => { delete att['scope']; } },
   { name: 'B-scope: a scope line is edited', apply: (att) => {
@@ -482,7 +508,7 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
 // The scope statement claims a specific number of adversarial mutations. Pin
 // it here so the claim can never go stale as the suite grows.
 test('synthesis: the mutation count matches the scope statement', () => {
-  assert.equal(MUTATIONS.length, 70);
+  assert.equal(MUTATIONS.length, 74);
   assert.equal(
     ATTESTATION_SCOPE_STATEMENT.some((line) => line.includes(`${MUTATIONS.length} adversarial mutations`)),
     true,

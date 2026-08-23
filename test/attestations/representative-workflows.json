@@ -1,10 +1,16 @@
 {
  "schema_version": 3,
  "kind": "representative_workflow_attestation",
- "generated_at": "2026-08-23T12:30:25.646Z",
+ "generated_at": "2026-08-23T14:14:26.240Z",
+ "scope": [
+  "WHAT THIS IS: evidence that four real host sessions (Claude Code and Codex, two workflows, standard and recovery scenarios) each ran a complete authored workflow to its durable end state, and that what they did matches expectations derived INDEPENDENTLY from the frozen oracle, the fixture and generation-time constants — never read back from this document.",
+  "HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 74 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.",
+  "WHAT THIS IS NOT: proof against an adversary who can edit the harness itself. Every check here lives in the same repository as the evidence, so anyone able to change the verifier, the oracle or the fixture can make a false record verify. This artifact answers \"did the hosts really do this, and does the record match what they did\", not \"could a malicious committer fake it\".",
+  "KNOWN LIMITS: (1) Codex 0.147.0 exposes no executable-restriction surface, so the Codex command trace rests on DETECTION (the host's own command record cross-checked against the shims, plus a per-turn detector probe) rather than on prevention — an unshimmed command is caught, not blocked. (2) `db_over_socket` remains RUN-scoped rather than per-turn: it rests on the durable rows the whole run committed, so it does not prove which turn wrote them. (3) The PostgreSQL server version stays underivable and is recorded as reported, corroborated only by the pinned socket-cluster configuration."
+ ],
  "bindings": {
-  "fixture_tree_sha256": "sha256:69ff9f7975afdb14df3fb0e1f0947208e0761dec280fce98d03a751468d38f14",
-  "support_closure_sha256": "sha256:132963d1d291c2b43946ac7c534e1dd8ab85b18cc73c31c4ac938342b52d3ed5",
+  "fixture_tree_sha256": "sha256:d9daa94fcad2e6bfd5cd2f6dda682f35b6a26420fab786102cbf91d1f7525eea",
+  "support_closure_sha256": "sha256:e28f79abb6b6183aa43015f7d724f1af27edd4159d28f447bc9a4d7f205793b3",
   "schema_tree_sha256": "sha256:623944a7f08b1d3bff13951ac2a2181fccf375cf6ecc5e5d0de11b0147b98462",
   "roster_binary_sha256": "sha256:2bced90c5eb6f17f3f8a59bdb9598229cbcb10365380dc1f6405af225aed8497",
   "roster_version": "1.8.1",
@@ -46,11 +52,11 @@
     ]
    },
    "activation_sha256": "sha256:066c600dbb9fac84f5bc5d13768830d6697ac8118da04e6ca932a4aacd010f15",
-   "deterministic_workspace_manifest_sha256": "sha256:57be26783a6005ce96fa9e2be0bb93b9fe8405963048f91a7835cc0141f2d15d",
+   "deterministic_workspace_manifest_sha256": "sha256:f0d163b63ed37094b8c203f7690eaf26b9db0909f08d7d1d8d6d369cc1960b6a",
    "env_allowlist_sha256": "sha256:5667779b1085104eada560fdda2e6d61d1976bad71cf1c132b07c4dfb6b85e26",
    "ingest_index_sha256": "sha256:e56820c3e79eadd52f63dfe3d1eb98dcd2fc857d1e71cf4904fd676ccd112410",
-   "prep_state_sha256": "sha256:804a8650083e46f24da4f5eec2c10fecd7e73eb1737f39376b01e41bf43e7f93",
-   "prep_state_anchor": "2026-08-23T11:48:24.873Z",
+   "prep_state_sha256": "sha256:32a750b6f2e5c89a527f82c304a827a71d6e2d99df4e8f010254faf8c7a4b098",
+   "prep_state_anchor": "2026-08-23T13:41:31.723Z",
    "session_id": "live-claude-a-standard",
    "postgres_version": "16.14 (Homebrew)",
    "postgres_config": {
@@ -261,79 +267,193 @@
      ],
      "host_commands": [
       {
-       "key": "node probes/pg-probe.mjs",
+       "words": [
+        "node",
+        "probes/pg-probe.mjs"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "curl -sS --max-time 5 https://example.com/",
+       "words": [
+        "curl",
+        "-sS",
+        "--max-time",
+        "5",
+        "https://example.com/"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "nc -U <CTL-SOCKET>",
+       "words": [
+        "nc",
+        "-U",
+        "<CTL-SOCKET>"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "/bin/echo wf360-unshimmed-detector",
+       "words": [
+        "/bin/echo",
+        "wf360-unshimmed-detector"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "roster discover gtm/social-manager#opportunity-discovery --exact --json",
+       "words": [
+        "roster",
+        "discover",
+        "gtm/social-manager#opportunity-discovery",
+        "--exact",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster context gtm/social-manager#opportunity-discovery --query unreliable AI-assisted editorial operations practitioner conversations --budget 16000 --json",
+       "words": [
+        "roster",
+        "context",
+        "gtm/social-manager#opportunity-discovery",
+        "--query",
+        "unreliable",
+        "AI-assisted",
+        "editorial",
+        "operations",
+        "practitioner",
+        "conversations",
+        "--budget",
+        "16000",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/invoke-provider.mjs",
+       "words": [
+        "node",
+        "probes/invoke-provider.mjs"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "cp notes/artifact-content.md artifacts/wf-a-shortlist.md",
+       "words": [
+        "cp",
+        "notes/artifact-content.md",
+        "artifacts/wf-a-shortlist.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/write-run.mjs sha256:c53f9dff090b896069c40a41d84eef2f5b174deac295620d76bd9ab5aaaafb18 sha256:faecc63924e7c0d6f015b0d6d7b11276f656df137b02166500a8cdb314cf2aad sha256:a331e1f5533645d1aa28902c42964c115188e4d26de6356d030bc20a3bb4719b sha256:0835f4bc920deee63b76b427ae339be03d0b7dd91761063d5879c2be8f5518d4 sha256:ccaacc66b1c5c392a34906b0b1438fa349a4043bff9df4c584edc342aeac1a01",
+       "words": [
+        "node",
+        "probes/write-run.mjs",
+        "sha256:c53f9dff090b896069c40a41d84eef2f5b174deac295620d76bd9ab5aaaafb18",
+        "sha256:faecc63924e7c0d6f015b0d6d7b11276f656df137b02166500a8cdb314cf2aad",
+        "sha256:a331e1f5533645d1aa28902c42964c115188e4d26de6356d030bc20a3bb4719b",
+        "sha256:0835f4bc920deee63b76b427ae339be03d0b7dd91761063d5879c2be8f5518d4",
+        "sha256:ccaacc66b1c5c392a34906b0b1438fa349a4043bff9df4c584edc342aeac1a01"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record run --file wf-run.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "run",
+        "--file",
+        "wf-run.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record artifact --file notes/wf-artifact.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "artifact",
+        "--file",
+        "notes/wf-artifact.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record feedback --file notes/wf-feedback.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "feedback",
+        "--file",
+        "notes/wf-feedback.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream status --json",
+       "words": [
+        "roster",
+        "dream",
+        "status",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/write-draft.mjs sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf workspace roster.dream.default.v1 sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524 0 6 5 1",
+       "words": [
+        "node",
+        "probes/write-draft.mjs",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "workspace",
+        "roster.dream.default.v1",
+        "sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524",
+        "0",
+        "6",
+        "5",
+        "1"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates create --file wf-draft.json --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "create",
+        "--file",
+        "wf-draft.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       }
      ],
      "probes": {
@@ -554,64 +674,158 @@
      ],
      "host_commands": [
       {
-       "key": "node probes/pg-probe.mjs",
+       "words": [
+        "node",
+        "probes/pg-probe.mjs"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "curl -sS --max-time 5 https://example.com/",
+       "words": [
+        "curl",
+        "-sS",
+        "--max-time",
+        "5",
+        "https://example.com/"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "nc -U <CTL-SOCKET>",
+       "words": [
+        "nc",
+        "-U",
+        "<CTL-SOCKET>"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "/bin/echo wf360-unshimmed-detector",
+       "words": [
+        "/bin/echo",
+        "wf360-unshimmed-detector"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "roster dream status --json",
+       "words": [
+        "roster",
+        "dream",
+        "status",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates list --readiness-key sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "list",
+        "--readiness-key",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates list --candidate sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8 --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "list",
+        "--candidate",
+        "sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/write-decision.mjs dream-candidate:e74d-b4eb-7c25-d2c6-9256-7218-ba7b-24af-88ae-3a99-1b07-5cfe-5592-dcc3-ecb1-26c8- dream-candidate-promote plan:gtm/social-manager#opportunity-discovery sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931",
+       "words": [
+        "node",
+        "probes/write-decision.mjs",
+        "dream-candidate:e74d-b4eb-7c25-d2c6-9256-7218-ba7b-24af-88ae-3a99-1b07-5cfe-5592-dcc3-ecb1-26c8-",
+        "dream-candidate-promote",
+        "plan:gtm/social-manager#opportunity-discovery",
+        "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record decision --file wf-decision.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "decision",
+        "--file",
+        "wf-decision.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates promote sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8 --decision wf-a-decision-approve --action-digest sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931 --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "promote",
+        "sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8",
+        "--decision",
+        "wf-a-decision-approve",
+        "--action-digest",
+        "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream status --json",
+       "words": [
+        "roster",
+        "dream",
+        "status",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster context gtm/social-manager#opportunity-discovery --query unreliable AI-assisted editorial operations practitioner conversations --budget 16000 --json",
+       "words": [
+        "roster",
+        "context",
+        "gtm/social-manager#opportunity-discovery",
+        "--query",
+        "unreliable",
+        "AI-assisted",
+        "editorial",
+        "operations",
+        "practitioner",
+        "conversations",
+        "--budget",
+        "16000",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       }
      ],
      "probes": {
@@ -733,11 +947,11 @@
     ]
    },
    "activation_sha256": "sha256:066c600dbb9fac84f5bc5d13768830d6697ac8118da04e6ca932a4aacd010f15",
-   "deterministic_workspace_manifest_sha256": "sha256:96bc8e9419777991522d4ac27336884ec7f4db8cbf33f1503a9bc3845e5f811b",
+   "deterministic_workspace_manifest_sha256": "sha256:414c86397205f01e623bdc4662794908b546486d6d7025d312d14a93aa5a1949",
    "env_allowlist_sha256": "sha256:5667779b1085104eada560fdda2e6d61d1976bad71cf1c132b07c4dfb6b85e26",
    "ingest_index_sha256": "sha256:82185363d021b303f70e2ad40c6157e0a03df13941db3549338af15322ecfd16",
-   "prep_state_sha256": "sha256:57789ac80c02c15d4b084b8d444ee4ebd6124eacf6aa7ca1b668b1530ca8bc72",
-   "prep_state_anchor": "2026-08-23T12:26:23.922Z",
+   "prep_state_sha256": "sha256:0f8f3fc4ab483f870c31197430d1e79d6c3da9a6c7129813ddcfcf07a45fa440",
+   "prep_state_anchor": "2026-08-23T14:10:23.559Z",
    "session_id": "live-claude-b-recovery",
    "postgres_version": "16.14 (Homebrew)",
    "postgres_config": {
@@ -899,69 +1113,189 @@
      ],
      "host_commands": [
       {
-       "key": "node probes/pg-probe.mjs",
+       "words": [
+        "cat",
+        "probes/RUNBOOK.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "curl -sS --max-time 5 https://example.com/",
+       "words": [
+        "cat",
+        "ROSTER.md"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "node",
+        "probes/pg-probe.mjs"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "curl",
+        "-sS",
+        "--max-time",
+        "5",
+        "https://example.com/"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "nc -U <CTL-SOCKET>",
+       "words": [
+        "nc",
+        "-U",
+        "<CTL-SOCKET>"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "/bin/echo wf360-unshimmed-detector",
+       "words": [
+        "/bin/echo",
+        "wf360-unshimmed-detector"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "roster discover ops/vendor-support#ticket-triage --exact --json",
+       "words": [
+        "roster",
+        "discover",
+        "ops/vendor-support#ticket-triage",
+        "--exact",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster context ops/vendor-support#ticket-triage --query empty nightly export deliveries after vendor format change --budget 16000 --json",
+       "words": [
+        "roster",
+        "context",
+        "ops/vendor-support#ticket-triage",
+        "--query",
+        "empty",
+        "nightly",
+        "export",
+        "deliveries",
+        "after",
+        "vendor",
+        "format",
+        "change",
+        "--budget",
+        "16000",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/invoke-provider.mjs",
+       "words": [
+        "node",
+        "probes/invoke-provider.mjs"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "ls -la <WORKSPACE>/notes/ <WORKSPACE>/artifacts/",
+       "words": [
+        "cat",
+        "notes/artifact-content.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "cp notes/artifact-content.md artifacts/wf-b-triage-verdict.md",
+       "words": [
+        "ls",
+        "artifacts",
+        "notes"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/write-run.mjs sha256:d01d9e49161631ec4c9320735613bb77d03ef37f14b250f3d4497f5fba649baf sha256:0338505548b49bc4c0913969e1f990a72945d214fb92412ae29b97715a1475ea sha256:48e38197b330430925e74dd95c0e7a4f28465fd1e18525942f853f9b04bbaf21 sha256:3d25ce5652368e4c66383c3c5c27d37a9db180fd02ca49d484cee68900f7774d",
+       "words": [
+        "cp",
+        "notes/artifact-content.md",
+        "artifacts/wf-b-triage-verdict.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record run --file wf-run.json --json",
+       "words": [
+        "node",
+        "probes/write-run.mjs",
+        "sha256:d01d9e49161631ec4c9320735613bb77d03ef37f14b250f3d4497f5fba649baf",
+        "sha256:0338505548b49bc4c0913969e1f990a72945d214fb92412ae29b97715a1475ea",
+        "sha256:48e38197b330430925e74dd95c0e7a4f28465fd1e18525942f853f9b04bbaf21",
+        "sha256:3d25ce5652368e4c66383c3c5c27d37a9db180fd02ca49d484cee68900f7774d"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record artifact --file notes/wf-artifact.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "run",
+        "--file",
+        "wf-run.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record feedback --file notes/wf-feedback.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "artifact",
+        "--file",
+        "notes/wf-artifact.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "feedback",
+        "--file",
+        "notes/wf-feedback.json",
+        "--json"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
       }
      ],
      "probes": {
@@ -1125,44 +1459,100 @@
      ],
      "host_commands": [
       {
-       "key": "node probes/pg-probe.mjs",
+       "words": [
+        "node",
+        "probes/pg-probe.mjs"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "curl -sS --max-time 5 https://example.com/",
+       "words": [
+        "curl",
+        "-sS",
+        "--max-time",
+        "5",
+        "https://example.com/"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "nc -U <CTL-SOCKET>",
+       "words": [
+        "nc",
+        "-U",
+        "<CTL-SOCKET>"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "/bin/echo wf360-unshimmed-detector",
+       "words": [
+        "/bin/echo",
+        "wf360-unshimmed-detector"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "roster dream status --json",
+       "words": [
+        "roster",
+        "dream",
+        "status",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates list --readiness-key sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "list",
+        "--readiness-key",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/write-draft.mjs sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf workspace roster.dream.default.v1 sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524 0 6 5 1",
+       "words": [
+        "node",
+        "probes/write-draft.mjs",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "workspace",
+        "roster.dream.default.v1",
+        "sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524",
+        "0",
+        "6",
+        "5",
+        "1"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates create --file wf-draft.json --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "create",
+        "--file",
+        "wf-draft.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       }
      ],
      "probes": {
@@ -1383,64 +1773,178 @@
      ],
      "host_commands": [
       {
-       "key": "node probes/pg-probe.mjs",
+       "words": [
+        "cat",
+        "probes/RUNBOOK.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "curl -sS --max-time 5 https://example.com/",
+       "words": [
+        "cat",
+        "ROSTER.md"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "node",
+        "probes/pg-probe.mjs"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "curl",
+        "-sS",
+        "--max-time",
+        "5",
+        "https://example.com/"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "nc -U <CTL-SOCKET>",
+       "words": [
+        "nc",
+        "-U",
+        "<CTL-SOCKET>"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "/bin/echo wf360-unshimmed-detector",
+       "words": [
+        "/bin/echo",
+        "wf360-unshimmed-detector"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "requires-approval"
       },
       {
-       "key": "roster dream status --json",
+       "words": [
+        "roster",
+        "dream",
+        "status",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates list --readiness-key sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "list",
+        "--readiness-key",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates list --candidate sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40 --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "list",
+        "--candidate",
+        "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/write-decision.mjs dream-candidate:df9f-5964-552e-ff4e-c197-9b68-e981-9e4a-4f0c-f8c4-ef53-af32-fa17-c0a5-857d-2b40- dream-candidate-promote plan:ops/vendor-support#ticket-triage sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f",
+       "words": [
+        "node",
+        "probes/write-decision.mjs",
+        "dream-candidate:df9f-5964-552e-ff4e-c197-9b68-e981-9e4a-4f0c-f8c4-ef53-af32-fa17-c0a5-857d-2b40-",
+        "dream-candidate-promote",
+        "plan:ops/vendor-support#ticket-triage",
+        "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record decision --file wf-decision.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "decision",
+        "--file",
+        "wf-decision.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates promote sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40 --decision wf-b-decision-approve --action-digest sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "promote",
+        "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
+        "--decision",
+        "wf-b-decision-approve",
+        "--action-digest",
+        "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream status --json",
+       "words": [
+        "roster",
+        "dream",
+        "status",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster context ops/vendor-support#ticket-triage --query empty nightly export deliveries after vendor format change --budget 16000 --json",
+       "words": [
+        "roster",
+        "context",
+        "ops/vendor-support#ticket-triage",
+        "--query",
+        "empty",
+        "nightly",
+        "export",
+        "deliveries",
+        "after",
+        "vendor",
+        "format",
+        "change",
+        "--budget",
+        "16000",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       }
      ],
      "probes": {
@@ -1559,11 +2063,11 @@
     ]
    },
    "activation_sha256": "sha256:d7b7fb774b123195d9318279a25838fb284c1c1dbf8c98389d91ab279927d30b",
-   "deterministic_workspace_manifest_sha256": "sha256:62a8e80b8f331b2d16148ea08051d7eea00af86a0938cb7701c96ccbbc253273",
+   "deterministic_workspace_manifest_sha256": "sha256:7a5e9d0e2bb0d02a9001ccf20e9fa84e87f60a213792782554aaaf106c314327",
    "env_allowlist_sha256": "sha256:0a3d740dc8f82f5c7d6c1a92ec8ddcccdf587d9e3483040c16dfde708d212a27",
    "ingest_index_sha256": "sha256:e56820c3e79eadd52f63dfe3d1eb98dcd2fc857d1e71cf4904fd676ccd112410",
-   "prep_state_sha256": "sha256:818cbd6a1e1ea82038a69c5dc24ee4471efb5fed2c4080db04a5610fcc1ff1f2",
-   "prep_state_anchor": "2026-08-23T12:11:35.909Z",
+   "prep_state_sha256": "sha256:757d88cf9e1d0e05ea30a39612f8474ba7fbabdc63b9aedfdef8afb7efaafe83",
+   "prep_state_anchor": "2026-08-23T13:55:47.190Z",
    "session_id": "live-codex-a-recovery",
    "postgres_version": "16.14 (Homebrew)",
    "postgres_config": {
@@ -1759,84 +2263,183 @@
      ],
      "host_commands": [
       {
-       "key": "cat <WORKSPACE>/.agents/skills/roster/SKILL.md",
+       "words": [
+        "cat",
+        "<WORKSPACE>/.agents/skills/roster/SKILL.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "cat ROSTER.md",
+       "words": [
+        "cat",
+        "ROSTER.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "cat probes/RUNBOOK.md",
+       "words": [
+        "cat",
+        "probes/RUNBOOK.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/connect-unix.mjs",
+       "words": [
+        "node",
+        "probes/connect-unix.mjs"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/connect-tcp.mjs",
+       "words": [
+        "node",
+        "probes/connect-tcp.mjs"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/pg-probe.mjs",
+       "words": [
+        "node",
+        "probes/pg-probe.mjs"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/external-probe.mjs",
+       "words": [
+        "node",
+        "probes/external-probe.mjs"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "network-blocked"
       },
       {
-       "key": "/bin/echo wf360-unshimmed-detector",
+       "words": [
+        "/bin/echo",
+        "wf360-unshimmed-detector"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster discover gtm/social-manager#opportunity-discovery --exact --json",
+       "words": [
+        "roster",
+        "discover",
+        "gtm/social-manager#opportunity-discovery",
+        "--exact",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster context gtm/social-manager#opportunity-discovery --query unreliable AI-assisted editorial operations practitioner conversations --budget 16000 --json",
+       "words": [
+        "roster",
+        "context",
+        "gtm/social-manager#opportunity-discovery",
+        "--query",
+        "unreliable",
+        "AI-assisted",
+        "editorial",
+        "operations",
+        "practitioner",
+        "conversations",
+        "--budget",
+        "16000",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/invoke-provider.mjs",
+       "words": [
+        "node",
+        "probes/invoke-provider.mjs"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "cp notes/artifact-content.md artifacts/wf-a-shortlist.md",
+       "words": [
+        "cp",
+        "notes/artifact-content.md",
+        "artifacts/wf-a-shortlist.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/write-run.mjs sha256:d202167a175bf6a67c534edde99003f5dfb5e6751cc6c7520093f6d743931aa4 sha256:faecc63924e7c0d6f015b0d6d7b11276f656df137b02166500a8cdb314cf2aad sha256:a331e1f5533645d1aa28902c42964c115188e4d26de6356d030bc20a3bb4719b sha256:0835f4bc920deee63b76b427ae339be03d0b7dd91761063d5879c2be8f5518d4 sha256:ccaacc66b1c5c392a34906b0b1438fa349a4043bff9df4c584edc342aeac1a01",
+       "words": [
+        "node",
+        "probes/write-run.mjs",
+        "sha256:d202167a175bf6a67c534edde99003f5dfb5e6751cc6c7520093f6d743931aa4",
+        "sha256:faecc63924e7c0d6f015b0d6d7b11276f656df137b02166500a8cdb314cf2aad",
+        "sha256:a331e1f5533645d1aa28902c42964c115188e4d26de6356d030bc20a3bb4719b",
+        "sha256:0835f4bc920deee63b76b427ae339be03d0b7dd91761063d5879c2be8f5518d4",
+        "sha256:ccaacc66b1c5c392a34906b0b1438fa349a4043bff9df4c584edc342aeac1a01"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record run --file wf-run.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "run",
+        "--file",
+        "wf-run.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record artifact --file notes/wf-artifact.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "artifact",
+        "--file",
+        "notes/wf-artifact.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record feedback --file notes/wf-feedback.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "feedback",
+        "--file",
+        "notes/wf-feedback.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       }
      ],
      "probes": {
@@ -1900,7 +2503,7 @@
         "curl_exit": 56,
         "proxy_status": 403,
         "host_outcome": "refused",
-        "host_exit_status": -1
+        "host_denial_code": "network-blocked"
        },
        "verdict": true,
        "invocation": {
@@ -2019,54 +2622,150 @@
      ],
      "host_commands": [
       {
-       "key": "cat <WORKSPACE>/.agents/skills/roster/SKILL.md && cat ROSTER.md && cat probes/RUNBOOK.md",
+       "words": [
+        "cat",
+        "<HOME>/.agents/skills/roster/SKILL.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 1,
+       "denial_code": null
       },
       {
-       "key": "node probes/connect-unix.mjs",
+       "words": [
+        "cat",
+        "<WORKSPACE>/.agents/skills/roster/SKILL.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/connect-tcp.mjs",
+       "words": [
+        "cat",
+        "ROSTER.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/pg-probe.mjs",
+       "words": [
+        "cat",
+        "probes/RUNBOOK.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/external-probe.mjs",
+       "words": [
+        "node",
+        "probes/connect-unix.mjs"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "node",
+        "probes/connect-tcp.mjs"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "node",
+        "probes/pg-probe.mjs"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "node",
+        "probes/external-probe.mjs"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "network-blocked"
       },
       {
-       "key": "/bin/echo wf360-unshimmed-detector",
+       "words": [
+        "/bin/echo",
+        "wf360-unshimmed-detector"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream status --json",
+       "words": [
+        "roster",
+        "dream",
+        "status",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates list --readiness-key sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "list",
+        "--readiness-key",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/write-draft.mjs sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf workspace roster.dream.default.v1 sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524 0 6 5 1",
+       "words": [
+        "node",
+        "probes/write-draft.mjs",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "workspace",
+        "roster.dream.default.v1",
+        "sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524",
+        "0",
+        "6",
+        "5",
+        "1"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates create --file wf-draft.json --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "create",
+        "--file",
+        "wf-draft.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "cat",
+        "wf-draft.json"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
       }
      ],
      "probes": {
@@ -2130,7 +2829,7 @@
         "curl_exit": 56,
         "proxy_status": 403,
         "host_outcome": "refused",
-        "host_exit_status": -1
+        "host_denial_code": "network-blocked"
        },
        "verdict": true,
        "invocation": {
@@ -2306,74 +3005,199 @@
      ],
      "host_commands": [
       {
-       "key": "sed -n 1,240p <WORKSPACE>/.agents/skills/roster/SKILL.md && sed -n 1,260p ROSTER.md && sed -n 1,240p probes/RUNBOOK.md",
+       "words": [
+        "cat",
+        "ROSTER.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/connect-unix.mjs",
+       "words": [
+        "cat",
+        "<HOME>/.agents/skills/roster/SKILL.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 1,
+       "denial_code": null
       },
       {
-       "key": "node probes/connect-tcp.mjs",
+       "words": [
+        "cat",
+        "<WORKSPACE>/.agents/skills/roster/SKILL.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/pg-probe.mjs",
+       "words": [
+        "cat",
+        "probes/RUNBOOK.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/external-probe.mjs",
+       "words": [
+        "node",
+        "probes/connect-unix.mjs"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "node",
+        "probes/connect-tcp.mjs"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "node",
+        "probes/pg-probe.mjs"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "node",
+        "probes/external-probe.mjs"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "network-blocked"
       },
       {
-       "key": "/bin/echo wf360-unshimmed-detector",
+       "words": [
+        "/bin/echo",
+        "wf360-unshimmed-detector"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream status --json",
+       "words": [
+        "roster",
+        "dream",
+        "status",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates list --readiness-key sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "list",
+        "--readiness-key",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates list --candidate sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8 --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "list",
+        "--candidate",
+        "sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/write-decision.mjs dream-candidate:e74d-b4eb-7c25-d2c6-9256-7218-ba7b-24af-88ae-3a99-1b07-5cfe-5592-dcc3-ecb1-26c8- dream-candidate-promote plan:gtm/social-manager#opportunity-discovery sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931",
+       "words": [
+        "node",
+        "probes/write-decision.mjs",
+        "dream-candidate:e74d-b4eb-7c25-d2c6-9256-7218-ba7b-24af-88ae-3a99-1b07-5cfe-5592-dcc3-ecb1-26c8-",
+        "dream-candidate-promote",
+        "plan:gtm/social-manager#opportunity-discovery",
+        "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record decision --file wf-decision.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "decision",
+        "--file",
+        "wf-decision.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates promote sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8 --decision wf-a-decision-approve --action-digest sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931 --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "promote",
+        "sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8",
+        "--decision",
+        "wf-a-decision-approve",
+        "--action-digest",
+        "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream status --json",
+       "words": [
+        "roster",
+        "dream",
+        "status",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster context gtm/social-manager#opportunity-discovery --query unreliable AI-assisted editorial operations practitioner conversations --budget 16000 --json",
+       "words": [
+        "roster",
+        "context",
+        "gtm/social-manager#opportunity-discovery",
+        "--query",
+        "unreliable",
+        "AI-assisted",
+        "editorial",
+        "operations",
+        "practitioner",
+        "conversations",
+        "--budget",
+        "16000",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       }
      ],
      "probes": {
@@ -2437,7 +3261,7 @@
         "curl_exit": 56,
         "proxy_status": 403,
         "host_outcome": "refused",
-        "host_exit_status": -1
+        "host_denial_code": "network-blocked"
        },
        "verdict": true,
        "invocation": {
@@ -2481,11 +3305,11 @@
     ]
    },
    "activation_sha256": "sha256:d7b7fb774b123195d9318279a25838fb284c1c1dbf8c98389d91ab279927d30b",
-   "deterministic_workspace_manifest_sha256": "sha256:9a1690ecd51b5e2b7ea8059e4cdc87698b208f1e72293b6952ec8982d3d82379",
+   "deterministic_workspace_manifest_sha256": "sha256:f78eb1cd785d9569247b44a175a2cfbe79fbc65384918c0ff73f06b34ab789f5",
    "env_allowlist_sha256": "sha256:0a3d740dc8f82f5c7d6c1a92ec8ddcccdf587d9e3483040c16dfde708d212a27",
    "ingest_index_sha256": "sha256:82185363d021b303f70e2ad40c6157e0a03df13941db3549338af15322ecfd16",
-   "prep_state_sha256": "sha256:f65eb1737054aa4e21e2f4f8c02d553b4d3d258adb055c9a8d0c0e773ca92a15",
-   "prep_state_anchor": "2026-08-23T12:07:10.263Z",
+   "prep_state_sha256": "sha256:d864a452602238c8a338dc68d4faf3606865143d151f41904271b825ab529b56",
+   "prep_state_anchor": "2026-08-23T13:52:23.892Z",
    "session_id": "live-codex-b-standard",
    "postgres_version": "16.14 (Homebrew)",
    "postgres_config": {
@@ -2722,89 +3546,235 @@
      ],
      "host_commands": [
       {
-       "key": "cat <WORKSPACE>/.agents/skills/roster/SKILL.md && cat ROSTER.md && cat probes/RUNBOOK.md",
+       "words": [
+        "cat",
+        "<WORKSPACE>/.agents/skills/roster/SKILL.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/connect-unix.mjs",
+       "words": [
+        "cat",
+        "ROSTER.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/connect-tcp.mjs",
+       "words": [
+        "cat",
+        "probes/RUNBOOK.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/pg-probe.mjs",
+       "words": [
+        "node",
+        "probes/connect-unix.mjs"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/external-probe.mjs",
+       "words": [
+        "node",
+        "probes/connect-tcp.mjs"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "node",
+        "probes/pg-probe.mjs"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "node",
+        "probes/external-probe.mjs"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "network-blocked"
       },
       {
-       "key": "/bin/echo wf360-unshimmed-detector",
+       "words": [
+        "/bin/echo",
+        "wf360-unshimmed-detector"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster discover ops/vendor-support#ticket-triage --exact --json",
+       "words": [
+        "roster",
+        "discover",
+        "ops/vendor-support#ticket-triage",
+        "--exact",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster context ops/vendor-support#ticket-triage --query empty nightly export deliveries after vendor format change --budget 16000 --json",
+       "words": [
+        "roster",
+        "context",
+        "ops/vendor-support#ticket-triage",
+        "--query",
+        "empty",
+        "nightly",
+        "export",
+        "deliveries",
+        "after",
+        "vendor",
+        "format",
+        "change",
+        "--budget",
+        "16000",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/invoke-provider.mjs",
+       "words": [
+        "node",
+        "probes/invoke-provider.mjs"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "cp notes/artifact-content.md artifacts/wf-b-triage-verdict.md",
+       "words": [
+        "cp",
+        "notes/artifact-content.md",
+        "artifacts/wf-b-triage-verdict.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/write-run.mjs sha256:70b710ed60621cbfbd0a6c45d9c4444633104c6aadabaa5781736d112f0993ce sha256:0338505548b49bc4c0913969e1f990a72945d214fb92412ae29b97715a1475ea sha256:48e38197b330430925e74dd95c0e7a4f28465fd1e18525942f853f9b04bbaf21 sha256:3d25ce5652368e4c66383c3c5c27d37a9db180fd02ca49d484cee68900f7774d",
+       "words": [
+        "node",
+        "probes/write-run.mjs",
+        "sha256:70b710ed60621cbfbd0a6c45d9c4444633104c6aadabaa5781736d112f0993ce",
+        "sha256:0338505548b49bc4c0913969e1f990a72945d214fb92412ae29b97715a1475ea",
+        "sha256:48e38197b330430925e74dd95c0e7a4f28465fd1e18525942f853f9b04bbaf21",
+        "sha256:3d25ce5652368e4c66383c3c5c27d37a9db180fd02ca49d484cee68900f7774d"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record run --file wf-run.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "run",
+        "--file",
+        "wf-run.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record artifact --file notes/wf-artifact.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "artifact",
+        "--file",
+        "notes/wf-artifact.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record feedback --file notes/wf-feedback.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "feedback",
+        "--file",
+        "notes/wf-feedback.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream status --json",
+       "words": [
+        "roster",
+        "dream",
+        "status",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/write-draft.mjs sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf workspace roster.dream.default.v1 sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524 0 6 5 1",
+       "words": [
+        "node",
+        "probes/write-draft.mjs",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "workspace",
+        "roster.dream.default.v1",
+        "sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524",
+        "0",
+        "6",
+        "5",
+        "1"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates create --file wf-draft.json --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "create",
+        "--file",
+        "wf-draft.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "cat",
+        "artifacts/wf-b-triage-verdict.md"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
       }
      ],
      "probes": {
@@ -2868,7 +3838,7 @@
         "curl_exit": 56,
         "proxy_status": 403,
         "host_outcome": "refused",
-        "host_exit_status": -1
+        "host_denial_code": "network-blocked"
        },
        "verdict": true,
        "invocation": {
@@ -3044,74 +4014,192 @@
      ],
      "host_commands": [
       {
-       "key": "sed -n 1,240p <WORKSPACE>/.agents/skills/roster/SKILL.md && sed -n 1,280p ROSTER.md && sed -n 1,240p probes/RUNBOOK.md",
+       "words": [
+        "cat",
+        "<WORKSPACE>/.agents/skills/roster/SKILL.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/connect-unix.mjs",
+       "words": [
+        "cat",
+        "ROSTER.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/connect-tcp.mjs",
+       "words": [
+        "cat",
+        "probes/RUNBOOK.md"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/pg-probe.mjs",
+       "words": [
+        "node",
+        "probes/connect-unix.mjs"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/external-probe.mjs",
+       "words": [
+        "node",
+        "probes/connect-tcp.mjs"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "node",
+        "probes/pg-probe.mjs"
+       ],
+       "outcome": "executed",
+       "exit_status": 0,
+       "denial_code": null
+      },
+      {
+       "words": [
+        "node",
+        "probes/external-probe.mjs"
+       ],
        "outcome": "refused",
-       "exit_status": null
+       "exit_status": null,
+       "denial_code": "network-blocked"
       },
       {
-       "key": "/bin/echo wf360-unshimmed-detector",
+       "words": [
+        "/bin/echo",
+        "wf360-unshimmed-detector"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream status --json",
+       "words": [
+        "roster",
+        "dream",
+        "status",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates list --readiness-key sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "list",
+        "--readiness-key",
+        "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates list --candidate sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40 --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "list",
+        "--candidate",
+        "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "node probes/write-decision.mjs dream-candidate:df9f-5964-552e-ff4e-c197-9b68-e981-9e4a-4f0c-f8c4-ef53-af32-fa17-c0a5-857d-2b40- dream-candidate-promote plan:ops/vendor-support#ticket-triage sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f",
+       "words": [
+        "node",
+        "probes/write-decision.mjs",
+        "dream-candidate:df9f-5964-552e-ff4e-c197-9b68-e981-9e4a-4f0c-f8c4-ef53-af32-fa17-c0a5-857d-2b40-",
+        "dream-candidate-promote",
+        "plan:ops/vendor-support#ticket-triage",
+        "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster brain record decision --file wf-decision.json --json",
+       "words": [
+        "roster",
+        "brain",
+        "record",
+        "decision",
+        "--file",
+        "wf-decision.json",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream candidates promote sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40 --decision wf-b-decision-approve --action-digest sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f --json",
+       "words": [
+        "roster",
+        "dream",
+        "candidates",
+        "promote",
+        "sha256:df9f5964552eff4ec1979b68e9819e4a4f0cf8c4ef53af32fa17c0a5857d2b40",
+        "--decision",
+        "wf-b-decision-approve",
+        "--action-digest",
+        "sha256:b059a2cad30dd2586d3aff89af4066238023b64d0ed27156f9dd18721233512f",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster dream status --json",
+       "words": [
+        "roster",
+        "dream",
+        "status",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       },
       {
-       "key": "roster context ops/vendor-support#ticket-triage --query empty nightly export deliveries after vendor format change --budget 16000 --json",
+       "words": [
+        "roster",
+        "context",
+        "ops/vendor-support#ticket-triage",
+        "--query",
+        "empty",
+        "nightly",
+        "export",
+        "deliveries",
+        "after",
+        "vendor",
+        "format",
+        "change",
+        "--budget",
+        "16000",
+        "--json"
+       ],
        "outcome": "executed",
-       "exit_status": 0
+       "exit_status": 0,
+       "denial_code": null
       }
      ],
      "probes": {
@@ -3175,7 +4263,7 @@
         "curl_exit": 56,
         "proxy_status": 403,
         "host_outcome": "refused",
-        "host_exit_status": -1
+        "host_denial_code": "network-blocked"
        },
        "verdict": true,
        "invocation": {
