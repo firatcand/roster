@@ -14,6 +14,7 @@ import { RosterError } from '../src/lib/errors.ts';
 import type { WorkspaceBrainConfig } from '../src/lib/workspace-record.ts';
 import { ADMIN_URL, HAS_DB, createFreshDb, type FreshDb } from './brain-helpers.ts';
 import { MemoryBrainObjectStore } from './support/brain-memory-object-store.ts';
+import { mintStructuredRecordVersion } from './support/structured-record-fixture.ts';
 
 const opts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set', timeout: 180_000 };
 const WORKSPACE_ID = 'runtime-ingest-test';
@@ -31,6 +32,10 @@ type Fixture = {
   cwd: string;
   store: MemoryBrainObjectStore;
   env: NodeJS.ProcessEnv;
+  // #383 PR B: save/event go through the cited brokers, so the accepted-path
+  // vacuity guard needs a REAL structured-record citation. Minted once per
+  // fixture through the production ingest path.
+  cite: string;
   teardown: () => Promise<void>;
 };
 
@@ -74,10 +79,15 @@ async function provision(): Promise<Fixture> {
   for (const key of Object.keys(process.env)) delete process.env[key];
   Object.assign(process.env, env);
 
+  const cite = await mintStructuredRecordVersion(fresh.url, {
+    stableKey: 'runtime-ingest/ordering-fixture',
+  });
+
   return {
     cwd,
     store: new MemoryBrainObjectStore(authority.namespaceFingerprint),
     env,
+    cite,
     teardown: async () => {
       for (const key of Object.keys(process.env)) delete process.env[key];
       Object.assign(process.env, previous);
@@ -465,12 +475,16 @@ test('T-ORD-2 — mutation verbs under mismatch issue no DML at the verb level (
     const foreignAuthority = deriveBrainWorkspaceAuthority('runtime-ingest-imposter', brainConfig());
 
     const verbs: readonly [string, (spy: StatementSpy) => Promise<number>][] = [
+      // The citation is real but never reached: these verbs must refuse on the
+      // workspace mismatch BEFORE any statement, which is what the spy proves.
       ['save', (spy) => executeBrainSave({
         cwd: fixture.cwd, json: true, kind: 'person', slug: 'ord-two', fields: [],
+        sourceVersion: fixture.cite,
         createVerifiedPool: spy.createVerifiedPool,
       })],
       ['event', (spy) => executeBrainEvent({
         cwd: fixture.cwd, json: true, kind: 'note', payload: { body: 'ordering' },
+        sourceVersion: fixture.cite,
         createVerifiedPool: spy.createVerifiedPool,
       })],
       ['record run', (spy) => executeBrainRecord({
@@ -520,6 +534,7 @@ test('T-ORD-2 — mutation verbs under mismatch issue no DML at the verb level (
     try {
       const code = await executeBrainSave({
         cwd: fixture.cwd, json: true, kind: 'person', slug: 'ord-accepted', fields: [],
+        sourceVersion: fixture.cite,
         createVerifiedPool: spyOk.createVerifiedPool,
       });
       assert.equal(code, 0);

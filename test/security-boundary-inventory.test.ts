@@ -10,14 +10,21 @@
 // member of no other role — so "nothing else, nowhere else" is proven against
 // every reachable path, not only direct grantee rows.
 //
-// The direct-INSERT residual is pinned in THREE ownership classes (r1 blocker 1):
-//   - #383-PR-B-owned: entities/events/facts — 383.plan.md:724 registers exactly
-//     these in runtime_protected_tables (+ entity_merges, already broker-only).
-//   - #397-owned: edges — 383.plan.md:751.
+// The direct-INSERT residual was pinned in THREE ownership classes (r1 blocker 1).
+// ONE HAS SINCE CLOSED — this pin is doing exactly the job it was written for:
+//   - #383-PR-B-owned: entities/events/facts — **CLOSED**. Its migration
+//     registers exactly these in runtime_protected_tables (+ entity_merges) and
+//     revokes INSERT from PUBLIC and every registered role, so they now sit in
+//     EXPECTED_PROTECTED_REGISTRY and the semantic write path is the three
+//     SECURITY DEFINER `*_cited` brokers.
+//   - #397-owned: edges — 383.plan.md:751. STILL OPEN; `brain link` stays
+//     uncited until #397 registers edges the same way.
 //   - UNOWNED: documents/files/mounts — a #364-discovered residual whose
 //     closure is tracked by issue #408 (no broker existed before #364).
+//     STILL OPEN.
 // Any NEW table appearing here without a tracked owner is a finding, not drift
-// to be waved through.
+// to be waved through. A class may only be retired by the owner that closes it,
+// and retiring one is a deliberate edit here — never a loosened assertion.
 //
 // NOTE (CI): the dbOpts-gated tests in this file require a credentialed
 // PostgreSQL (ROSTER_BRAIN_ADMIN_URL); they skip visibly without it and MUST
@@ -135,10 +142,18 @@ const dbOpts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set' };
 const ROOT = process.cwd();
 
 // The exact partition of brain.* tables on a fully migrated fresh Brain.
-// Registry-protected (brain_meta.runtime_protected_tables, 011/012): no INSERT.
+// Registry-protected (brain_meta.runtime_protected_tables, 011/012/016): no INSERT.
+// #383-PR-B's migration registers entities/events/facts (+ entity_merges, which
+// was already broker-only by name) here, which is what makes their closure
+// STRUCTURAL: applyGrants withholds INSERT from any registered table forever,
+// rather than by a hardcoded exception it could later drop.
 const EXPECTED_PROTECTED_REGISTRY = [
   'chunk_embeddings',
   'embedding_indexes',
+  'entities',
+  'entity_merges',
+  'events',
+  'facts',
   'ingest_intents',
   'logical_sources',
   'source_chunks',
@@ -149,31 +164,48 @@ const EXPECTED_PROTECTED_REGISTRY = [
   'source_versions',
 ] as const;
 
-// Broker-only by name (ROS-146): written solely through brain.merge_entities().
-const EXPECTED_BROKER_ONLY_TABLES = ['entity_aliases', 'entity_merges'] as const;
+// Broker-only by name (ROS-146): written solely through the merge broker.
+// entity_merges left this class for the registry above when #383-PR-B landed —
+// same posture, now enforced by the registry instead of by name.
+const EXPECTED_BROKER_ONLY_TABLES = ['entity_aliases'] as const;
 
 // The AC3 residual: tables still accepting DIRECT runtime column-level INSERT
 // (roles.ts:363-389), split by closure owner (r1 blocker 1 — the classes are
 // the deliverable; a shrink must retire the OWNED class that landed, and the
 // UNOWNED class may only shrink via its own filed issue).
-const RESIDUAL_383B_OWNED = ['entities', 'events', 'facts'] as const; // 383.plan.md:724
+//
+// CLOSED by #383-PR-B: entities/events/facts. That class is retired exactly as
+// this pin's contract required — the migration registers them runtime-protected
+// and revokes INSERT from PUBLIC and from every registered role, so the harness
+// this file wrote in advance now proves the closure instead of the residual.
+// The behavioral seals at the bottom flipped with it: the entities INSERT that
+// was the positive control is now a refusal, and `edges` carries the control.
 const RESIDUAL_397_OWNED = ['edges'] as const; // 383.plan.md:751
 // TRACKING ISSUE: #408 (unowned documents/files/mounts direct-INSERT residual).
 const RESIDUAL_UNOWNED = ['documents', 'files', 'mounts'] as const;
 const EXPECTED_DIRECT_INSERT_TABLES = [
-  ...RESIDUAL_383B_OWNED,
   ...RESIDUAL_397_OWNED,
   ...RESIDUAL_UNOWNED,
 ].sort();
 
 // The complete broker EXECUTE surface in the brain/brain_evidence/brain_meta
-// schemas. `entities_set_canonical` carries default PUBLIC EXECUTE but is a
-// trigger function — direct invocation is refused by PostgreSQL itself (proven
-// below), so it adds no reachable surface.
+// schemas, as reshaped by #383-PR-B:
+//   - the three `*_cited` SECURITY DEFINER brokers are the ONLY semantic write
+//     path now that entities/facts/events hold no direct INSERT;
+//   - the uncited 3-arg `merge_entities` is DROPPED, not merely ungranted, so
+//     no caller can reach a merge that skips the citation gate;
+//   - `entities_set_canonical` has left this list entirely. It previously
+//     carried default PUBLIC EXECUTE and was tolerated as inert (a trigger
+//     function PostgreSQL refuses to invoke directly); the migration revokes
+//     that grant, so "no brain function is PUBLIC-executable" is now uniform
+//     with no grandfathered exception. The seal below tracks the change:
+//     the refusal is now `permission denied`, which is a STRONGER refusal than
+//     the structural one it replaces, and both are asserted.
 const EXPECTED_BRAIN_EXECUTABLE = [
+  'brain.append_event_cited(p_entity_id bigint, p_kind text, p_payload jsonb, p_actor text, p_source_version_id text)',
   'brain.canonical_id(start_id bigint)',
-  'brain.entities_set_canonical()',
-  'brain.merge_entities(p_from bigint, p_into bigint, p_actor text)',
+  'brain.merge_entities_cited(p_from bigint, p_into bigint, p_actor text, p_source_version_id text)',
+  'brain.save_entity_cited(p_kind text, p_slug text, p_title text, p_fields jsonb, p_source text, p_confidence numeric, p_actor text, p_source_version_id text)',
 ] as const;
 
 const EXPECTED_EVIDENCE_EXECUTABLE = [
@@ -189,7 +221,7 @@ const EXPECTED_EVIDENCE_EXECUTABLE = [
   'brain_evidence.verify_dream_subject_governor(p_candidate_id text)',
 ] as const;
 
-test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set (acceptance 3 partial; residuals: 383-B{entities,events,facts} / 397{edges} / UNOWNED{documents,files,mounts})', dbOpts, async () => {
+test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set (acceptance 3 partial; 383-B{entities,events,facts} CLOSED; residuals: 397{edges} / UNOWNED{documents,files,mounts})', dbOpts, async () => {
   const fresh = await createFreshDb();
   const pool = createBrainPool('admin', fresh.url);
   let password = '';
@@ -269,9 +301,10 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
       assert.deepEqual(
         insertable,
         EXPECTED_DIRECT_INSERT_TABLES.map((t) => `brain.${t}`),
-        'EFFECTIVE INSERT reachability (incl. PUBLIC + role inheritance) is exactly the three-class residual: '
-          + `383-B-owned {${RESIDUAL_383B_OWNED.join(',')}}, 397-owned {${RESIDUAL_397_OWNED.join(',')}}, `
-          + `UNOWNED {${RESIDUAL_UNOWNED.join(',')}} (tracking issue #408 — see file header)`,
+        'EFFECTIVE INSERT reachability (incl. PUBLIC + role inheritance) is exactly the OPEN residual: '
+          + `397-owned {${RESIDUAL_397_OWNED.join(',')}}, UNOWNED {${RESIDUAL_UNOWNED.join(',')}} `
+          + '(tracking issue #408 — see file header). #383-PR-B CLOSED entities/events/facts; '
+          + 'their reappearance here would be a REGRESSION of that closure, not new drift',
       );
       for (const row of dml) {
         assert.ok(!row.t_insert, `${row.rel}: table-level INSERT must not be reachable (all INSERT is column-scoped)`);
@@ -325,7 +358,8 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
       assert.deepEqual(
         executable.filter((r) => r.nspname === 'brain').map((r) => r.sig),
         [...EXPECTED_BRAIN_EXECUTABLE],
-        'brain EXECUTE surface is exactly canonical_id + merge broker (+ inert trigger fn)',
+        'brain EXECUTE surface is exactly canonical_id + the three cited semantic brokers '
+          + '(#383-PR-B: the uncited merge broker is dropped and the trigger fn is no longer PUBLIC-executable)',
       );
       assert.deepEqual(
         executable.filter((r) => r.nspname === 'brain_evidence').map((r) => r.sig),
@@ -349,13 +383,39 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
       await admin.end();
     }
 
-    // Behavioral seals over the characterization: the residual INSERT path
-    // really works (brain-append-only:69's finding, kept honest), a protected
-    // table really refuses, and the PUBLIC-executable trigger fn is uninvocable.
+    // Behavioral seals over the characterization: the REMAINING residual INSERT
+    // path really works (kept honest so the pin can never pass by describing a
+    // residual that already closed), a protected table really refuses, and the
+    // trigger fn is unreachable.
     const rt = await runtimeClient(fresh.url, password, fresh.role);
     try {
-      const ok = await rt.query(`INSERT INTO brain.entities (kind, slug) VALUES ('person', 'char-pin') RETURNING id`);
+      // Positive control, now carried by `edges` — the #397-owned residual.
+      // It was `entities` until #383-PR-B closed that class; a control on a
+      // closed table would assert the opposite of the truth.
+      const ok = await rt.query(
+        `INSERT INTO brain.edges (src_id, dst_id, rel) VALUES (1, 2, 'char-pin') RETURNING id`,
+      );
       assert.ok(ok.rows[0]!.id, 'positive control: the direct-INSERT residual is real, not a stale pin');
+      // Negative control for the class #383-PR-B closed: a direct write to a
+      // now-protected semantic table is refused by GRANT, before the citation
+      // trigger is ever consulted.
+      await assert.rejects(
+        rt.query(`INSERT INTO brain.entities (kind, slug) VALUES ('person', 'char-pin') RETURNING id`),
+        /permission denied/i,
+        '#383-PR-B closure: entities refuses direct runtime INSERT',
+      );
+      // Real column lists per table: a statement that fails on an unknown
+      // column would "reject" without proving anything about the grant.
+      for (const [table, columns, values] of [
+        ['facts', '(entity_id, key, value)', `(1, 'k', '"v"'::jsonb)`],
+        ['events', '(entity_id, kind)', `(1, 'k')`],
+      ] as const) {
+        await assert.rejects(
+          rt.query(`INSERT INTO brain.${table} ${columns} VALUES ${values}`),
+          /permission denied/i,
+          `#383-PR-B closure: ${table} refuses direct runtime INSERT`,
+        );
+      }
       const zeros = '0'.repeat(64);
       await assert.rejects(
         rt.query(
@@ -365,10 +425,20 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
         /permission denied/i,
         'registry-protected table refuses direct runtime INSERT',
       );
+      // #383-PR-B revoked the trigger function's PUBLIC EXECUTE, so the refusal
+      // is now a GRANT refusal rather than PostgreSQL's structural one. Both are
+      // refusals; this is the stronger of the two, and pinning the exact reason
+      // is what would catch the grant silently coming back.
       await assert.rejects(
         rt.query(`SELECT brain.entities_set_canonical()`),
-        /trigger functions can only be called as triggers/i,
-        'the PUBLIC-executable trigger function is structurally uninvocable',
+        /permission denied/i,
+        'the trigger function is not PUBLIC-executable after #383-PR-B',
+      );
+      // The uncited 3-arg merge broker is DROPPED, not merely ungranted.
+      await assert.rejects(
+        rt.query(`SELECT brain.merge_entities(1, 2, 'a')`),
+        /does not exist/i,
+        'the uncited merge broker is removed, so no caller can skip the citation gate',
       );
     } finally {
       await rt.end();
