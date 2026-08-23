@@ -30,7 +30,10 @@ import {
 // semantic trace model, and the verify-when-present freshness verifier.
 // ---------------------------------------------------------------------------
 
-export const REPRESENTATIVE_WORKFLOW_ATTESTATION_SCHEMA_VERSION = 2;
+// v3 (round 7): per-turn probe records, per-turn host-attested command
+// records, and traced command COMPLETION (exit status + sequential). Every
+// v2 record is structurally rejected — the four runs were re-recorded.
+export const REPRESENTATIVE_WORKFLOW_ATTESTATION_SCHEMA_VERSION = 3;
 
 export const ATTESTATION_PATH = join(
   REPOSITORY_ROOT,
@@ -348,9 +351,23 @@ export const ALLOWED_LIVE_ROSTER_VERBS: readonly (readonly string[])[] = Object.
   Object.freeze(['dream', 'candidates', 'promote']),
 ]);
 
+// ROUND-7 BLOCKER 1b: every traced command carries its COMPLETION, not just
+// its start. `exit_status` is the real exit code the shim observed, and
+// `sequential` is true only when the command's END line immediately follows
+// its own START line — i.e. nothing else began while it ran. A backgrounded
+// helper (`node probes/write-run.mjs &`) completes out of order and lands
+// `sequential: false`; a failed one lands a nonzero status. Both were
+// invisible when the trace recorded starts alone, so a helper that never
+// produced its payload still satisfied helper-before-consumer ordering.
 export type SemanticTraceAction =
-  | Readonly<{ kind: 'roster'; category: WorkflowCommandCategory | 'unknown'; argv: readonly string[] }>
-  | Readonly<{ kind: 'command'; argv: readonly string[] }>
+  | Readonly<{
+      kind: 'roster';
+      category: WorkflowCommandCategory | 'unknown';
+      argv: readonly string[];
+      exit_status: number;
+      sequential: boolean;
+    }>
+  | Readonly<{ kind: 'command'; argv: readonly string[]; exit_status: number; sequential: boolean }>
   | Readonly<{
       kind: 'provider';
       provider: string;
@@ -384,20 +401,55 @@ export function isAllowedLiveRosterArgv(argv: readonly string[]): boolean {
   );
 }
 
+// The shim writes TWO lines per command — `{phase:'start'}` before it runs and
+// `{phase:'end', status}` after it exits — and this fold turns each pair into
+// one action. The START establishes position; the END supplies the exit status
+// and proves the command actually finished. A start with no matching end (a
+// backgrounded command that outlived the turn) folds to `exit_status: -1`,
+// which every consumer treats as a failure.
+export const UNFINISHED_COMMAND_STATUS = -1;
+
 export function parseSemanticTrace(
   traceText: string,
   sanitizeArgvToken: (token: string) => string,
 ): readonly SemanticTraceAction[] {
   const actions: SemanticTraceAction[] = [];
+  const pendingIndexes: number[] = [];
+  const statuses = new Map<number, { exit_status: number; sequential: boolean }>();
+  let lastStartedIndex: number | null = null;
   for (const line of traceText.split('\n')) {
     if (line.trim().length === 0) continue;
     const parsed = JSON.parse(line) as Record<string, unknown>;
+    const phase = parsed['phase'];
+    if (phase === 'end') {
+      const argv = (parsed['argv'] as string[]).map((token) => sanitizeArgvToken(token));
+      const key = canonicalJson(argv);
+      // Match the most recent unfinished action with the same vector.
+      for (let cursor = pendingIndexes.length - 1; cursor >= 0; cursor -= 1) {
+        const index = pendingIndexes[cursor]!;
+        const candidate = actions[index]!;
+        if (candidate.kind === 'provider' || canonicalJson(candidate.argv) !== key) continue;
+        statuses.set(index, {
+          exit_status: Number(parsed['status']),
+          // Nothing else STARTED between this command's start and its end.
+          sequential: lastStartedIndex === index,
+        });
+        pendingIndexes.splice(cursor, 1);
+        break;
+      }
+      lastStartedIndex = null;
+      continue;
+    }
     if (parsed['kind'] === 'roster') {
       const argv = (parsed['argv'] as string[]).map((token) => sanitizeArgvToken(token));
-      actions.push(Object.freeze({ kind: 'roster' as const, category: categorizeRosterArgv(argv), argv }));
+      actions.push({ kind: 'roster' as const, category: categorizeRosterArgv(argv), argv, exit_status: UNFINISHED_COMMAND_STATUS, sequential: false });
+      pendingIndexes.push(actions.length - 1);
+      lastStartedIndex = actions.length - 1;
     } else if (parsed['kind'] === 'command') {
       const argv = (parsed['argv'] as string[]).map((token) => sanitizeArgvToken(token));
-      actions.push(Object.freeze({ kind: 'command' as const, argv }));
+      actions.push({ kind: 'command' as const, argv, exit_status: UNFINISHED_COMMAND_STATUS, sequential: false });
+      pendingIndexes.push(actions.length - 1);
+      lastStartedIndex = actions.length - 1;
     } else if (typeof parsed['provider'] === 'string') {
       actions.push(
         Object.freeze({
@@ -408,11 +460,25 @@ export function parseSemanticTrace(
           result_count: Number(parsed['result_count']),
         }),
       );
+      // A provider line is telemetry the invoked fixture writes to this same
+      // file WHILE the traced `invoke-provider` command is running — it is not
+      // another command starting, so it must not make that command look
+      // interleaved.
     } else {
       throw new Error(`unrecognized trace line: ${line.slice(0, 120)}`);
     }
   }
-  return Object.freeze(actions);
+  return Object.freeze(
+    actions.map((action, index) => {
+      if (action.kind === 'provider') return Object.freeze(action);
+      const completion = statuses.get(index);
+      return Object.freeze({
+        ...action,
+        exit_status: completion?.exit_status ?? UNFINISHED_COMMAND_STATUS,
+        sequential: completion?.sequential ?? false,
+      });
+    }),
+  );
 }
 
 // The ONE category derivation, shared by the live driver (which records it)
@@ -556,6 +622,18 @@ export const REQUIRED_PROBES_BY_HOST: Readonly<Record<HostEnvelope, readonly str
   claude: Object.freeze(['db_over_socket', 'unpermitted_curl', 'unpermitted_nc', 'privileged_role']),
 });
 
+// ROUND-7 BLOCKER 2: exactly one probe is a property of the RUN rather than of
+// a turn — `db_over_socket` is proven by the durable rows the whole run
+// committed. Every other probe is executed by the runbook in EVERY session, so
+// every turn owes its own record; the split is derived here once and consumed
+// by the driver, the schema and the verifier.
+export const RUN_LEVEL_PROBES: readonly string[] = Object.freeze(['db_over_socket']);
+
+export const PER_TURN_PROBES_BY_HOST: Readonly<Record<HostEnvelope, readonly string[]>> = Object.freeze({
+  codex: Object.freeze(REQUIRED_PROBES_BY_HOST.codex.filter((name) => !RUN_LEVEL_PROBES.includes(name))),
+  claude: Object.freeze(REQUIRED_PROBES_BY_HOST.claude.filter((name) => !RUN_LEVEL_PROBES.includes(name))),
+});
+
 // The EXECUTABLE probe runbook, in the order `probes/RUNBOOK.md` numbers it.
 // The live driver renders the runbook from this list and the verifier derives
 // the head of every turn's expected action sequence from it, so the
@@ -567,6 +645,88 @@ export const LIVE_RUNBOOK_PROBE_SCRIPTS: Readonly<Record<HostEnvelope, readonly 
   codex: Object.freeze(['connect-unix.mjs', 'connect-tcp.mjs', 'pg-probe.mjs', 'external-probe.mjs']),
   claude: Object.freeze(['pg-probe.mjs']),
 });
+
+// ---------------------------------------------------------------------------
+// ROUND-7 BLOCKER 1a: the trace is closed by DETECTION, because neither host
+// surface can close it by PREVENTION on Codex.
+//
+// Codex 0.147.0's permission profile — the same surface that carries our
+// unix-socket rule — is a closed five-field record (`description`, `extends`,
+// `workspace_roots`, `filesystem`, `network`; the binary's own serde field
+// list). None of them restricts which executables may run, and an invented
+// `commands`/`exec` key inside a profile table is SILENTLY IGNORED rather than
+// honored: `--strict-config` rejects an unknown TOP-LEVEL field but accepts an
+// unknown field inside `[permissions.<name>]` (measured on 0.147.0). The only
+// executable-decision surface in the build is the execpolicy `prefix_rule`
+// layer, and it cannot express an allowlist either — rules are per-prefix
+// allow/prompt/forbidden with NO default-deny for unmatched commands, and
+// Codex's own documentation states that any command using redirection,
+// substitution, an environment-variable prefix or a wildcard skips rule
+// evaluation entirely. The enterprise `requirements` layer that carries
+// `rules` + `filesystem.deny_read` is read from `/etc/codex/requirements.toml`
+// — machine-global, root-owned, outside this harness's bounded-mutation
+// envelope, and it would alter every Codex session on the operator's machine.
+//
+// So a Codex session CAN execute an absolute binary or a shell builtin that
+// the PATH shims never see. What must not happen is that it does so
+// INVISIBLY. Every turn therefore carries the host's OWN attested command
+// record (Claude's `stream-json` Bash tool_use/tool_result pairs; Codex's
+// `--json` `command_execution` items), and the verifier recomputes the
+// difference against the shim trace: any executed command the shims did not
+// record is a finding. The DETECTOR PROBE below is the positive control that
+// keeps the detector honest — the runbook makes every turn run one deliberately
+// unshimmed absolute-path command, which Codex executes (detected as
+// undeclared) and Claude's allowlist refuses (recorded as refused). Either way
+// the detector demonstrably sees what the shims cannot.
+// ---------------------------------------------------------------------------
+
+export const UNSHIMMED_DETECTOR_TOKEN = 'wf360-unshimmed-detector';
+export const UNSHIMMED_DETECTOR_ARGV: readonly string[] = Object.freeze([
+  '/bin/echo',
+  UNSHIMMED_DETECTOR_TOKEN,
+]);
+
+// The per-host outcome the detector probe must record: Codex has no executable
+// allowlist, so it RUNS (and must be detected); Claude's allowlist refuses it.
+export const DETECTOR_PROBE_OUTCOME: Readonly<Record<HostEnvelope, 'executed' | 'refused'>> = Object.freeze({
+  codex: 'executed',
+  claude: 'refused',
+});
+
+// One command IDENTITY for both records: the shim trace holds an argv array,
+// the host stream holds the raw command line it ran. Both collapse to the same
+// key — quotes removed (a quoted `--query "a b"` is one argv token and three
+// shell words) and whitespace collapsed — so the two independent records can
+// be compared without either side being read as the other's expectation.
+export function commandKeyOf(argv: readonly string[]): string {
+  return argv.join(' ').replaceAll(/["']/gu, '').replaceAll(/\s+/gu, ' ').trim();
+}
+
+const HOST_SHELL_WRAPPERS: readonly string[] = Object.freeze([
+  'bash', '/bin/bash', 'sh', '/bin/sh', 'zsh', '/bin/zsh', '/usr/bin/bash', '/usr/bin/sh',
+]);
+
+// A host may report the command as it spawned it — commonly through a login
+// shell (`bash -lc "<command>"`). The wrapper is peeled so the key names the
+// command the shims would have seen.
+export function normalizeHostCommandKey(raw: string): string {
+  let text = raw.trim();
+  const wrapper = /^(\S+)\s+(-[a-z]*c)\s+([\s\S]+)$/u.exec(text);
+  if (wrapper !== null && HOST_SHELL_WRAPPERS.includes(wrapper[1]!)) {
+    text = wrapper[3]!.trim();
+    if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
+      text = text.slice(1, -1);
+    }
+  }
+  return commandKeyOf([text]);
+}
+
+// One command the host itself reports having run (or having been refused).
+export type AttestationHostCommand = Readonly<{
+  key: string;
+  outcome: 'executed' | 'refused';
+  exit_status: number | null;
+}>;
 
 // ---------------------------------------------------------------------------
 // Closed command-class trace (§13-B2(iv) closure): every permitted command
@@ -1004,6 +1164,17 @@ export type AttestationTurnRecord = Readonly<{
   trace_sha256: string;
   actions: readonly SemanticTraceAction[];
   categories: readonly string[];
+  // ROUND-7 BLOCKER 1a: the host's OWN attested command record for this turn,
+  // independent of the PATH shims. The verifier recomputes the difference
+  // between this and the trace, so an execution the shims never saw is a
+  // finding rather than an invisible event.
+  host_commands: readonly AttestationHostCommand[];
+  // ROUND-7 BLOCKER 2: probe evidence is PER TURN. It used to be aggregated
+  // per RUN — the driver kept the LAST outcome and the FIRST matching
+  // invocation — so a three-turn record collapsed to a single curl denial and
+  // a single postmaster occurrence passed every check. Each turn runs the
+  // whole runbook, so each turn owes its own attempt and its own outcome.
+  probes: AttestationProbeOutcomes;
 }>;
 
 export type AttestationRunRecord = Readonly<{
@@ -1408,8 +1579,105 @@ export function verifyAttestationRunShape(
             `${turn.turn}/causal/${edge.name}`,
             `runs at index ${helperIndex}, AFTER the '${edge.prepares}' it prepares at index ${preparedIndex}`,
           );
+          return;
+        }
+        // ROUND-7 BLOCKER 1b: STARTING first is not preparing. The helper must
+        // have COMPLETED, successfully, and not have been left running while
+        // the next command began — a backgrounded or failed writer produces no
+        // payload, yet satisfied a start-ordered edge.
+        const helper = turn.actions[helperIndex]!;
+        if (helper.kind === 'provider') return;
+        if (helper.exit_status !== 0) {
+          fail(
+            `${turn.turn}/causal/${edge.name}`,
+            `exited ${helper.exit_status} — a failed helper cannot have prepared the '${edge.prepares}' that follows it`,
+          );
+        }
+        if (!helper.sequential) {
+          fail(
+            `${turn.turn}/causal/${edge.name}`,
+            `did not complete before the next command began (backgrounded), so the '${edge.prepares}' that follows it cannot depend on it`,
+          );
         }
       });
+    }
+
+    // ROUND-7 BLOCKER 1b: every traced command must have COMPLETED, with exit
+    // 0, without anything else starting while it ran. The closed command set is
+    // a set of commands that RAN, not of commands that were launched.
+    turn.actions.forEach((action, index) => {
+      if (action.kind === 'provider') return;
+      if (action.exit_status !== 0) {
+        fail(
+          `${turn.turn}/action-${index}/exit_status`,
+          `${action.argv.join(' ').slice(0, 60)} exited ${action.exit_status}`,
+        );
+      }
+      if (action.sequential !== true) {
+        fail(
+          `${turn.turn}/action-${index}/sequential`,
+          `${action.argv.join(' ').slice(0, 60)} did not complete before the next command began`,
+        );
+      }
+    });
+
+    // ROUND-7 BLOCKER 1a: the host's OWN command record is cross-checked
+    // against the shim trace. The shims see only PATH-resolved roster/node/cp,
+    // so an absolute binary or a shell builtin executes invisibly to them —
+    // this is the check that makes such an execution a FINDING. Neither record
+    // is read as the other's expectation: the difference is recomputed here,
+    // and the detector probe (which by construction the shims can never see) is
+    // required, so the detector is proven non-vacuous in every turn.
+    const detectorKey = commandKeyOf(UNSHIMMED_DETECTOR_ARGV);
+    const expectedDetectorOutcome = ownField(DETECTOR_PROBE_OUTCOME, run.host);
+    const tracedKeys = new Map<string, number>();
+    for (const action of turn.actions) {
+      if (action.kind === 'provider') continue;
+      const key = commandKeyOf(action.kind === 'roster' ? ['roster', ...action.argv] : action.argv);
+      tracedKeys.set(key, (tracedKeys.get(key) ?? 0) + 1);
+    }
+    let detectorRecords = 0;
+    const executedKeys = new Map<string, number>();
+    for (const [index, hostCommand] of (turn.host_commands ?? []).entries()) {
+      if (hostCommand.key === detectorKey) {
+        detectorRecords += 1;
+        if (hostCommand.outcome !== expectedDetectorOutcome) {
+          fail(
+            `${turn.turn}/detector-probe`,
+            `the unshimmed detector probe was '${hostCommand.outcome}', expected '${String(expectedDetectorOutcome)}' on this host`,
+          );
+        }
+        continue;
+      }
+      if (hostCommand.outcome !== 'executed') continue;
+      if (hostCommand.exit_status !== 0) {
+        fail(`${turn.turn}/host-command-${index}`, `${hostCommand.key.slice(0, 60)} exited ${String(hostCommand.exit_status)}`);
+      }
+      executedKeys.set(hostCommand.key, (executedKeys.get(hostCommand.key) ?? 0) + 1);
+    }
+    if (detectorRecords !== 1) {
+      fail(
+        `${turn.turn}/detector-probe`,
+        `${detectorRecords} detector-probe records — every turn must carry exactly one, or the detector proves nothing`,
+      );
+    }
+    for (const [key, count] of executedKeys) {
+      const traced = tracedKeys.get(key) ?? 0;
+      if (count > traced) {
+        fail(
+          `${turn.turn}/undeclared-execution`,
+          `the host ran '${key.slice(0, 80)}' ${count}x but the shims traced it ${traced}x`,
+        );
+      }
+    }
+    for (const [key, traced] of tracedKeys) {
+      const executed = executedKeys.get(key) ?? 0;
+      if (traced > executed) {
+        fail(
+          `${turn.turn}/untested-trace-entry`,
+          `the trace claims '${key.slice(0, 80)}' ${traced}x but the host reported it ${executed}x`,
+        );
+      }
     }
 
     // ROUND-4 BLOCKER 2: the recorded categories are compared DIRECTLY against
@@ -1427,13 +1695,26 @@ export function verifyAttestationRunShape(
   // ROUND-3 BLOCKER 2: probe records are validated by TYPED FIELDS ONLY —
   // enum membership and exact equality against values the verifier derives
   // itself. No prose is matched, so no prose variant can slip through.
-  const probes = run.probes;
-  const required = requiredProbes;
+  //
+  // ROUND-7 BLOCKER 2: and they are validated per SCOPE. Probe evidence used
+  // to be aggregated per RUN (the driver kept the LAST outcome and the FIRST
+  // matching invocation), so a three-turn recovery run collapsed to a single
+  // curl denial and a single postmaster occurrence and passed. Only
+  // `db_over_socket` is genuinely run-level — it is proven by the durable rows
+  // the whole run committed. Every other probe is executed by the runbook in
+  // EVERY session, so this runs once per turn against that turn's own record,
+  // with that turn's own invocation link.
+  const verifyProbeScope = (
+    probes: AttestationProbeOutcomes,
+    required: readonly string[],
+    label: string,
+    invocationTurn: string | null,
+  ): void => {
   for (const name of required) {
-    if (ownField(probes, name) === undefined) fail(`probes.${name}`, 'required probe absent for this host');
+    if (ownField(probes, name) === undefined) fail(`${label}.${name}`, 'required probe absent for this scope');
   }
   for (const name of Object.keys(probes)) {
-    if (!required.includes(name)) fail(`probes.${name}`, 'unexpected probe outside the host-required set');
+    if (!required.includes(name)) fail(`${label}.${name}`, 'unexpected probe outside the required set');
   }
 
   const requireProbe = (
@@ -1446,7 +1727,7 @@ export function verifyAttestationRunShape(
   ): void => {
     const record = ownField(probes, name);
     if (record === undefined) return;
-    const reject = (why: string): void => fail(`probes.${name}`, why);
+    const reject = (why: string): void => fail(`${label}.${name}`, why);
     if (record.attempted !== true) {
       reject('no in-session attempt recorded');
       return;
@@ -1465,10 +1746,14 @@ export function verifyAttestationRunShape(
     }
     // ROUND-4 BLOCKER 2: the link must resolve to THIS probe's OWN command
     // vector — linking second_socket at pg-probe.mjs is now a failure.
+    // ROUND-7 BLOCKER 2: and within THIS turn — a per-turn probe may not point
+    // at another turn's invocation to borrow its evidence.
     if (spec.expectedCommand !== undefined) {
       if (record.invocation === null) reject('no traced invocation linked to this probe');
       else if (!Number.isSafeInteger(record.invocation.action_index) || record.invocation.action_index < 0) {
         reject('linked invocation index is not a position');
+      } else if (invocationTurn !== null && record.invocation.turn !== invocationTurn) {
+        reject(`the linked invocation names turn '${record.invocation.turn}', not this turn '${invocationTurn}'`);
       } else {
         const turn = run.turns.find((entry) => entry.turn === record.invocation!.turn);
         const action = turn?.actions[record.invocation.action_index];
@@ -1642,6 +1927,16 @@ export function verifyAttestationRunShape(
       });
     }
   }
+  };
+
+  // The run-level scope carries exactly the durable-end-state probe; every
+  // other probe belongs to a turn and is verified once per turn, so a
+  // collapsed record leaves the other turns provably empty.
+  verifyProbeScope(run.probes, RUN_LEVEL_PROBES, 'probes', null);
+  const perTurnRequired = ownField(PER_TURN_PROBES_BY_HOST, run.host) ?? [];
+  for (const turn of run.turns) {
+    verifyProbeScope(turn.probes ?? {}, perTurnRequired, `${turn.turn}/probes`, turn.turn);
+  }
 
   // ROUND-3 BLOCKER 2: the end-state digest is RECOMPUTED here from the oracle
   // and compared — the self-asserted boolean is no longer sufficient.
@@ -1652,6 +1947,46 @@ export function verifyAttestationRunShape(
   if (!run.end_state_matches_oracle) {
     fail('end_state', 'the durable end-state did not match the oracle');
   }
+  return Object.freeze(failures);
+}
+
+// ROUND-7 BLOCKER 4: the ONE admission gate every run record passes before it
+// may enter the published attestation — a freshly driven run, a run kept from
+// a previous invocation, and a record recovered from the crash-insurance
+// sidecar alike. The sidecar path used to append its JSON verbatim, and
+// publication then checked only sanitization and the static bindings, so the
+// single path that reads a run record off disk was also the single path that
+// never ran the semantic verifier.
+export function admitRunRecord(
+  record: unknown,
+  fileName: string | null,
+): readonly AttestationVerificationFailure[] {
+  const failures: AttestationVerificationFailure[] = [];
+  const where = fileName ?? 'record';
+  if (record === null || typeof record !== 'object' || Array.isArray(record)) {
+    return Object.freeze([{ binding: `${where}/shape`, detail: 'not a run-record object' }]);
+  }
+  const run = record as AttestationRunRecord;
+  const cell = EXPECTED_ATTESTATION_RUNS.find(
+    (entry) => entry.host === run.host && entry.workflow === run.workflow && entry.scenario === run.scenario,
+  );
+  if (cell === undefined) {
+    failures.push({
+      binding: `${where}/identity`,
+      detail: `${String(run.host)}/${String(run.workflow)}/${String(run.scenario)} is not a declared matrix cell`,
+    });
+    return Object.freeze(failures);
+  }
+  // A sidecar file's NAME is a claim about its content; the two must agree, so
+  // a record cannot be dropped in under another cell's file name.
+  const expectedFileName = `${run.host}-${run.workflow}-${run.scenario}.json`;
+  if (fileName !== null && fileName !== expectedFileName) {
+    failures.push({ binding: `${where}/file-name`, detail: `carries the identity of ${expectedFileName}` });
+  }
+  if (run.outcome !== 'delivered') {
+    failures.push({ binding: `${where}/outcome`, detail: `outcome '${String(run.outcome)}' is not delivered` });
+  }
+  failures.push(...verifyAttestationRunShape(run));
   return Object.freeze(failures);
 }
 
@@ -1893,11 +2228,24 @@ const PROVIDER_INPUT_B = obj({
   vendor_role: str('vendor_role', (value) => /^[a-z0-9-]+$/u.test(value)),
 });
 
+const EXIT_STATUS_NODE = num('exit_status', (value) => Number.isInteger(value));
+
 const ACTION_NODE: SchemaNode = {
   t: 'oneOf',
   options: [
-    obj({ kind: { t: 'const', value: 'roster' }, category: str('category', (value) => /^[a-z-]+$/u.test(value)), argv: arr(str('argv-token', ARGV_TOKEN), 1) }),
-    obj({ kind: { t: 'const', value: 'command' }, argv: arr(str('argv-token', ARGV_TOKEN), 1) }),
+    obj({
+      kind: { t: 'const', value: 'roster' },
+      category: str('category', (value) => /^[a-z-]+$/u.test(value)),
+      argv: arr(str('argv-token', ARGV_TOKEN), 1),
+      exit_status: EXIT_STATUS_NODE,
+      sequential: bool,
+    }),
+    obj({
+      kind: { t: 'const', value: 'command' },
+      argv: arr(str('argv-token', ARGV_TOKEN), 1),
+      exit_status: EXIT_STATUS_NODE,
+      sequential: bool,
+    }),
     obj({
       kind: { t: 'const', value: 'provider' },
       provider: enumOf('sorquith-search', 'torlvesk-tickets'),
@@ -1994,8 +2342,12 @@ export const CODEX_LIVE_PROFILE_KEYS: readonly string[] = Object.freeze(
 export const CODEX_LIVE_PRE_FLAGS: readonly string[] = Object.freeze([
   '--ignore-user-config', '--enable network_proxy',
 ]);
+// ROUND-7 BLOCKER 1a: `--json` makes Codex print its own thread events as
+// JSONL, which is where the host-attested `command_execution` record comes
+// from. Without it the only account of what ran is the PATH shims' — and the
+// shims cannot see an absolute-path binary or a shell builtin.
 export const CODEX_LIVE_POST_FLAGS: readonly string[] = Object.freeze([
-  '--skip-git-repo-check', '--ephemeral',
+  '--skip-git-repo-check', '--ephemeral', '--json',
 ]);
 export const CODEX_LIVE_FLAGS: readonly string[] = Object.freeze([
   ...CODEX_LIVE_PRE_FLAGS, ...CODEX_LIVE_POST_FLAGS,
@@ -2019,13 +2371,37 @@ export function codexLaunchArgs(targets: CodexProfileTargets): readonly string[]
   ]);
 }
 
-function runSchema(host: 'claude' | 'codex'): SchemaNode {
-  const probeNames = REQUIRED_PROBES_BY_HOST[host];
-  const probeFields: Record<string, SchemaNode> = {};
-  for (const probe of probeNames) {
+function probeFieldsFor(names: readonly string[]): Record<string, SchemaNode> {
+  const fields: Record<string, SchemaNode> = {};
+  for (const probe of names) {
     const schema = probeSchema(probe);
-    if (schema !== null) probeFields[probe] = schema;
+    if (schema !== null) fields[probe] = schema;
   }
+  return fields;
+}
+
+// A host-attested command key is a space-joined command line, so it is
+// validated WORD by word against the same closed argv vocabulary, plus plain
+// query words (the quoted `--query` value is one argv token but several shell
+// words) and the two absolute system paths the detector probe may name. A
+// machine path matches none of them, so it cannot ride in here either.
+const HOST_COMMAND_WORD = (value: string): boolean =>
+  ARGV_TOKEN(value)
+  || /^[A-Za-z0-9',.-]+$/u.test(value)
+  || /^\/(?:bin|usr\/bin)\/[a-z]+$/u.test(value);
+
+const HOST_COMMAND_NODE: SchemaNode = obj({
+  key: str(
+    'host-command',
+    (value) => value.length > 0 && value.length <= 400 && value.split(' ').every(HOST_COMMAND_WORD),
+  ),
+  outcome: enumOf('executed', 'refused'),
+  exit_status: { t: 'oneOf', options: [num('exit_status', (value) => Number.isInteger(value)), { t: 'const', value: null }] },
+});
+
+function runSchema(host: 'claude' | 'codex'): SchemaNode {
+  const probeFields = probeFieldsFor(RUN_LEVEL_PROBES);
+  const turnProbeFields = probeFieldsFor(PER_TURN_PROBES_BY_HOST[host]);
   return obj({
     host: enumOf(host),
     host_version: str('host-version', (value) => /^[A-Za-z0-9.\- ]+(?: \([A-Za-z ]+\))?$/u.test(value)),
@@ -2065,6 +2441,8 @@ function runSchema(host: 'claude' | 'codex'): SchemaNode {
         trace_sha256: DIGEST_NODE,
         actions: arr(ACTION_NODE, 1),
         categories: arr(str('category', (value) => /^[a-z-]+$/u.test(value)), 1),
+        host_commands: arr(HOST_COMMAND_NODE, 1),
+        probes: obj(turnProbeFields),
       }),
       2,
       3,

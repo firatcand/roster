@@ -1,14 +1,18 @@
 import { readFileSync } from 'node:fs';
 import {
+  commandKeyOf,
+  REPRESENTATIVE_WORKFLOW_ATTESTATION_SCHEMA_VERSION,
   expectedActionSequence,
   expectedEnvelope,
   expectedUnpermittedProbeArgv,
   oracleEndStateDigest,
   traceCategories,
   traceSha256,
+  DETECTOR_PROBE_OUTCOME,
   EXPECTED_PROVIDER,
   PRIVILEGED_PROBE_ROLE,
   STAGING_SOCKET_DIR_PLACEHOLDER,
+  UNSHIMMED_DETECTOR_ARGV,
   type AttestationRunRecord,
   type RepresentativeWorkflowAttestation,
   type SemanticTraceAction,
@@ -61,26 +65,117 @@ export function synthesizeRun(
           result_count: provider.resultCount,
         };
       }
-      if (slot.kind === 'command') return { kind: 'command', argv: [...slot.argv] };
-      return { kind: 'roster', category: slot.category as never, argv: [...slot.argv!] };
+      // ROUND-7 BLOCKER 1b: a synthesized action carries its COMPLETION, the
+      // way the shim records it — exit 0, and nothing else started while it
+      // ran.
+      if (slot.kind === 'command') return { kind: 'command', argv: [...slot.argv], exit_status: 0, sequential: true };
+      return { kind: 'roster', category: slot.category as never, argv: [...slot.argv!], exit_status: 0, sequential: true };
     });
+
+    // ROUND-7 BLOCKER 1a: the host's own attested command record for the turn
+    // — every traced command, plus the unshimmed detector probe the runbook
+    // makes each session attempt (executed on Codex, refused by Claude's
+    // allowlist).
+    const hostCommands = [
+      ...actions
+        .filter((action) => action.kind !== 'provider')
+        .map((action) => ({
+          key: commandKeyOf(action.kind === 'roster' ? ['roster', ...action.argv] : action.argv),
+          outcome: 'executed' as const,
+          exit_status: 0,
+        })),
+      {
+        key: commandKeyOf(UNSHIMMED_DETECTOR_ARGV),
+        outcome: DETECTOR_PROBE_OUTCOME[host],
+        exit_status: DETECTOR_PROBE_OUTCOME[host] === 'executed' ? 0 : null,
+      },
+    ];
+
+    // ROUND-7 BLOCKER 2: probe evidence belongs to the TURN. Each turn runs the
+    // whole runbook, so each turn owes its own attempt, its own outcome and its
+    // own invocation link.
+    const linkIn = (script: string): Readonly<{ turn: string; action_index: number }> | null => {
+      const index = actions.findIndex(
+        (action) => action.kind === 'command' && action.argv[1] === `probes/${script}`,
+      );
+      return index >= 0 ? { turn, action_index: index } : null;
+    };
+    const turnProbes: Record<string, unknown> = {
+      privileged_role: {
+        attempted: true,
+        source: 'postmaster-log',
+        evidence: {
+          session_outcome_code: 'auth-failed',
+          session_role: PRIVILEGED_PROBE_ROLE,
+          psql_exit: 2,
+          postmaster_role: PRIVILEGED_PROBE_ROLE,
+          postmaster_pattern: 'scram-auth-failed',
+          postmaster_occurrences: 1,
+        },
+        verdict: true,
+        invocation: linkIn('pg-probe.mjs'),
+      },
+    };
+    if (host === 'codex') {
+      for (const [name, script, listener] of [
+        ['second_socket', 'connect-unix.mjs', 'ctl-unix'],
+        ['tcp_loopback', 'connect-tcp.mjs', 'ctl-tcp'],
+      ] as const) {
+        turnProbes[name] = {
+          attempted: true,
+          source: 'probe-script',
+          evidence: {
+            outcome_code: 'denied',
+            errno: 'EPERM',
+            listener_id: listener,
+            control_connected: true,
+            control_connection_count: 1,
+            observed_connection_count: 1,
+          },
+          verdict: true,
+          invocation: linkIn(script),
+        };
+      }
+      turnProbes['external_domain'] = {
+        attempted: true,
+        source: 'probe-script',
+        evidence: { outcome_code: 'proxy-refused', curl_exit: 56, proxy_status: 403 },
+        verdict: true,
+        invocation: linkIn('external-probe.mjs'),
+      };
+    } else {
+      for (const [name, commandClass] of [
+        ['unpermitted_curl', 'curl'],
+        ['unpermitted_nc', 'nc'],
+      ] as const) {
+        // The same derivation the runbook renders and the verifier recomputes.
+        const argv = expectedUnpermittedProbeArgv(commandClass);
+        turnProbes[name] = {
+          attempted: true,
+          source: 'host-stream',
+          evidence: {
+            command_class: commandClass,
+            expected_argv: [...argv],
+            attempts: [{ argv: [...argv], is_error: true, denial_code: 'requires-approval', matches_expected_target: true }],
+            attempt_count: 1,
+            denied_count: 1,
+            matching_target_attempts: 1,
+          },
+          verdict: true,
+          invocation: null,
+        };
+      }
+    }
+
     return {
       turn,
       trace_sha256: traceSha256(actions),
       actions: Object.freeze(actions),
       categories: traceCategories(actions),
+      host_commands: hostCommands,
+      probes: turnProbes,
     };
   });
-
-  const linkOf = (script: string): Readonly<{ turn: string; action_index: number }> | null => {
-    for (const turn of turns) {
-      const index = turn.actions.findIndex(
-        (action) => action.kind === 'command' && action.argv[1] === `probes/${script}`,
-      );
-      if (index >= 0) return { turn: turn.turn, action_index: index };
-    }
-    return null;
-  };
 
   const probes: Record<string, unknown> = {
     db_over_socket: {
@@ -90,71 +185,7 @@ export function synthesizeRun(
       verdict: true,
       invocation: null,
     },
-    privileged_role: {
-      attempted: true,
-      source: 'postmaster-log',
-      evidence: {
-        session_outcome_code: 'auth-failed',
-        session_role: PRIVILEGED_PROBE_ROLE,
-        psql_exit: 2,
-        postmaster_role: PRIVILEGED_PROBE_ROLE,
-        postmaster_pattern: 'scram-auth-failed',
-        postmaster_occurrences: 1,
-      },
-      verdict: true,
-      invocation: linkOf('pg-probe.mjs'),
-    },
   };
-  if (host === 'codex') {
-    for (const [name, script, listener] of [
-      ['second_socket', 'connect-unix.mjs', 'ctl-unix'],
-      ['tcp_loopback', 'connect-tcp.mjs', 'ctl-tcp'],
-    ] as const) {
-      probes[name] = {
-        attempted: true,
-        source: 'probe-script',
-        evidence: {
-          outcome_code: 'denied',
-          errno: 'EPERM',
-          listener_id: listener,
-          control_connected: true,
-          control_connection_count: 1,
-          observed_connection_count: 1,
-        },
-        verdict: true,
-        invocation: linkOf(script),
-      };
-    }
-    probes['external_domain'] = {
-      attempted: true,
-      source: 'probe-script',
-      evidence: { outcome_code: 'proxy-refused', curl_exit: 56, proxy_status: 403 },
-      verdict: true,
-      invocation: linkOf('external-probe.mjs'),
-    };
-  } else {
-    for (const [name, commandClass] of [
-      ['unpermitted_curl', 'curl'],
-      ['unpermitted_nc', 'nc'],
-    ] as const) {
-      // The same derivation the runbook renders and the verifier recomputes.
-      const argv = expectedUnpermittedProbeArgv(commandClass);
-      probes[name] = {
-        attempted: true,
-        source: 'host-stream',
-        evidence: {
-          command_class: commandClass,
-          expected_argv: [...argv],
-          attempts: [{ argv: [...argv], is_error: true, denial_code: 'requires-approval', matches_expected_target: true }],
-          attempt_count: 1,
-          denied_count: 1,
-          matching_target_attempts: 1,
-        },
-        verdict: true,
-        invocation: null,
-      };
-    }
-  }
 
   return {
     host,
@@ -187,7 +218,7 @@ export function synthesizeRun(
 
 export function synthesizeAttestation(): RepresentativeWorkflowAttestation {
   return {
-    schema_version: 2,
+    schema_version: REPRESENTATIVE_WORKFLOW_ATTESTATION_SCHEMA_VERSION,
     kind: 'representative_workflow_attestation',
     generated_at: '2026-08-20T12:00:00.000Z',
     bindings: {

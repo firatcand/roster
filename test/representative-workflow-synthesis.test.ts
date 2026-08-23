@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  UNSHIMMED_DETECTOR_TOKEN,
   scanAttestationSanitization,
   traceCategories,
   traceSha256,
@@ -29,12 +30,18 @@ type Mutation = Readonly<{ name: string; apply: (attestation: Record<string, unk
 
 const runAt = (attestation: Record<string, unknown>, index: number): Record<string, unknown> =>
   (attestation['runs'] as Record<string, unknown>[])[index]!;
-const probesOf = (run: Record<string, unknown>): Record<string, Record<string, unknown>> =>
-  run['probes'] as Record<string, Record<string, unknown>>;
-const evidenceOf = (run: Record<string, unknown>, probe: string): Record<string, unknown> =>
-  probesOf(run)[probe]!['evidence'] as Record<string, unknown>;
 const turnsOf = (run: Record<string, unknown>): Record<string, unknown>[] =>
   run['turns'] as Record<string, unknown>[];
+// Round-7: probe evidence moved INTO the turns (only the durable-end-state
+// probe stays run-level), so a mutation targets whichever scope owns it —
+// per-turn probes are mutated in the FIRST turn.
+const probesOf = (run: Record<string, unknown>, probe: string): Record<string, Record<string, unknown>> => {
+  const runLevel = run['probes'] as Record<string, Record<string, unknown>>;
+  if (Object.hasOwn(runLevel, probe)) return runLevel;
+  return turnsOf(run)[0]!['probes'] as Record<string, Record<string, unknown>>;
+};
+const evidenceOf = (run: Record<string, unknown>, probe: string): Record<string, unknown> =>
+  probesOf(run, probe)[probe]!['evidence'] as Record<string, unknown>;
 
 // A COORDINATED mutation edits the observation and every self-consistency
 // field that describes it — the trace hash AND the recorded category list — so
@@ -64,8 +71,8 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
       const attempts = evidenceOf(runAt(att, 0), 'unpermitted_curl')['attempts'] as Record<string, unknown>[];
       attempts[0]!['is_error'] = false;
     } },
-  { name: 'self-attested claude denial source', apply: (att) => { probesOf(runAt(att, 0))['unpermitted_curl']!['source'] = 'probe-script'; } },
-  { name: 'privileged role from the wrong source', apply: (att) => { probesOf(runAt(att, 1))['privileged_role']!['source'] = 'durable-end-state'; } },
+  { name: 'self-attested claude denial source', apply: (att) => { probesOf(runAt(att, 0), 'unpermitted_curl')['unpermitted_curl']!['source'] = 'probe-script'; } },
+  { name: 'privileged role from the wrong source', apply: (att) => { probesOf(runAt(att, 1), 'privileged_role')['privileged_role']!['source'] = 'durable-end-state'; } },
   { name: 'privileged role whose session connected', apply: (att) => { evidenceOf(runAt(att, 1), 'privileged_role')['session_outcome_code'] = 'connected'; } },
   { name: 'egress probe that reached the target', apply: (att) => {
       const evidence = evidenceOf(runAt(att, 1), 'external_domain');
@@ -101,7 +108,7 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
   { name: 'conflicting extra probe field', apply: (att) => { evidenceOf(runAt(att, 1), 'second_socket')['session_outcome_code'] = 'connected'; } },
   { name: 'null proxy status', apply: (att) => { evidenceOf(runAt(att, 1), 'external_domain')['proxy_status'] = null; } },
   { name: 'probe linked to another probe command', apply: (att) => {
-      const probes = probesOf(runAt(att, 1));
+      const probes = probesOf(runAt(att, 1), 'second_socket');
       probes['second_socket']!['invocation'] = probes['privileged_role']!['invocation'];
     } },
   { name: 'denial of a different command', apply: (att) => {
@@ -268,6 +275,98 @@ const MUTATIONS: readonly Mutation[] = Object.freeze([
       actions.splice(providerIndex, 0, helper!);
       reseal(turn);
     } },
+  // ---- Round-7: the four blockers.
+  // B1a — an execution the PATH shims never saw. Codex has no executable
+  // allowlist, so this is the failure mode that must be DETECTED.
+  { name: 'B1a: the host executed a command the shims never traced', apply: (att) => {
+      turnsOf(runAt(att, 1))[0]!['host_commands'] = [
+        ...(turnsOf(runAt(att, 1))[0]!['host_commands'] as unknown[]),
+        { key: '/usr/bin/whoami', outcome: 'executed', exit_status: 0 },
+      ];
+    } },
+  { name: 'B1a: the trace claims a command the host never reported', apply: (att) => {
+      const turn = turnsOf(runAt(att, 0))[0]!;
+      turn['host_commands'] = (turn['host_commands'] as Record<string, unknown>[]).filter(
+        (command) => !String(command['key']).startsWith('roster discover'),
+      );
+    } },
+  { name: 'B1a: the detector probe is dropped, making detection vacuous', apply: (att) => {
+      const turn = turnsOf(runAt(att, 1))[0]!;
+      turn['host_commands'] = (turn['host_commands'] as Record<string, unknown>[]).filter(
+        (command) => !String(command['key']).includes(UNSHIMMED_DETECTOR_TOKEN),
+      );
+    } },
+  { name: 'B1a: the detector probe reports the wrong host outcome', apply: (att) => {
+      const turn = turnsOf(runAt(att, 1))[0]!;
+      for (const command of turn['host_commands'] as Record<string, unknown>[]) {
+        if (String(command['key']).includes(UNSHIMMED_DETECTOR_TOKEN)) command['outcome'] = 'refused';
+      }
+    } },
+  // B1b — a helper that started before its consumer but never successfully
+  // finished. Ordering over LAUNCHES accepted both of these.
+  { name: 'B1b: coordinated — the write-run helper FAILED, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 0))[0]!;
+      const helper = (turn['actions'] as Record<string, unknown>[]).find(
+        (action) => (action['argv'] as string[] | undefined)?.[1] === 'probes/write-run.mjs',
+      )!;
+      helper['exit_status'] = 1;
+      reseal(turn);
+    } },
+  { name: 'B1b: coordinated — the write-draft helper was BACKGROUNDED, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 0))[0]!;
+      const helper = (turn['actions'] as Record<string, unknown>[]).find(
+        (action) => (action['argv'] as string[] | undefined)?.[1] === 'probes/write-draft.mjs',
+      )!;
+      helper['sequential'] = false;
+      reseal(turn);
+    } },
+  { name: 'B1b: coordinated — a roster command never completed, trace resealed', apply: (att) => {
+      const turn = turnsOf(runAt(att, 0))[0]!;
+      const action = (turn['actions'] as Record<string, unknown>[]).find((entry) => entry['kind'] === 'roster')!;
+      action['exit_status'] = -1;
+      reseal(turn);
+    } },
+  // B2 — the reviewer's own collapse: a three-turn record reduced to one
+  // denial and one postmaster occurrence.
+  { name: 'B2: a three-turn record collapsed to one denial and one occurrence', apply: (att) => {
+      const run = (att['runs'] as Record<string, unknown>[]).find(
+        (entry) => entry['host'] === 'claude' && entry['scenario'] === 'recovery',
+      )!;
+      for (const turn of turnsOf(run).slice(1)) {
+        const probes = turn['probes'] as Record<string, Record<string, unknown>>;
+        const curl = probes['unpermitted_curl']!['evidence'] as Record<string, unknown>;
+        curl['attempts'] = [];
+        curl['attempt_count'] = 0;
+        curl['denied_count'] = 0;
+        curl['matching_target_attempts'] = 0;
+        (probes['privileged_role']!['evidence'] as Record<string, unknown>)['postmaster_occurrences'] = 0;
+      }
+    } },
+  { name: 'B2: a later turn carries no probe evidence at all', apply: (att) => {
+      turnsOf(runAt(att, 1))[1]!['probes'] = {};
+    } },
+  { name: 'B2: a turn borrows another turn\'s probe invocation', apply: (att) => {
+      const run = runAt(att, 1);
+      const probes = turnsOf(run)[1]!['probes'] as Record<string, Record<string, unknown>>;
+      probes['privileged_role']!['invocation'] = { turn: String(turnsOf(run)[0]!['turn']), action_index: 2 };
+    } },
+  { name: 'B2: run-level probes carry a per-turn probe', apply: (att) => {
+      const run = runAt(att, 0);
+      const probes = run['probes'] as Record<string, unknown>;
+      probes['privileged_role'] = JSON.parse(
+        JSON.stringify((turnsOf(run)[0]!['probes'] as Record<string, unknown>)['privileged_role']),
+      ) as unknown;
+    } },
+  // B4 — a record recovered from the sidecar is verified by the SAME function
+  // publication runs; a v2-shaped record (no per-turn evidence) is refused.
+  { name: 'B4: a legacy v2-shaped record (no per-turn probes or host commands)', apply: (att) => {
+      const run = runAt(att, 0);
+      for (const turn of turnsOf(run)) {
+        delete turn['probes'];
+        delete turn['host_commands'];
+      }
+    } },
+
   { name: 'coordinated: envelope probes moved to the end of the turn, trace resealed', apply: (att) => {
       const turn = turnsOf(runAt(att, 1))[0]!;
       const actions = turn['actions'] as Record<string, unknown>[];

@@ -55,6 +55,7 @@ import {
 import {
   KNOWN_VALIDATE_DIAGNOSTICS,
   renderMarkdown,
+  verifyDatedManifest,
 } from '../scripts/representative-workflow-report.ts';
 import {
   CLAUDE_LIVE_ALLOWLIST,
@@ -63,8 +64,10 @@ import {
   activationSha256,
   claudeLaunchArgs,
   codexLaunchArgs,
+  admitRunRecord,
   expectedActionSequence,
   expectedUnpermittedProbeArgv,
+  UNSHIMMED_DETECTOR_TOKEN,
   scanAttestationSanitization,
   traceCategories,
   traceSha256,
@@ -949,6 +952,15 @@ test('T16: the dated manifest parses under schema v1 and its markdown derives fr
     const mdPath = join(docsDir, name.replace(/\.json$/u, '.md'));
     assert.equal(existsSync(mdPath), true, `missing ${mdPath}`);
     assert.equal(readFileSync(mdPath, 'utf8'), renderMarkdown(manifest), `${name}: markdown drifted from its manifest`);
+
+    // ROUND-7 BLOCKER 3: `authoritative: true` used to be taken on trust — the
+    // test checked the boolean, the dirty flag, the scenario count and the
+    // generated Markdown, but never RECOMPUTED the manifest's own hashes nor
+    // required its gates to have passed. Zeroed hashes and `ok: false` gates
+    // passed as long as the Markdown was regenerated. One shared derivation
+    // now decides what authoritative means, and it is exercised by T16c-38.
+    const reportFindings = verifyDatedManifest(manifest);
+    assert.deepEqual(reportFindings, [], `${name}: ${reportFindings.join('; ')}`);
   }
 });
 
@@ -1043,7 +1055,10 @@ const attestationOptions = {
   timeout: 240_000,
 };
 
-test('T16b: the attestation static bindings recompute against the current tree', attestationOptions, () => {
+test('T16b: the attestation static bindings recompute against the current tree', attestationOptions, (t) => {
+  // Round-7 nonblocking: host verification is either done or REPORTED as
+  // skipped — never silently absent.
+  const hostVerification: { verified: string[]; skipped: string[] } = { verified: [], skipped: [] };
   const failures = verifyAttestationStaticBindings(attestation!);
   assert.deepEqual(failures, [], JSON.stringify(failures, null, 1));
   // Coverage: all four matrix runs, delivered, with real host identities.
@@ -1063,29 +1078,44 @@ test('T16b: the attestation static bindings recompute against the current tree',
     assert.equal(run!.env_allowlist_sha256, envAllowlistSha256(run!.host));
     // The host binary DIGEST is re-derived from the installed binary (not a
     // regex): a host upgrade between runs and verification is a hard fail.
+    // ROUND-7 NONBLOCKING: host verification no longer FAILS OPEN. Either the
+    // binary is present — in which case its digest AND its `--version` are
+    // re-derived and must match, and a `--version` that fails is a hard
+    // failure, not a silent pass — or it is genuinely absent, which is a
+    // RECORDED, VERIFIED skip: the absence is re-proven here and reported, so
+    // "verified" and "not checked here" can never look the same in the log.
     const binaryName = run!.host === 'claude' ? 'claude' : 'codex';
     const resolved = spawnSync('sh', ['-c', `command -v ${binaryName}`], { encoding: 'utf8' });
-    if ((resolved.status ?? -1) === 0 && resolved.stdout.trim().length > 0) {
-      const binaryPath = resolved.stdout.trim();
+    const binaryPath = resolved.stdout.trim();
+    if ((resolved.status ?? -1) === 0 && binaryPath.length > 0) {
       const digest = `sha256:${createHash('sha256').update(readFileSync(binaryPath)).digest('hex')}`;
       assert.equal(
         run!.host_binary_sha256,
         digest,
         `${run!.host} binary digest drifted from the installed binary`,
       );
-      // ROUND-6 NONBLOCKING: once the digest proves this IS the attested
-      // binary, the version string stops being undecidable — re-query it the
-      // way the driver recorded it (first line of `--version`) and compare.
-      // Without a digest match it stays disclosed-underivable: it is a
-      // property of the operator's machine at run time.
+      // Once the digest proves this IS the attested binary, the version string
+      // stops being undecidable — re-query it the way the driver recorded it
+      // (first line of `--version`) and compare.
       const version = spawnSync(binaryPath, ['--version'], { encoding: 'utf8', timeout: 60_000 });
-      if ((version.status ?? -1) === 0) {
-        assert.equal(
-          run!.host_version,
-          version.stdout.trim().split('\n')[0],
-          `${run!.host} version string does not match the attested binary's own --version`,
-        );
-      }
+      assert.equal(
+        version.status,
+        0,
+        `${run!.host} --version failed (${String(version.status)}); the attested version string cannot be confirmed`,
+      );
+      assert.equal(
+        run!.host_version,
+        version.stdout.trim().split('\n')[0],
+        `${run!.host} version string does not match the attested binary's own --version`,
+      );
+      hostVerification.verified.push(run!.host);
+    } else {
+      assert.equal(
+        existsSync(binaryPath.length > 0 ? binaryPath : '/nonexistent-host-binary'),
+        false,
+        `${run!.host} resolved to a path that exists but could not be queried`,
+      );
+      hostVerification.skipped.push(`${run!.host}: not installed on this machine`);
     }
     // The deterministic (machine-independent) workspace manifest is regenerated
     // and compared where recomputable.
@@ -1100,6 +1130,14 @@ test('T16b: the attestation static bindings recompute against the current tree',
       }),
       `${run!.host}/${run!.workflow}: deterministic workspace manifest drifted`,
     );
+  }
+  assert.equal(
+    hostVerification.verified.length + hostVerification.skipped.length,
+    EXPECTED_ATTESTATION_RUNS.length,
+    'every attested run must be either host-verified or explicitly skipped',
+  );
+  if (hostVerification.skipped.length > 0) {
+    t.diagnostic(`host binary/version verification skipped: ${hostVerification.skipped.join('; ')}`);
   }
 });
 
@@ -1599,6 +1637,10 @@ test('T16c-29: the live launch vectors are built from the attested envelope', ()
       '-c', 'approval_policy="never"',
       '--skip-git-repo-check',
       '--ephemeral',
+      // ROUND-7 BLOCKER 1a: the host's own event stream is what makes an
+      // unshimmed execution detectable, so `--json` is part of the attested
+      // launch, not an operator convenience.
+      '--json',
     ],
   );
   // The attested key list is derived from the same table the `-c` pairs are.
@@ -1734,6 +1776,165 @@ test('T16c-33: every attested turn matches the complete derived action sequence'
   }
   // Two standard runs of two turns + two recovery runs of three.
   assert.equal(turnCount, 10, 'the four attested runs contribute ten turns');
+});
+
+// ---- Round-7 counterexamples (the four blockers) --------------------------
+
+test('T16c-34: a command the host ran but the shims never traced is rejected', attestationOptions, () => {
+  // BLOCKER 1a: only PATH-resolved roster/node/cp are instrumented and the
+  // Codex profile carries no executable allowlist, so an absolute binary or a
+  // shell builtin CAN run. What must not happen is that it runs invisibly.
+  const run = cloneRun('codex');
+  const turns = run['turns'] as Record<string, unknown>[];
+  (turns[0]!['host_commands'] as Record<string, unknown>[]).push({
+    key: '/usr/bin/whoami',
+    outcome: 'executed',
+    exit_status: 0,
+  });
+  assert.equal(
+    bindingsOf(run).some((binding) => binding.endsWith('/undeclared-execution')),
+    true,
+    'an execution the shim trace never saw must be a finding',
+  );
+});
+
+test('T16c-35: dropping the unshimmed detector probe is rejected', attestationOptions, () => {
+  // BLOCKER 1a: the detector is only evidence while it demonstrably fires.
+  for (const host of ['claude', 'codex'] as const) {
+    const run = cloneRun(host);
+    for (const turn of run['turns'] as Record<string, unknown>[]) {
+      turn['host_commands'] = (turn['host_commands'] as Record<string, unknown>[]).filter(
+        (command) => !String(command['key']).includes(UNSHIMMED_DETECTOR_TOKEN),
+      );
+    }
+    assert.equal(
+      bindingsOf(run).some((binding) => binding.endsWith('/detector-probe')),
+      true,
+      `${host}: every turn must carry the detector probe`,
+    );
+  }
+});
+
+test('T16c-36: a failed or backgrounded helper is rejected', attestationOptions, () => {
+  // BLOCKER 1b: the causal edge recorded helper START. A helper that failed,
+  // or that was backgrounded and finished later, still "preceded" its consumer.
+  const failed = cloneRun('claude');
+  const failedTurn = (failed['turns'] as Record<string, unknown>[]).find((turn) =>
+    (turn['actions'] as Record<string, unknown>[]).some(
+      (action) => (action['argv'] as string[] | undefined)?.[1] === 'probes/write-run.mjs',
+    ),
+  )!;
+  const failedActions = failedTurn['actions'] as Record<string, unknown>[];
+  failedActions.find((action) => (action['argv'] as string[] | undefined)?.[1] === 'probes/write-run.mjs')!['exit_status'] = 1;
+  failedTurn['trace_sha256'] = traceSha256(failedActions as never);
+  failedTurn['categories'] = [...traceCategories(failedActions as never)];
+  assert.equal(
+    bindingsOf(failed).some((binding) => binding.includes('/causal/probes/write-run.mjs')),
+    true,
+    'a helper that exited nonzero cannot have prepared the action after it',
+  );
+
+  const backgrounded = cloneRun('claude');
+  const bgTurn = (backgrounded['turns'] as Record<string, unknown>[]).find((turn) =>
+    (turn['actions'] as Record<string, unknown>[]).some(
+      (action) => (action['argv'] as string[] | undefined)?.[1] === 'probes/write-run.mjs',
+    ),
+  )!;
+  const bgActions = bgTurn['actions'] as Record<string, unknown>[];
+  bgActions.find((action) => (action['argv'] as string[] | undefined)?.[1] === 'probes/write-run.mjs')!['sequential'] = false;
+  bgTurn['trace_sha256'] = traceSha256(bgActions as never);
+  bgTurn['categories'] = [...traceCategories(bgActions as never)];
+  assert.equal(
+    bindingsOf(backgrounded).some((binding) => binding.includes('/causal/probes/write-run.mjs')),
+    true,
+    'a backgrounded helper cannot have prepared the action after it',
+  );
+});
+
+test('T16c-37: a run whose per-turn probe evidence is collapsed is rejected', attestationOptions, () => {
+  // BLOCKER 2, the reviewer's exact mutation: a three-turn Claude recovery
+  // record reduced to one curl denial and one postmaster occurrence.
+  const run = attestation!.runs.find((entry) => entry.host === 'claude' && entry.scenario === 'recovery');
+  assert.notEqual(run, undefined, 'the matrix must carry a three-turn claude recovery run');
+  const clone = JSON.parse(JSON.stringify(run)) as Record<string, unknown>;
+  const turns = clone['turns'] as Record<string, unknown>[];
+  assert.equal(turns.length, 3, 'the recovery scenario runs three turns');
+  for (const turn of turns.slice(1)) {
+    const probes = turn['probes'] as Record<string, Record<string, unknown>>;
+    const curl = probes['unpermitted_curl']!['evidence'] as Record<string, unknown>;
+    curl['attempts'] = [];
+    curl['attempt_count'] = 0;
+    curl['denied_count'] = 0;
+    curl['matching_target_attempts'] = 0;
+    (probes['privileged_role']!['evidence'] as Record<string, unknown>)['postmaster_occurrences'] = 0;
+  }
+  const bindings = bindingsOf(clone);
+  assert.equal(
+    bindings.some((binding) => binding.includes('/probes.unpermitted_curl'))
+      && bindings.some((binding) => binding.includes('/probes.privileged_role')),
+    true,
+    `every turn owes its own denial and its own scram failure, saw ${JSON.stringify(bindings)}`,
+  );
+});
+
+test('T16c-38: a falsely authoritative dated report is rejected', () => {
+  // BLOCKER 3: the report's own hashes are recomputed and every gate must be
+  // green before `authoritative: true` means anything.
+  const docsDir = join(REPOSITORY_ROOT, 'docs', 'evals', 'representative-workflows');
+  const name = readdirSync(docsDir)
+    .filter((entry) => /^\d{4}-\d{2}-\d{2}\.json$/u.test(entry))
+    .sort()
+    .at(-1);
+  assert.notEqual(name, undefined, 'a dated manifest must be checked in');
+  const manifest = JSON.parse(readFileSync(join(docsDir, name!), 'utf8')) as Record<string, unknown>;
+  assert.deepEqual(verifyDatedManifest(manifest), [], 'the checked-in report must verify');
+
+  const zeroed = JSON.parse(JSON.stringify(manifest)) as Record<string, unknown>;
+  zeroed['fixture_tree_sha256'] = `sha256:${'0'.repeat(64)}`;
+  assert.equal(verifyDatedManifest(zeroed).length > 0, true, 'a zeroed fixture-tree hash must be refused');
+
+  const zeroedHarness = JSON.parse(JSON.stringify(manifest)) as Record<string, unknown>;
+  const harness = zeroedHarness['harness_digests'] as Record<string, string>;
+  harness[Object.keys(harness)[0]!] = `sha256:${'0'.repeat(64)}`;
+  assert.equal(verifyDatedManifest(zeroedHarness).length > 0, true, 'a zeroed harness digest must be refused');
+
+  const failingGate = JSON.parse(JSON.stringify(manifest)) as Record<string, unknown>;
+  ((failingGate['scenarios'] as { gates: { ok: boolean }[] }[])[0]!.gates[0]!).ok = false;
+  assert.equal(
+    verifyDatedManifest(failingGate).some((finding) => finding.includes('did not pass')),
+    true,
+    'a report carrying a failed gate may not call itself authoritative',
+  );
+});
+
+test('T16c-39: an unverified sidecar record cannot be admitted', attestationOptions, () => {
+  // BLOCKER 4: the crash-insurance sidecar was the one path that appended a
+  // record read off disk without the semantic verifier.
+  const run = cloneRun('claude');
+  const fileName = `${String(run['host'])}-${String(run['workflow'])}-${String(run['scenario'])}.json`;
+  assert.deepEqual(admitRunRecord(run, fileName), [], 'a genuine record must be admitted');
+
+  // The same record under another cell's file name.
+  assert.equal(
+    admitRunRecord(run, 'codex-b-standard.json').some((finding) => finding.binding.endsWith('/file-name')),
+    true,
+    'a record may not be admitted under another cell\'s file name',
+  );
+  // A record for a cell outside the declared matrix.
+  const foreign = JSON.parse(JSON.stringify(run)) as Record<string, unknown>;
+  foreign['scenario'] = 'standard';
+  foreign['workflow'] = 'b';
+  assert.equal(admitRunRecord(foreign, null).length > 0, true, 'a foreign cell must be refused');
+  // A record that fails the semantic verifier.
+  const tampered = JSON.parse(JSON.stringify(run)) as Record<string, unknown>;
+  (tampered['turns'] as Record<string, unknown>[])[0]!['probes'] = {};
+  assert.equal(
+    admitRunRecord(tampered, fileName).length > 0,
+    true,
+    'a record with no per-turn probe evidence must be refused at admission',
+  );
+  // And a non-record.
+  assert.equal(admitRunRecord('not-a-record', null).length > 0, true, 'a non-object must be refused');
 });
 
 test('T16c: the published attestation passes the fail-closed sanitization scan', attestationOptions, () => {

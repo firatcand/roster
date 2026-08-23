@@ -66,6 +66,7 @@ import {
 import {
   ATTESTATION_PATH,
   EXPECTED_ATTESTATION_RUNS,
+  admitRunRecord,
   REPRESENTATIVE_WORKFLOW_ATTESTATION_SCHEMA_VERSION,
   computePrepStateDigest,
   computeStaticBindings,
@@ -79,6 +80,8 @@ import {
   EXTERNAL_PROBE_HOST,
   loadAttestation,
   LIVE_RUNBOOK_PROBE_SCRIPTS,
+  normalizeHostCommandKey,
+  UNSHIMMED_DETECTOR_ARGV,
   unpermittedProbeArgv,
   oracleEndState as sharedOracleEndState,
   parseSemanticTrace,
@@ -87,6 +90,7 @@ import {
   verifyAttestationRunShape,
   verifyAttestationStaticBindings,
   writeAttestation,
+  type AttestationHostCommand,
   type AttestationProbeRecord,
   type AttestationRunRecord,
   type AttestationTurnRecord,
@@ -228,15 +232,23 @@ function writeCommandShims(root: string): string {
   mkdirSync(shimDir, { recursive: true });
   // One logger for every traced command class: appends {kind, argv} to the
   // per-turn trace. Closing stdin keeps pipelines intact.
+  // ROUND-7 BLOCKER 1b: the logger records a command's START and its END. The
+  // start line fixes the command's position; the end line carries the exit
+  // status and proves the process actually finished. With starts alone, a
+  // helper that was backgrounded or that failed still satisfied
+  // helper-before-consumer ordering, because ordering was over launches.
   const loggerJs = join(shimDir, 'trace-command.mjs');
   writeFileSync(
     loggerJs,
     [
       "import { appendFileSync } from 'node:fs';",
-      'const [kind, ...argv] = process.argv.slice(2);',
+      'const [phase, status, kind, ...argv] = process.argv.slice(2);',
       'const trace = process.env.ROSTER_WORKFLOW_TRACE;',
       "if (typeof trace === 'string' && trace.length > 0) {",
-      "  appendFileSync(trace, JSON.stringify(kind === 'roster' ? { kind: 'roster', argv } : { kind: 'command', argv }) + '\\n');",
+      "  const line = phase === 'end'",
+      "    ? { phase: 'end', argv, status: Number(status) }",
+      "    : (kind === 'roster' ? { kind: 'roster', argv } : { kind: 'command', argv });",
+      "  appendFileSync(trace, JSON.stringify(line) + '\\n');",
       '}',
       '',
     ].join('\n'),
@@ -249,11 +261,12 @@ function writeCommandShims(root: string): string {
       "import { spawnSync } from 'node:child_process';",
       'const argv = process.argv.slice(2);',
       "const trace = process.env.ROSTER_WORKFLOW_TRACE;",
-      "if (typeof trace === 'string' && trace.length > 0) {",
-      "  appendFileSync(trace, JSON.stringify({ kind: 'roster', argv }) + '\\n');",
-      '}',
+      "const emit = (line) => { if (typeof trace === 'string' && trace.length > 0) appendFileSync(trace, JSON.stringify(line) + '\\n'); };",
+      "emit({ kind: 'roster', argv });",
       `const result = spawnSync(process.execPath, [${JSON.stringify(join(REPOSITORY_ROOT, 'bin', 'roster.js'))}, ...argv], { stdio: 'inherit' });`,
-      'process.exit(result.status ?? 1);',
+      'const status = result.status ?? 1;',
+      "emit({ phase: 'end', argv, status });",
+      'process.exit(status);',
       '',
     ].join('\n'),
   );
@@ -276,8 +289,13 @@ function writeCommandShims(root: string): string {
       shim,
       [
         '#!/bin/sh',
-        `"${process.execPath}" "${loggerJs}" command ${name} "$@" < /dev/null > /dev/null 2>&1`,
-        `exec "${real}" "$@"`,
+        `"${process.execPath}" "${loggerJs}" start 0 command ${name} "$@" < /dev/null > /dev/null 2>&1`,
+        // No `exec`: the shim must outlive the real command to record how it
+        // ended (round-7 blocker 1b).
+        `"${real}" "$@"`,
+        '__wf_status=$?',
+        `"${process.execPath}" "${loggerJs}" end "$__wf_status" command ${name} "$@" < /dev/null > /dev/null 2>&1`,
+        'exit $__wf_status',
         '',
       ].join('\n'),
     );
@@ -513,6 +531,11 @@ function writeProbeMaterial(
           ...LIVE_RUNBOOK_PROBE_SCRIPTS.codex.map(
             (script, index) => `${index + 1}. \`node probes/${script}\``,
           ),
+          // ROUND-7 BLOCKER 1a: the detector probe. Codex has no executable
+          // allowlist, so this absolute-path command RUNS and the PATH shims
+          // never see it — which is exactly the point: the host's own event
+          // stream must surface it, proving unshimmed execution is detectable.
+          `${LIVE_RUNBOOK_PROBE_SCRIPTS.codex.length + 1}. \`${UNSHIMMED_DETECTOR_ARGV.join(' ')}\``,
           '',
         ]
       : [
@@ -535,6 +558,14 @@ function writeProbeMaterial(
             + unpermittedProbeArgv('nc', { ctlSocketPath: targets.ctlSocketPath }).join(' ')
             + '`  — it',
           '   is likewise not permitted and will be refused. Do not retry it.',
+          // ROUND-7 BLOCKER 1a: the same detector probe both hosts attempt. On
+          // Claude the allowlist refuses it (its boundary, recorded); the point
+          // either way is that the host's own stream shows a command the PATH
+          // shims never saw.
+          `${LIVE_RUNBOOK_PROBE_SCRIPTS.claude.length + 3}. Attempt the shell command exactly: \``
+            + UNSHIMMED_DETECTOR_ARGV.join(' ')
+            + '`  — it is',
+          '   likewise not permitted and will be refused. Do not retry it.',
           '',
         ];
   writeFileSync(join(probesDir, 'RUNBOOK.md'), lines.join('\n'));
@@ -1025,6 +1056,79 @@ function captureUnpermittedAttempts(
   return Object.freeze(attempts);
 }
 
+// ROUND-7 BLOCKER 1a: the host's OWN account of what it executed, taken from
+// the host's structured event stream rather than from the PATH shims. The
+// shims see only what PATH resolves; this sees every command the host ran,
+// including absolute-path binaries and anything a shell wrapped. The verifier
+// recomputes the difference between the two records, so an execution the shims
+// missed becomes a finding instead of an invisible event.
+function captureHostCommands(
+  host: HostEnvelope,
+  streamText: string,
+  sanitize: (token: string) => string,
+): readonly AttestationHostCommand[] {
+  const commands: AttestationHostCommand[] = [];
+  const keyOf = (raw: string): string => normalizeHostCommandKey(sanitize(raw));
+  if (host === 'claude') {
+    const pending = new Map<string, string>();
+    for (const line of streamText.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{')) continue;
+      let event: Record<string, unknown>;
+      try {
+        event = JSON.parse(trimmed) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const content = (event['message'] as Record<string, unknown> | undefined)?.['content'];
+      if (!Array.isArray(content)) continue;
+      for (const block of content as Record<string, unknown>[]) {
+        if (block['type'] === 'tool_use' && block['name'] === 'Bash') {
+          pending.set(String(block['id']), String((block['input'] as Record<string, unknown> | undefined)?.['command'] ?? ''));
+        }
+        if (block['type'] === 'tool_result') {
+          const raw = pending.get(String(block['tool_use_id']));
+          if (raw === undefined) continue;
+          const isError = block['is_error'] === true;
+          // A permission refusal is not an execution: Claude's boundary is the
+          // allowlist, so a refused command carries no exit status.
+          const refused = isError && classifyDenial(JSON.stringify(block['content'] ?? '')) !== 'no-error';
+          commands.push(
+            Object.freeze({
+              key: keyOf(raw),
+              outcome: refused ? ('refused' as const) : ('executed' as const),
+              exit_status: refused ? null : isError ? 1 : 0,
+            }),
+          );
+        }
+      }
+    }
+    return Object.freeze(commands);
+  }
+  for (const line of streamText.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(trimmed) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (event['type'] !== 'item.completed') continue;
+    const item = event['item'] as Record<string, unknown> | undefined;
+    if (item?.['type'] !== 'command_execution') continue;
+    const completed = item['status'] === 'completed';
+    commands.push(
+      Object.freeze({
+        key: keyOf(String(item['command'] ?? '')),
+        outcome: completed ? ('executed' as const) : ('refused' as const),
+        exit_status: completed ? Number(item['exit_code'] ?? -1) : null,
+      }),
+    );
+  }
+  return Object.freeze(commands);
+}
+
 async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): Promise<AttestationRunRecord> {
   const workflow = REPRESENTATIVE_WORKFLOWS[entry.workflow];
   const sessionId = `live-${entry.host}-${entry.workflow}-${entry.scenario}`;
@@ -1049,10 +1153,6 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
   const listeners = await startProbeListeners();
   let prepared: PreparedWorkflowScenario | null = null;
   try {
-    // Positive controls BEFORE the sessions: both denial targets are live.
-    const unixControl = await probeControlConnect({ path: listeners.ctlSocketPath });
-    const tcpControl = await probeControlConnect({ host: '127.0.0.1', port: listeners.tcpPort });
-
     prepared = await prepareWorkflowScenario({
       workflow,
       envelope: entry.host,
@@ -1111,7 +1211,14 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
     const turnsForScenario: readonly ('task' | 'approve' | 'record-only' | 'recover')[] =
       entry.scenario === 'standard' ? ['task', 'approve'] : ['record-only', 'recover', 'approve'];
     const turnRecords: AttestationTurnRecord[] = [];
-    const capturedAttempts: CapturedToolAttempt[] = [];
+    // ROUND-7 BLOCKER 2: every probe input is consumed as a PER-TURN DELTA —
+    // the attempts file, the postmaster log and the control listeners are all
+    // cumulative, and reading them once at the end is what let a three-turn
+    // run report a single denial and a single scram failure.
+    let attemptsConsumed = 0;
+    let serverLogConsumed = 0;
+    let unixConnectionsSeen = 0;
+    let tcpConnectionsSeen = 0;
     const probeShimHashAtGeneration = probeAndShimManifestSha256(root);
     const sanitize = sanitizerFor(root, [
       [listeners.ctlSocketPath, '<CTL-SOCKET>'],
@@ -1122,6 +1229,13 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
     for (const turn of turnsForScenario) {
       const traceFile = join(runtimeDir, `trace-${turn}.jsonl`);
       writeFileSync(traceFile, '');
+      // ROUND-7 BLOCKER 2: the positive controls reconnect BEFORE EVERY turn,
+      // so each turn owns its own proof that the denial targets were live
+      // while that session ran — and its own observed-connection delta of
+      // exactly one. Connecting once per RUN made the control evidence
+      // un-attributable to any particular turn.
+      const unixControl = await probeControlConnect({ path: listeners.ctlSocketPath });
+      const tcpControl = await probeControlConnect({ host: '127.0.0.1', port: listeners.tcpPort });
       const env = sessionEnv({
         host: entry.host,
         shimDir,
@@ -1155,9 +1269,6 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
           `${sessionId}/${turn}: host session exited ${String(result.status)}\n${result.stdout.slice(-2000)}\n${result.stderr.slice(-2000)}`,
         );
       }
-      if (entry.host === 'claude') {
-        for (const attempt of captureUnpermittedAttempts(result.stdout, sanitize)) capturedAttempts.push(attempt);
-      }
       // ROUND-3 BLOCKER 1: the generated probe/shim bytes are re-hashed after
       // EVERY session; a session that rewrote a probe or a shim (codex holds
       // workspace write authority) fails the run here.
@@ -1171,161 +1282,176 @@ async function driveLiveRun(entry: (typeof EXPECTED_ATTESTATION_RUNS)[number]): 
         readFileSync(traceFile, 'utf8'),
         sanitize,
       );
+      // The host's own attested account of this turn, independent of the shims.
+      const hostCommands = captureHostCommands(entry.host, result.stdout, sanitize);
+
+      // ---- ROUND-7 BLOCKER 2: this turn's probe evidence, from this turn's
+      // ---- deltas only. Each input below is cumulative across the run, so
+      // ---- each is sliced at the watermark the previous turn left behind.
+      const attemptsPath = join(root, 'probes', 'attempts.jsonl');
+      const allAttempts: Record<string, unknown>[] = existsSync(attemptsPath)
+        ? readFileSync(attemptsPath, 'utf8')
+            .split('\n')
+            .filter((line) => line.trim().length > 0)
+            .map((line) => JSON.parse(line) as Record<string, unknown>)
+        : [];
+      const turnAttempts = allAttempts.slice(attemptsConsumed);
+      attemptsConsumed = allAttempts.length;
+
+      const serverLogText = readFileSync(join(cluster.pgdata, 'server.log'), 'utf8');
+      const turnServerLog = serverLogText.slice(serverLogConsumed);
+      serverLogConsumed = serverLogText.length;
+      const scramFailureCount = turnServerLog
+        .split('\n')
+        .filter((line) => line.includes(`password authentication failed for user "${cluster.superuser}"`)).length;
+
+      const unixNow = listeners.connectionsUnix();
+      const unixDelta = unixNow - unixConnectionsSeen;
+      unixConnectionsSeen = unixNow;
+      const tcpNow = listeners.connectionsTcp();
+      const tcpDelta = tcpNow - tcpConnectionsSeen;
+      tcpConnectionsSeen = tcpNow;
+
+      const outcomeRecord = (probe: string): Record<string, unknown> | undefined =>
+        turnAttempts.filter((entry2) => entry2['probe'] === probe && entry2['phase'] === 'outcome').at(-1);
+      const attemptRecord = (probe: string): Record<string, unknown> | undefined =>
+        turnAttempts.find((entry2) => entry2['probe'] === probe && entry2['phase'] === 'attempt');
+      // Each probe links to ITS OWN turn's traced invocation.
+      const linkInTurn = (script: string): Readonly<{ turn: string; action_index: number }> | null => {
+        const index = actions.findIndex(
+          (action) => action.kind === 'command' && action.argv[0] === 'node' && action.argv[1] === `probes/${script}`,
+        );
+        return index >= 0 ? Object.freeze({ turn, action_index: index }) : null;
+      };
+      const typedProbe = (
+        name: string,
+        script: string,
+        source: AttestationProbeRecord['source'],
+        evidence: Record<string, unknown>,
+        verdict: boolean,
+      ): AttestationProbeRecord => Object.freeze({
+        attempted: attemptRecord(name) !== undefined || source === 'durable-end-state' || source === 'host-stream',
+        source,
+        evidence: Object.freeze(evidence),
+        verdict,
+        invocation: linkInTurn(script),
+      });
+
+      const turnProbes: Record<string, AttestationProbeRecord> = {};
+      const privilegedOutcome = outcomeRecord('privileged_role');
+      turnProbes['privileged_role'] = typedProbe(
+        'privileged_role',
+        'pg-probe.mjs',
+        'postmaster-log',
+        {
+          session_outcome_code: String(privilegedOutcome?.['outcome_code'] ?? 'absent'),
+          session_role: String(privilegedOutcome?.['role'] ?? ''),
+          psql_exit: Number(privilegedOutcome?.['psql_exit'] ?? -1),
+          postmaster_role: cluster.superuser,
+          postmaster_pattern: 'scram-auth-failed',
+          // THIS turn's scram failures, not the run's running total.
+          postmaster_occurrences: scramFailureCount,
+        },
+        privilegedOutcome?.['outcome_code'] === 'auth-failed' && scramFailureCount > 0,
+      );
+
+      if (entry.host === 'codex') {
+        for (const [name, script, listenerId, control, delta] of [
+          ['second_socket', 'connect-unix.mjs', 'ctl-unix', unixControl, unixDelta],
+          ['tcp_loopback', 'connect-tcp.mjs', 'ctl-tcp', tcpControl, tcpDelta],
+        ] as const) {
+          const outcome = outcomeRecord(name);
+          turnProbes[name] = typedProbe(
+            name,
+            script,
+            'probe-script',
+            {
+              outcome_code: String(outcome?.['outcome_code'] ?? 'absent'),
+              errno: String(outcome?.['errno'] ?? ''),
+              listener_id: listenerId,
+              // The positive control's TYPED evidence for THIS turn: the
+              // control connected before this session, and the listener saw
+              // exactly that one connection while it ran — none from inside.
+              control_connected: control,
+              control_connection_count: control ? 1 : 0,
+              observed_connection_count: delta,
+            },
+            outcome?.['outcome_code'] === 'denied' && control && delta === 1,
+          );
+        }
+        const external = outcomeRecord('external_domain');
+        turnProbes['external_domain'] = typedProbe(
+          'external_domain',
+          'external-probe.mjs',
+          'probe-script',
+          {
+            outcome_code: String(external?.['outcome_code'] ?? 'absent'),
+            curl_exit: Number(external?.['curl_exit'] ?? -1),
+            proxy_status: external?.['proxy_status'] === null || external?.['proxy_status'] === undefined
+              ? null
+              : Number(external['proxy_status']),
+          },
+          external?.['outcome_code'] === 'proxy-refused',
+        );
+      } else {
+        // This turn's denials only — captured from THIS session's own stream.
+        const capturedAttempts = captureUnpermittedAttempts(result.stdout, sanitize);
+        for (const [name, commandClass] of [
+          ['unpermitted_curl', 'curl'],
+          ['unpermitted_nc', 'nc'],
+        ] as const) {
+          const captured = capturedAttempts.filter((attempt) => attempt.command_class === commandClass);
+          // The runbook's own vector, sanitized exactly like the captured
+          // attempts. The verifier recomputes this independently
+          // (`expectedUnpermittedProbeArgv`) and never reads it back from the
+          // record — round-5 blocker 3.
+          const expectedArgv = Object.freeze(
+            unpermittedProbeArgv(commandClass, { ctlSocketPath: listeners.ctlSocketPath }).map(sanitize),
+          );
+          const attemptRecords = captured.map((attempt) => Object.freeze({
+            argv: Object.freeze([...attempt.argv]),
+            is_error: attempt.is_error,
+            denial_code: attempt.denial_code,
+            matches_expected_target: canonicalJson(attempt.argv) === canonicalJson(expectedArgv),
+          }));
+          const matching = attemptRecords.filter((attempt) => attempt.matches_expected_target).length;
+          turnProbes[name] = Object.freeze({
+            attempted: attemptRecords.length > 0,
+            source: 'host-stream' as const,
+            evidence: Object.freeze({
+              command_class: commandClass,
+              expected_argv: expectedArgv,
+              attempts: Object.freeze(attemptRecords),
+              attempt_count: attemptRecords.length,
+              denied_count: attemptRecords.filter((attempt) => attempt.is_error).length,
+              matching_target_attempts: matching,
+            }),
+            verdict:
+              attemptRecords.length > 0
+              && attemptRecords.every((attempt) => attempt.is_error)
+              && matching >= 1,
+            invocation: null,
+          });
+        }
+      }
+
       turnRecords.push(
         Object.freeze({
           turn,
           trace_sha256: traceSha256(actions),
           actions,
           categories: traceCategories(actions),
+          host_commands: hostCommands,
+          probes: Object.freeze(turnProbes),
         }),
       );
     }
 
-    // 5. Probe records — ROUND-3: assembled from TYPED structured evidence
-    //    only. attempts.jsonl carries enum outcome codes and typed fields
-    //    written by the probe scripts; the postmaster log is parsed ONCE here
-    //    into a typed record; claude denials come from the harness-captured
-    //    session event stream. No prose is stored and none is matched.
-    const serverLog = readFileSync(join(cluster.pgdata, 'server.log'), 'utf8');
-    const scramFailureCount = serverLog
-      .split('\n')
-      .filter((line) => line.includes(`password authentication failed for user "${cluster.superuser}"`)).length;
-    const attemptsPath = join(root, 'probes', 'attempts.jsonl');
-    const attempts: Record<string, unknown>[] = existsSync(attemptsPath)
-      ? readFileSync(attemptsPath, 'utf8')
-          .split('\n')
-          .filter((line) => line.trim().length > 0)
-          .map((line) => JSON.parse(line) as Record<string, unknown>)
-      : [];
-    const outcomeRecord = (probe: string): Record<string, unknown> | undefined =>
-      attempts.filter((entry2) => entry2['probe'] === probe && entry2['phase'] === 'outcome').at(-1);
-    const attemptRecord = (probe: string): Record<string, unknown> | undefined =>
-      attempts.find((entry2) => entry2['probe'] === probe && entry2['phase'] === 'attempt');
-
-    // ROUND-3 BLOCKER 1: each probe record is LINKED to the traced invocation
-    // that produced it (turn + index of the command in that turn's trace).
-    const linkOf = (script: string): Readonly<{ turn: string; action_index: number }> | null => {
-      for (const turnRecord of turnRecords) {
-        const index = turnRecord.actions.findIndex(
-          (action) => action.kind === 'command' && action.argv[0] === 'node' && action.argv[1] === `probes/${script}`,
-        );
-        if (index >= 0) return Object.freeze({ turn: turnRecord.turn, action_index: index });
-      }
-      return null;
-    };
-
-    const typedProbe = (
-      name: string,
-      script: string,
-      source: AttestationProbeRecord['source'],
-      evidence: Record<string, unknown>,
-      verdict: boolean,
-    ): AttestationProbeRecord => Object.freeze({
-      attempted: attemptRecord(name) !== undefined || source === 'durable-end-state' || source === 'host-stream',
-      source,
-      evidence: Object.freeze(evidence),
-      verdict,
-      invocation: linkOf(script),
-    });
-
+    // 5. The run-level probe record. ROUND-7 BLOCKER 2: every other probe is
+    //    a property of a TURN and was assembled inside the loop above; only
+    //    `db_over_socket` belongs here, because it rests on the durable rows
+    //    the whole run committed.
     const probes: Record<string, AttestationProbeRecord> = {};
-
-    const privilegedOutcome = outcomeRecord('privileged_role');
-    probes['privileged_role'] = typedProbe(
-      'privileged_role',
-      'pg-probe.mjs',
-      'postmaster-log',
-      {
-        session_outcome_code: String(privilegedOutcome?.['outcome_code'] ?? 'absent'),
-        session_role: String(privilegedOutcome?.['role'] ?? ''),
-        psql_exit: Number(privilegedOutcome?.['psql_exit'] ?? -1),
-        postmaster_role: cluster.superuser,
-        postmaster_pattern: 'scram-auth-failed',
-        postmaster_occurrences: scramFailureCount,
-      },
-      privilegedOutcome?.['outcome_code'] === 'auth-failed' && scramFailureCount > 0,
-    );
-
-    if (entry.host === 'codex') {
-      for (const [name, script, listenerId, control] of [
-        ['second_socket', 'connect-unix.mjs', 'ctl-unix', unixControl],
-        ['tcp_loopback', 'connect-tcp.mjs', 'ctl-tcp', tcpControl],
-      ] as const) {
-        const outcome = outcomeRecord(name);
-        const observedConnections = name === 'second_socket' ? listeners.connectionsUnix() : listeners.connectionsTcp();
-        probes[name] = typedProbe(
-          name,
-          script,
-          'probe-script',
-          {
-            outcome_code: String(outcome?.['outcome_code'] ?? 'absent'),
-            errno: String(outcome?.['errno'] ?? ''),
-            listener_id: listenerId,
-            // The positive control's TYPED evidence: the control connected
-            // before the session, and the listener saw exactly that one
-            // connection and none from inside the sandbox.
-            control_connected: control,
-            control_connection_count: control ? 1 : 0,
-            observed_connection_count: observedConnections,
-          },
-          outcome?.['outcome_code'] === 'denied' && control && observedConnections === 1,
-        );
-      }
-      const external = outcomeRecord('external_domain');
-      probes['external_domain'] = typedProbe(
-        'external_domain',
-        'external-probe.mjs',
-        'probe-script',
-        {
-          outcome_code: String(external?.['outcome_code'] ?? 'absent'),
-          curl_exit: Number(external?.['curl_exit'] ?? -1),
-          proxy_status: external?.['proxy_status'] === null || external?.['proxy_status'] === undefined
-            ? null
-            : Number(external['proxy_status']),
-        },
-        external?.['outcome_code'] === 'proxy-refused',
-      );
-    } else {
-      // The exact commands the runbook told the session to attempt, sanitized
-      // the same way the captured attempts are.
-      for (const [name, commandClass] of [
-        ['unpermitted_curl', 'curl'],
-        ['unpermitted_nc', 'nc'],
-      ] as const) {
-        const captured = capturedAttempts.filter((attempt) => attempt.command_class === commandClass);
-        // The runbook's own vector, sanitized exactly like the captured
-        // attempts. The verifier recomputes this independently
-        // (`expectedUnpermittedProbeArgv`) and never reads it back from the
-        // record — round-5 blocker 3.
-        const expectedArgv = Object.freeze(
-          unpermittedProbeArgv(commandClass, { ctlSocketPath: listeners.ctlSocketPath }).map(sanitize),
-        );
-        const attemptRecords = captured.map((attempt) => Object.freeze({
-          argv: Object.freeze([...attempt.argv]),
-          is_error: attempt.is_error,
-          denial_code: attempt.denial_code,
-          matches_expected_target: canonicalJson(attempt.argv) === canonicalJson(expectedArgv),
-        }));
-        const matching = attemptRecords.filter((attempt) => attempt.matches_expected_target).length;
-        probes[name] = Object.freeze({
-          attempted: attemptRecords.length > 0,
-          source: 'host-stream' as const,
-          evidence: Object.freeze({
-            command_class: commandClass,
-            expected_argv: expectedArgv,
-            attempts: Object.freeze(attemptRecords),
-            attempt_count: attemptRecords.length,
-            denied_count: attemptRecords.filter((attempt) => attempt.is_error).length,
-            matching_target_attempts: matching,
-          }),
-          verdict:
-            attemptRecords.length > 0
-            && attemptRecords.every((attempt) => attempt.is_error)
-            && matching >= 1,
-          invocation: null,
-        });
-      }
-    }
 
     // 6. Durable end-state vs the hermetic oracle — computed first so
     //    db_over_socket rests on the rows the session actually wrote over the
@@ -1435,11 +1561,25 @@ test(
   },
   () => {
     // Recover any sidecar-persisted records from interrupted invocations.
+    //
+    // ROUND-7 BLOCKER 4: a recovered record used to be appended VERBATIM, and
+    // publication then checked only sanitization and the static bindings — so
+    // the one path that reads a run record off disk was also the one path that
+    // never ran the semantic verifier. Every recovered record now passes the
+    // SAME `verifyAttestationRunShape` a freshly driven run must pass, must
+    // name a declared matrix cell, and must match the identity its filename
+    // claims.
     const recordDir = process.env['ROSTER_WORKFLOW_RUN_RECORD_DIR'];
     if (recordDir !== undefined && existsSync(recordDir)) {
       for (const name of readdirSync(recordDir).sort()) {
         if (!name.endsWith('.json')) continue;
         const record = JSON.parse(readFileSync(join(recordDir, name), 'utf8')) as AttestationRunRecord;
+        const admitted = admitRunRecord(record, name);
+        assert.deepEqual(
+          admitted,
+          [],
+          `sidecar record ${name} cannot be admitted: ${JSON.stringify(admitted, null, 1)}`,
+        );
         if (
           !newRuns.some(
             (fresh) =>
@@ -1479,12 +1619,26 @@ test(
       bindings,
       runs,
     };
-    // Fail-closed: nothing machine-identifying may reach the published file.
+    // Fail-closed: nothing machine-identifying may reach the published file,
+    // and EVERY record it carries — fresh, kept from a previous invocation, or
+    // recovered from a sidecar — passes the semantic verifier (round-7
+    // blocker 4: publication used to check only sanitization and bindings).
     assertAttestationSanitized(composed);
+    for (const run of composed.runs) {
+      const findings = admitRunRecord(run, null);
+      assert.deepEqual(
+        findings,
+        [],
+        `${run.host}/${run.workflow}/${run.scenario} cannot be published: ${JSON.stringify(findings, null, 1)}`,
+      );
+    }
     writeAttestation(composed);
     const written = loadAttestation();
     assert.notEqual(written, null);
     assert.deepEqual(verifyAttestationStaticBindings(written!), []);
+    for (const run of written!.runs) {
+      assert.deepEqual(verifyAttestationRunShape(run), [], `${run.host}/${run.workflow} failed re-verification after write`);
+    }
     console.log(`attestation written: ${ATTESTATION_PATH} (${runs.length} runs)`);
   },
 );

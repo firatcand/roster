@@ -95,6 +95,51 @@ export function harnessDigests(): Record<string, string> {
   );
 }
 
+// ROUND-7 BLOCKER 3: what `authoritative: true` actually has to mean.
+//
+// The dated report used to be checked for the BOOLEAN, the dirty flag, the
+// scenario count and the generated Markdown — never for whether its own
+// recorded hashes still hold, nor for whether its gates passed. Zeroed hashes
+// and `ok: false` gates therefore rode into a report that called itself
+// authoritative, as long as the Markdown was regenerated from it. This is the
+// one derivation both the test and any future reader share.
+export function verifyDatedManifest(manifest: Record<string, unknown>): readonly string[] {
+  const findings: string[] = [];
+  if (manifest['authoritative'] !== true) findings.push('authoritative is not true');
+  if ((manifest['git'] as Record<string, unknown> | undefined)?.['dirty'] !== false) {
+    findings.push('generated from a dirty tree');
+  }
+  if (manifest['fixture_tree_sha256'] !== fixtureTreeSha256()) {
+    findings.push('fixture_tree_sha256 does not match the current fixture tree');
+  }
+  const currentHarness = harnessDigests();
+  const recordedHarness = (manifest['harness_digests'] ?? {}) as Record<string, string>;
+  for (const [file, digest] of Object.entries(currentHarness)) {
+    if (recordedHarness[file] !== digest) findings.push(`harness digest for ${file} does not match`);
+  }
+  for (const file of Object.keys(recordedHarness)) {
+    if (!Object.hasOwn(currentHarness, file)) findings.push(`harness digest names an unknown file ${file}`);
+  }
+  const recordedOracles = (manifest['oracle_digests'] ?? {}) as Record<string, string>;
+  for (const workflow of ['a', 'b'] as const) {
+    const expected = `sha256:${sha256(readFileSync(oraclePathFor(workflow)))}`;
+    if (recordedOracles[`workflow-${workflow}.json`] !== expected) {
+      findings.push(`oracle digest for workflow-${workflow}.json does not match the checked-in oracle`);
+    }
+  }
+  const gates = [
+    ...Object.values((manifest['local_core'] ?? {}) as Record<string, { gates?: Gate[] }>).flatMap(
+      (entry) => entry.gates ?? [],
+    ),
+    ...((manifest['scenarios'] ?? []) as { gates?: Gate[] }[]).flatMap((entry) => entry.gates ?? []),
+  ];
+  if (gates.length === 0) findings.push('an authoritative report must carry gates');
+  for (const gate of gates) {
+    if (gate.ok !== true) findings.push(`gate '${gate.name}' did not pass`);
+  }
+  return Object.freeze(findings);
+}
+
 function localCoreGates(workflow: WorkflowKey): Gate[] {
   const result = runLocalCoreScenario(workflow);
   const gates: Gate[] = [];
