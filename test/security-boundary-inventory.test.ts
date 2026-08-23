@@ -237,11 +237,20 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
       const rows = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) =>
         (await admin.query<T>(sql, params)).rows;
 
+      // Every ordered comparison below pairs a DATABASE ordering against a
+      // JavaScript one (`.sort()`, or a hand-maintained literal kept in that
+      // order). JS sorts by UTF-16 code unit; a bare SQL `ORDER BY` sorts by the
+      // database's collation, which on glibc ignores punctuation at the primary
+      // level and orders lowercase first. The two agree for today's names only
+      // because each pair happens to be decided on a letter before an underscore
+      // or a case difference can matter — i.e. by value, not by construction.
+      // COLLATE "C" is byte order, which is what JS does, so the two sides agree
+      // by construction and a future name containing punctuation cannot flake.
       const allTables = (
-        await rows<{ tablename: string }>(`SELECT tablename FROM pg_tables WHERE schemaname='brain' ORDER BY 1`)
+        await rows<{ tablename: string }>(`SELECT tablename FROM pg_tables WHERE schemaname='brain' ORDER BY tablename COLLATE "C"`)
       ).map((r) => r.tablename);
       const registry = (
-        await rows<{ table_name: string }>(`SELECT table_name FROM brain_meta.runtime_protected_tables ORDER BY 1`)
+        await rows<{ table_name: string }>(`SELECT table_name FROM brain_meta.runtime_protected_tables ORDER BY table_name COLLATE "C"`)
       ).map((r) => r.table_name);
       assert.deepEqual(registry, [...EXPECTED_PROTECTED_REGISTRY], 'protected registry drifted — update the pin deliberately');
 
@@ -285,7 +294,7 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname IN ('brain', 'brain_evidence', 'brain_meta')
             AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-          ORDER BY rel`,
+          ORDER BY (n.nspname || '.' || c.relname) COLLATE "C"`,
         [fresh.role],
       );
       assert.ok(dml.length > 20, 'the DML matrix must cover the full relation surface');
@@ -352,7 +361,7 @@ test('T-AC3-CHAR — the runtime grant surface is exactly the characterized set 
            FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
           WHERE n.nspname IN ('brain', 'brain_evidence', 'brain_meta')
             AND has_function_privilege($1, p.oid, 'EXECUTE')
-          ORDER BY sig`,
+          ORDER BY (n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')') COLLATE "C"`,
         [fresh.role],
       );
       assert.deepEqual(

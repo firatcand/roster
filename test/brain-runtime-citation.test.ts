@@ -371,8 +371,17 @@ test('merge records a cited entity_merges row with aliases and canonical refresh
       into_id: into.entityId,
     });
 
+    // COLLATE "C" is load-bearing, not decoration. These two aliases differ only
+    // in case and in the separator (space vs hyphen) — exactly the pair a
+    // LINGUISTIC collation reorders: glibc's en_US.UTF-8 ignores punctuation at
+    // the primary level, so both reduce to "acmeold" and the tie falls to the
+    // case level, where lowercase sorts first. A bare `ORDER BY alias` therefore
+    // yields ['Acme Old','acme-old'] under a byte-order collation and the exact
+    // reverse under glibc's — which is how this passed on macOS (Darwin's libc
+    // collation is byte order whatever the locale is named) and failed on CI.
+    // Byte order is identical on every platform and collation provider.
     const aliases = await fx.runtime.query<{ alias: string }>(
-      `SELECT alias FROM brain.entity_aliases WHERE entity_id = $1 ORDER BY alias`,
+      `SELECT alias FROM brain.entity_aliases WHERE entity_id = $1 ORDER BY alias COLLATE "C"`,
       [into.entityId],
     );
     assert.deepEqual(aliases.rows.map((r) => r.alias), ['Acme Old', 'acme-old']);
