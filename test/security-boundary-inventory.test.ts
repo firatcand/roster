@@ -41,8 +41,8 @@
 //       recognized shape the audit is FAIL-CLOSED: an unclassified site, a
 //       count drift, a stale allowlist entry, an fs export in none of the
 //       read/mutation/inert families, an open call whose flags do not fully
-//       consume, a non-call alias reference, and a dead import each FAIL the
-//       audit by name. A new unclassified recognized-shape mutation still
+//       consume, a non-call alias reference, and a dead import — named,
+//       namespace, or default — each FAIL the audit by name. A new unclassified recognized-shape mutation still
 //       fails loudly — that property is the point of the suite and does not
 //       change with this descope.
 //   (2) FORBIDDEN-SYNTAX RULES (T-INV-1S). A closed list of syntaxes that
@@ -52,7 +52,7 @@
 //       chains), whole-namespace aliases, and name-spoofed namespace
 //       destructures — fails loudly so the inventory is re-hardened before it
 //       can hide a write.
-//   (3) POSITIVE CONTROLS (T-INV-1P). 18 planted syntaxes, written to tmp
+//   (3) POSITIVE CONTROLS (T-INV-1P). 20 planted syntaxes, written to tmp
 //       fixtures and never checked in, prove every rule in (1) and (2) fires.
 //
 // WHAT THIS AUDIT DOES NOT CLAIM. It is NOT a proof that every filesystem
@@ -815,10 +815,16 @@ function scanSourceFsUsage(rootDir: string = join(ROOT, 'src')): { occurrences: 
         imported.set(clause!.trim(), { orig: 'default', mod: mod! });
       }
     }
+    // Default bindings consumed by the sanctioned fs-extra destructure: their
+    // names ARE audited (through the destructured specifiers), so the binding
+    // itself legitimately has zero member calls and is exempt from the
+    // dead-import rule below (src/lib/install.ts:5,27 is the live case).
+    const destructuredDefaults = new Set<string>();
     for (const [local, info] of [...imported]) {
       if (info.orig !== 'default' || info.mod !== 'fs-extra') continue;
       const destructured = new RegExp(`const\\s*{([^}]*)}\\s*=\\s*${local}\\b`).exec(text);
       if (destructured) {
+        destructuredDefaults.add(local);
         exemptRanges.push([destructured.index, destructured.index + destructured[0].length]);
         for (let spec of destructured[1]!.split(',')) {
           spec = spec.trim();
@@ -846,6 +852,18 @@ function scanSourceFsUsage(rootDir: string = join(ROOT, 'src')): { occurrences: 
             }
           } else if (info.mod !== 'fs-extra' && READ_FAMILY.has(name)) occurrences.push({ file, name, count, kind: 'read' });
           else if (!INERT_FS_EXPORTS.has(name)) unclassified.push(`${file}: ${local}.${name} (${count})`);
+        }
+        // r6 blocker 2: the dead-import rule covers NAMESPACE and DEFAULT
+        // bindings too, not only watched named imports. An isolated
+        // `import * as fsProbe from 'node:fs'` with no member call is a dead
+        // import or the first half of an aliasing escape — either way it must
+        // be removed or traced, not silently accepted. The sanctioned fs-extra
+        // destructure is exempt (its names are audited individually); every
+        // other consumption shape is already forbidden by T-INV-1S.
+        if (counts.size === 0 && !destructuredDefaults.has(local)) {
+          unclassified.push(
+            `${file}: fs ${info.orig === '*' ? 'namespace' : 'default'} import '${local}' (from '${info.mod}') has zero member calls — dead import (remove) or an escape (trace it)`,
+          );
         }
         continue;
       }
@@ -1358,9 +1376,9 @@ test('T-INV-1S — no src fs access uses one of the ENUMERATED forbidden syntaxe
 // r2 blocker 3 — PLANTED POSITIVE CONTROLS: every ENUMERATED forbidden syntax
 // and every recognized-shape scan rule is proven LIVE against tmp fixtures
 // (never checked in). A rule without a planted control is an assumption; these
-// are the proofs (18 planted syntaxes as of r4). They prove the rules FIRE —
+// are the proofs (20 planted syntaxes as of r6). They prove the rules FIRE —
 // they do not, and cannot, prove the rule set is complete (header classes a-g).
-test('T-INV-1P — planted fixtures prove every enumerated audit rule actually fires (18 syntaxes, acceptance 1)', () => {
+test('T-INV-1P — planted fixtures prove every enumerated audit rule actually fires (20 syntaxes, acceptance 1)', () => {
   const plant = mkdtempSync(join(tmpdir(), 'roster-364-audit-probe-'));
   try {
     const cases: readonly { name: string; source: string; expect: RegExp; via: 'syntax' | 'scan' }[] = [
@@ -1483,6 +1501,23 @@ test('T-INV-1P — planted fixtures prove every enumerated audit rule actually f
         expect: /whole-namespace alias\/reference of 'fs9'/u,
         via: 'syntax',
       },
+      // r6 blocker 2: a dead NAMESPACE import (the named-import dead-import
+      // rule's blind spot) — no member call, no forbidden syntax, previously
+      // silent. It is the first half of an aliasing escape, so it fails.
+      {
+        name: 'dead-namespace-import.ts',
+        source: "import * as fsProbe from 'node:fs';\nexport const nothing = 1;\n",
+        expect: /fs namespace import 'fsProbe' \(from 'node:fs'\) has zero member calls/u,
+        via: 'scan',
+      },
+      // r6 blocker 2: the same rule for a DEFAULT binding, and proof the
+      // exemption is keyed on the sanctioned destructure — not on the module.
+      {
+        name: 'dead-default-import.ts',
+        source: "import fsx from 'fs-extra';\nexport const nothing = 1;\n",
+        expect: /fs default import 'fsx' \(from 'fs-extra'\) has zero member calls/u,
+        via: 'scan',
+      },
     ];
     for (const probe of cases) {
       const dir = join(plant, probe.name.replace('.ts', ''));
@@ -1493,7 +1528,7 @@ test('T-INV-1P — planted fixtures prove every enumerated audit rule actually f
         : scanSourceFsUsage(dir).unclassified;
       assert.ok(
         findings.some((f) => probe.expect.test(f)),
-        `planted '${probe.name}' must be caught (${probe.via}); findings: ${JSON.stringify(findings)}`,
+        `planted '${probe.name}' must be caught (${probe.via}); findings: ${JSON.stringify(findings)}\n\n${SCOPE_NOTE}`,
       );
     }
   } finally {
