@@ -160,6 +160,49 @@ the record deliberately does NOT carry is the profile VALUES (the workspace
 root and socket path are machine paths, excluded by the sanitization schema)
 and the positional `exec`/`--cd` arguments; those are proven by the probes.
 
+## Scope: what this artifact is, and what it is not
+
+**What it is.** Evidence that four real host sessions — Claude Code and Codex,
+two workflows, standard and recovery scenarios — each ran a complete authored
+workflow to its durable end state, and that what they did matches expectations
+derived INDEPENDENTLY from the frozen oracle, the fixture and generation-time
+constants. No expectation is read back from the document being verified. Every
+record entering the file passes one admission gate (matrix identity, sidecar
+filename agreement, delivered outcome, full semantic verifier); every declared
+digest is recomputed against the tree; and an offline mutation suite — 74
+adversarial mutations, no database and no paid session required — proves the
+verifier rejects the forgeries the reviews produced. The same statement ships
+INSIDE `test/attestations/representative-workflows.json` as its `scope` field,
+which the closed schema requires verbatim, so the artifact cannot circulate
+without it.
+
+**What it is not.** It is NOT proof against an adversary who can edit the
+harness itself. Every check lives in the same repository as the evidence, so
+anyone able to change the verifier, the oracle or the fixture can make a false
+record verify. This artifact answers *"did the hosts really do this, and does
+the record match what they did"* — not *"could a malicious committer fake it"*.
+Nothing here should be read as a tamper-proofness claim.
+
+**Known limits, stated plainly.**
+
+1. **Codex rests on detection, not prevention.** Codex 0.147.0 exposes no
+   executable-restriction surface (see the analysis below), so an unshimmed
+   command is CAUGHT — by the host's own command record cross-checked against
+   the shims, plus a per-turn detector probe — not BLOCKED. Claude's allowlist
+   does prevent; Codex's envelope does not.
+2. **`db_over_socket` is run-scoped.** It rests on the durable rows the whole
+   run committed, so it does not prove WHICH turn wrote them. Every other probe
+   is per-turn.
+3. **The PostgreSQL server version is underivable.** It is recorded as
+   reported, corroborated only by the pinned socket-cluster configuration.
+4. **Read-only inspection is admitted by grammar, not by proof.** Commands
+   outside the shimmed set are accepted when they match a closed read-only
+   grammar (`cat`/`ls`/`pwd`/`sed -n <range>p`, optionally piped into
+   `head`/`tail`/`wc`/`sort`/`uniq`/`grep`/`cut`, over workspace paths or the
+   host's own installed skill directories). The grammar refuses anything that
+   could write or execute, but it reasons about the command TEXT — it does not
+   observe what the process actually did.
+
 ### What closes the command trace (round 7)
 
 The PATH shims see only what PATH resolves — `roster`, `node`, `cp`. Codex can

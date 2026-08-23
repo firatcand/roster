@@ -9,7 +9,7 @@
   "KNOWN LIMITS: (1) Codex 0.147.0 exposes no executable-restriction surface, so the Codex command trace rests on DETECTION (the host's own command record cross-checked against the shims, plus a per-turn detector probe) rather than on prevention — an unshimmed command is caught, not blocked. (2) `db_over_socket` remains RUN-scoped rather than per-turn: it rests on the durable rows the whole run committed, so it does not prove which turn wrote them. (3) The PostgreSQL server version stays underivable and is recorded as reported, corroborated only by the pinned socket-cluster configuration."
  ],
  "bindings": {
-  "fixture_tree_sha256": "sha256:d9daa94fcad2e6bfd5cd2f6dda682f35b6a26420fab786102cbf91d1f7525eea",
+  "fixture_tree_sha256": "sha256:b7787cd7956790b6a1f0cf9e2274230e081eef4ec449813aee8fc28adcc96e33",
   "support_closure_sha256": "sha256:e28f79abb6b6183aa43015f7d724f1af27edd4159d28f447bc9a4d7f205793b3",
   "schema_tree_sha256": "sha256:623944a7f08b1d3bff13951ac2a2181fccf375cf6ecc5e5d0de11b0147b98462",
   "roster_binary_sha256": "sha256:2bced90c5eb6f17f3f8a59bdb9598229cbcb10365380dc1f6405af225aed8497",
