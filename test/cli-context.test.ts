@@ -304,6 +304,244 @@ test('context sanitizes lower-layer workspace and YAML failures before serializa
   }
 });
 
+// #364 §3.4-A4 — traversal-shaped context targets are refused at the argument
+// boundary with an INVALID_ARGS envelope that never echoes the raw value.
+test('context refuses traversal-shaped targets without echoing the raw value (acceptance 4)', () => {
+  const fx = fixture();
+  try {
+    initializeAgent(fx.root);
+    const traversalTargets = [
+      'gtm/../evil',
+      '../gtm/social-manager',
+      'gtm/social-manager/../../etc',
+      'gtm/social-manager#../../plan',
+      'gtm/social..manager',
+    ];
+    for (const target of traversalTargets) {
+      const result = runCli(fx.root, ['context', target, '--query', 'task', '--json']);
+      const envelope = expectInvalidArgs(result);
+      assert.equal(envelope['code'], 'INVALID_ARGS');
+      assert.equal(`${result.stdout}${result.stderr}`.includes('evil'), false, `echoed for ${target}`);
+      assert.equal(`${result.stdout}${result.stderr}`.includes('etc'), false, `echoed for ${target}`);
+    }
+  } finally {
+    fx.cleanup();
+  }
+});
+
+// #364 §12-B4-iii — REPRESENTABLE control characters (0x01-0x1F minus NUL, which
+// OS argv cannot transit) in --query/--step are refused end-to-end through a
+// real spawn with a clean INVALID_ARGS envelope. §12-B4-i (the in-process
+// parser NUL/control rejection) is covered at test/context-args.test.ts:200.
+test('context refuses representable control characters in query/step end-to-end (acceptance 4/6, §12-B4)', () => {
+  const fx = fixture();
+  try {
+    initializeAgent(fx.root);
+    for (const code of [0x01, 0x07, 0x1b, 0x1f]) {
+      const ctl = String.fromCharCode(code);
+      const q = runCli(fx.root, ['context', 'gtm/social-manager', '--query', `task${ctl}here`, '--json']);
+      const qEnvelope = expectInvalidArgs(q);
+      assert.match(String(qEnvelope['message']), /--query must not contain control characters/u);
+      const s = runCli(fx.root, ['context', 'gtm/social-manager', '--query', 'task', '--step', `step${ctl}x`, '--json']);
+      const sEnvelope = expectInvalidArgs(s);
+      assert.match(String(sEnvelope['message']), /--step must not contain control characters/u);
+    }
+  } finally {
+    fx.cleanup();
+  }
+});
+
+// #364 §12-B4-ii — authored-file BYTES can carry NUL/control (unlike argv); the
+// parse/validate/serialize layer must handle them CLEANLY end-to-end: never a
+// crash, never a raw control byte in the output, always well-formed JSON. The
+// shipped mechanism is EITHER a clean structured refusal (when the bytes break
+// YAML structure or land in an unknown field) OR safe carriage as JSON escapes
+// (a NUL becomes the six ASCII characters backslash-u-0-0-0-0) when they sit
+// inside a structurally valid quoted authored-policy
+// field — see the ## DEVIATIONS note in plans/tasks/364.plan.md: the plan's
+// literal wording expected refusal, but safe-escaping is an equally clean
+// containment of the SAME invariant (no raw bytes, no crash, valid output).
+// The NUL bytes live ONLY in this generated tmp fixture, never in a checked-in
+// file (§12-B4).
+test('context handles authored plan file bytes carrying NUL/control cleanly (acceptance 4/6, §12-B4)', () => {
+  const nul = String.fromCharCode(0x00);
+  const bel = String.fromCharCode(0x07);
+
+  const assertCleanHandling = (result: { status: number; stdout: string; stderr: string }): void => {
+    // (1) never a crash / signal termination.
+    assert.ok(result.status === 0 || result.status === 1, `unexpected exit ${result.status}`);
+    // (2) no RAW control byte on any stream — escaped or absent, never raw.
+    for (const [name, stream] of [['stdout', result.stdout], ['stderr', result.stderr]] as const) {
+      const bytes = Buffer.from(stream, 'utf8');
+      assert.ok(!bytes.includes(0x00), `raw NUL byte in ${name}`);
+      assert.ok(!bytes.includes(0x07), `raw BEL byte in ${name}`);
+    }
+    // (3) stdout is always well-formed JSON (success bundle or error envelope).
+    assert.doesNotThrow(() => JSON.parse(result.stdout), `stdout not JSON: ${result.stdout}`);
+    const payload = JSON.parse(result.stdout) as Record<string, unknown>;
+    if (result.status === 1) {
+      assert.equal(payload['ok'], false, 'a nonzero result is a structured refusal');
+    }
+  };
+
+  // (a) NUL + BEL inside a structurally VALID quoted authored field value.
+  const valid = fixture();
+  try {
+    initializeAgent(valid.root);
+    authorPlan(valid.root);
+    const planPath = join(valid.root, 'functions/gtm/agents/social-manager/plans/opportunity-discovery.yaml');
+    const poisoned = readFileSync(planPath, 'utf8').replace(/purpose: .*/u, `purpose: "Find repl${nul}y${bel}ops here."`);
+    writeFileSync(planPath, Buffer.from(poisoned, 'utf8'));
+    assert.ok(readFileSync(planPath).includes(0x00), 'the fixture must carry a real NUL byte');
+    assertCleanHandling(runCli(valid.root, ['context', 'gtm/social-manager#opportunity-discovery', '--query', 'task', '--json']));
+  } finally {
+    valid.cleanup();
+  }
+
+  // (b) NUL that breaks structure (planted in an unknown top-level field) — the
+  // parse/validate layer refuses cleanly, still never emitting a raw byte.
+  const broken = fixture();
+  try {
+    initializeAgent(broken.root);
+    authorPlan(broken.root);
+    const planPath = join(broken.root, 'functions/gtm/agents/social-manager/plans/opportunity-discovery.yaml');
+    writeFileSync(
+      planPath,
+      Buffer.concat([readFileSync(planPath), Buffer.from(`\ninjected_extra: bad${nul}value\n`, 'utf8')]),
+    );
+    const result = runCli(broken.root, ['context', 'gtm/social-manager#opportunity-discovery', '--query', 'task', '--json']);
+    assertCleanHandling(result);
+    assert.equal(result.status, 1, `a structure-breaking NUL must refuse:\n${result.stdout}`);
+  } finally {
+    broken.cleanup();
+  }
+});
+
+// #364 §11-A5 (r1 blocker 3) — the AUTHORED boundary end-to-end: hostile
+// selector IDs and descriptions planted in the workspace's own plan YAML and
+// driven through the real `roster context` CLI (parse -> registry -> bundle).
+// The DB-gated retrieval leg lives in test/context-live-brain.test.ts; the
+// in-process retrieval layer stays the inner proof.
+function rewriteBrainSelectors(root: string, selectorsYaml: string): void {
+  const planPath = join(root, 'functions/gtm/agents/social-manager/plans/opportunity-discovery.yaml');
+  const text = readFileSync(planPath, 'utf8');
+  assert.ok(text.includes('brain_selectors: {}'), 'fixture plan must carry the empty selector catalog');
+  writeFileSync(planPath, text.replace('brain_selectors: {}', selectorsYaml));
+}
+
+test('authored hostile selector IDs are refused end-to-end without echo (acceptance 4, §11-A5)', () => {
+  const hostileIds = [
+    '$ ? (@ == \"x\")', // jsonpath meta
+    "strong'; DROP TABLE brain.source_chunks; --", // SQL meta
+    'x UNION SELECT * FROM brain_meta.workspace_identity', // SQL meta
+    'label_key', // vocabulary collision, invalid kebab (underscore)
+    '../escape', // traversal shape
+    'strong-examples ', // trailing space
+  ];
+  for (const hostileId of hostileIds) {
+    const fx = fixture();
+    try {
+      initializeAgent(fx.root);
+      authorPlan(fx.root);
+      const quoted = JSON.stringify(hostileId);
+      rewriteBrainSelectors(
+        fx.root,
+        `brain_selectors:\n  ${quoted}:\n    description: hostile id probe\n    required: false`,
+      );
+      const result = runCli(fx.root, ['context', 'gtm/social-manager#opportunity-discovery', '--query', 'task', '--json']);
+      assert.equal(result.status, 1, `hostile id ${quoted} must refuse:\n${result.stdout}`);
+      assert.equal(result.stderr, '');
+      const envelope = json(result);
+      assert.equal(envelope['code'], 'PLAN_SCHEMA_INVALID', `hostile id ${quoted}`);
+      // r2 NB1 / r3 NB1: the refusal never echoes the hostile id OR any of its
+      // injection fragments (SQL/jsonpath/tsquery meta, and the '../' traversal
+      // shape) ANYWHERE outside the one structurally-allowed location — the
+      // JSON `details.field_path` VALUE, where a schema diagnostic may name the
+      // offending field key. The allowance is checked STRUCTURALLY: field_path
+      // is deleted from the parsed envelope and the serialized remainder (plus
+      // stderr) must carry nothing hostile — an id in free text fails.
+      // r4 NB1: `details` must BE a plain object before it is spread — a scalar
+      // or array hostile value must fail the shape assertion here, not slip
+      // fragment-bearing text past the structural check below.
+      const rawDetails = envelope['details'];
+      assert.ok(
+        typeof rawDetails === 'object' && rawDetails !== null && !Array.isArray(rawDetails),
+        `${quoted}: details must be a plain object, got ${rawDetails === null ? 'null' : Array.isArray(rawDetails) ? 'array' : typeof rawDetails}`,
+      );
+      const details = { ...(rawDetails as Record<string, unknown>) };
+      delete details['field_path'];
+      const remainder = JSON.stringify({ ...envelope, details }) + result.stderr;
+      for (const needle of new Set([hostileId, JSON.stringify(hostileId).slice(1, -1)])) {
+        assert.ok(!remainder.includes(needle), `the refusal echoed ${quoted} outside details.field_path`);
+      }
+      for (const fragment of ['DROP TABLE', 'UNION SELECT', 'DELETE FROM', 'workspace_identity', '@ ==', '$ ?', ' || ', '<->', ':*', '../']) {
+        if (hostileId.includes(fragment)) {
+          assert.ok(!remainder.includes(fragment), `the refusal echoed injection fragment ${JSON.stringify(fragment)} of ${quoted} outside details.field_path`);
+        }
+      }
+    } finally {
+      fx.cleanup();
+    }
+  }
+});
+
+test('authored hostile selector DESCRIPTIONS are carried as literal text through the CLI bundle (acceptance 4, §11-A5)', () => {
+  const fx = fixture();
+  try {
+    initializeAgent(fx.root);
+    authorPlan(fx.root);
+    const hostileDescription =
+      "'; DELETE FROM brain.facts WHERE '1'='1 ! & | <-> :* ((unbalanced $ ? (@ == \"x\") || \"b\"";
+    rewriteBrainSelectors(
+      fx.root,
+      `brain_selectors:\n  injection-probe:\n    description: ${JSON.stringify(hostileDescription)}\n    required: false\n  workspace:\n    description: vocabulary collision stays a selector name\n    required: false`,
+    );
+    const result = runCli(fx.root, ['context', 'gtm/social-manager#opportunity-discovery', '--query', 'task', '--json']);
+    const bundle = expectSuccess(result);
+    // The hostile description is authored policy: it appears VERBATIM inside
+    // the plan definition (literal text, trust authored-policy) and nowhere
+    // else in the payload gains new authority from it.
+    const definitions = (bundle['plan'] as { definitions: { content: { brain_selectors: Record<string, { description: string }> } }[] }).definitions;
+    const root = definitions[0]!.content.brain_selectors;
+    assert.equal(root['injection-probe']!.description, hostileDescription, 'the description must be carried byte-identically');
+    assert.ok(Object.hasOwn(root, 'workspace'), 'a vocabulary-collision selector NAME stays an ordinary catalog key');
+    // Hermetic run: Brain evidence stays empty with the NOT_CONFIGURED warning —
+    // nothing about the hostile text changed the trust or evidence shape.
+    assert.deepEqual(bundle['brain_evidence'], []);
+    const diagnostics = bundle['diagnostics'] as { code: string }[];
+    assert.ok(diagnostics.some((d) => d.code === 'BRAIN_NOT_CONFIGURED'));
+    // r2 NB1: the hostile description is confined to the plan definition and
+    // NEVER crosses into Brain evidence or the diagnostics — where it would gain
+    // evidence/authority trust. Its distinctive injection fragments appear
+    // nowhere outside plan.definitions.
+    assert.ok(!JSON.stringify(bundle['brain_evidence']).includes('DELETE FROM'), 'a hostile description must not enter Brain evidence');
+    assert.ok(!JSON.stringify(bundle['diagnostics']).includes('DELETE FROM'), 'a hostile description must not enter diagnostics');
+    const withoutPlan = { ...bundle };
+    delete withoutPlan['plan'];
+    assert.ok(!JSON.stringify(withoutPlan).includes(hostileDescription), 'the hostile description lives ONLY in the plan definition');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('an oversized authored selector description refuses via the bounded read, never a crash (acceptance 4, §11-A5)', () => {
+  const fx = fixture();
+  try {
+    initializeAgent(fx.root);
+    authorPlan(fx.root);
+    rewriteBrainSelectors(
+      fx.root,
+      `brain_selectors:\n  injection-probe:\n    description: "${'A'.repeat(2_000_000)}"\n    required: false`,
+    );
+    const result = runCli(fx.root, ['context', 'gtm/social-manager#opportunity-discovery', '--query', 'task', '--json']);
+    assert.equal(result.status, 1);
+    const envelope = json(result);
+    assert.equal(envelope['code'], 'READ_LIMIT_EXCEEDED');
+  } finally {
+    fx.cleanup();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // #352 — the retrieval flag, the awaited command path, and the stable fatal
 // Brain configuration code. `discover`, `scaffold`, and `validate` are held

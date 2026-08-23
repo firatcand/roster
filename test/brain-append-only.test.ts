@@ -113,6 +113,70 @@ test('runtime cannot read/write brain_meta.schema_migrations (case 7)', opts, as
   }
 });
 
+// NB4: these #364 refusals are DB-gated (ROSTER_BRAIN_ADMIN_URL) — credentialed
+// CI lane required to count as proof; they skip visibly without it.
+// #364 §3.3 — named runtime refusals, one test per acceptance noun (labels,
+// identity) so the review gate can point at exactly the clause it discharges.
+test('runtime cannot forge a scope label on a source version (source_version_labels)', opts, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  try {
+    // function_id NULL derives label_key='workspace' — the widest scope. The
+    // runtime role holds SELECT only on this registry-protected table, so the
+    // INSERT is refused by GRANT before the FK or the generated column matter.
+    await assert.rejects(
+      rt.query(
+        `INSERT INTO brain.source_version_labels (source_version_id, function_id, agent_id, plan_id)
+         VALUES ('sha256:${'0'.repeat(64)}', NULL, NULL, NULL)`,
+      ),
+      /permission denied/i,
+      "a 'workspace' scope label cannot be forged onto a foreign source version",
+    );
+    // A narrower forged label is refused the same way.
+    await assert.rejects(
+      rt.query(
+        `INSERT INTO brain.source_version_labels (source_version_id, function_id)
+         VALUES ('sha256:${'0'.repeat(64)}', 'gtm')`,
+      ),
+      /permission denied/i,
+    );
+  } finally {
+    await rt.end();
+    await teardown();
+  }
+});
+
+test('runtime cannot mutate the protected workspace identity (workspace_identity)', opts, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  try {
+    // The runtime role holds COLUMN-level SELECT on workspace_identity and no
+    // INSERT/UPDATE/DELETE — provenance and identity are read-only to it.
+    await assert.rejects(
+      rt.query(
+        `INSERT INTO brain_meta.workspace_identity
+           (singleton, workspace_id, fingerprint_format_version, namespace_fingerprint, database_authority_id, migration_state)
+         VALUES (true, 'evil', 1, 'sha256:${'0'.repeat(64)}', gen_random_uuid(), 'ready')`,
+      ),
+      /permission denied/i,
+      'runtime cannot insert a second workspace identity',
+    );
+    await assert.rejects(
+      rt.query(`UPDATE brain_meta.workspace_identity SET workspace_id = 'evil'`),
+      /permission denied/i,
+      'runtime cannot rewrite the protected workspace identity',
+    );
+    await assert.rejects(
+      rt.query(`DELETE FROM brain_meta.workspace_identity`),
+      /permission denied/i,
+      'runtime cannot delete the protected workspace identity',
+    );
+  } finally {
+    await rt.end();
+    await teardown();
+  }
+});
+
 test('runtime can INSERT + SELECT facts and read current_facts view', opts, async () => {
   const { fresh, password, teardown } = await provision();
   const rt = await runtimeClient(fresh.url, password, fresh.role);

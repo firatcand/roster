@@ -5,9 +5,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
-import { executeBrainIngest } from '../src/commands/brain.ts';
+import { executeBrainIngest, executeBrainSave, executeBrainEvent, executeBrainRecord } from '../src/commands/brain.ts';
 import { deriveWorkspaceRuntimeRoleName, RUNTIME_ROLE } from '../src/lib/brain/roles.ts';
-import { deriveBrainWorkspaceAuthority } from '../src/lib/brain/workspace-authority.ts';
+import { deriveBrainWorkspaceAuthority, VerifiedBrainPool } from '../src/lib/brain/workspace-authority.ts';
 import { createBrainPool } from '../src/lib/brain/connect.ts';
 import { bootstrapBrainWorkspaceAuthority } from '../src/lib/brain/workspace-authority.ts';
 import { RosterError } from '../src/lib/errors.ts';
@@ -289,6 +289,244 @@ test('brain ingest refuses a runtime-credential admin URL before any object writ
       },
     );
     assert.deepEqual(fixture.store.createCalls, [], 'no object was written');
+  } finally {
+    await fixture.teardown();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// NB4: T-ORD-1/2 are DB-gated (ROSTER_BRAIN_ADMIN_URL) — credentialed CI lane
+// required to count as proof; they skip visibly without it.
+// #364 T-ORD (plan §3.2/§11-A4): mismatch ordering proven with an ALL-STATEMENT
+// classifying spy — `brain_meta.workspace_identity` reads are the handshake,
+// EVERY other statement is content — plus the store-call log, so the acceptance
+// sentence "rejection after only the protected-metadata handshake, before
+// company-content reads, S3 access, or mutation" gets one observable per clause.
+
+type StatementSpy = {
+  createVerifiedPool: (cwd: string) => VerifiedBrainPool;
+  handshake: string[];
+  content: string[];
+};
+
+function allStatementSpy(authority: ReturnType<typeof deriveBrainWorkspaceAuthority>): StatementSpy {
+  const handshake: string[] = [];
+  const content: string[] = [];
+  const createVerifiedPool = (_cwd: string): VerifiedBrainPool => {
+    // Installed on the UNDERLYING pg.Pool so the authority handshake issued
+    // inside VerifiedBrainPool.connect() is itself observable.
+    const raw = new pg.Pool({ connectionString: process.env['ROSTER_BRAIN_ADMIN_URL']!, max: 4 });
+    const rawConnect = raw.connect.bind(raw);
+    (raw as unknown as { connect: typeof raw.connect }).connect = (async () => {
+      const client = await (rawConnect as () => Promise<pg.PoolClient>)();
+      const query = client.query.bind(client);
+      (client as unknown as { query: typeof client.query }).query = ((
+        text: unknown,
+        values?: unknown,
+      ) => {
+        const sql = typeof text === 'string' ? text : String((text as { text?: string }).text ?? '');
+        const flat = sql.replace(/\s+/gu, ' ').slice(0, 160);
+        if (sql.includes('brain_meta.workspace_identity')) handshake.push(flat);
+        else content.push(flat);
+        return (query as (t: unknown, v?: unknown) => unknown)(text, values);
+      }) as typeof client.query;
+      return client;
+    }) as typeof raw.connect;
+    return new VerifiedBrainPool(raw, authority);
+  };
+  return { createVerifiedPool, handshake, content };
+}
+
+function imposterRegistry(cwd: string, workspaceId: string, bucket: string): void {
+  writeFileSync(join(cwd, 'roster.yaml'), [
+    'schema_version: 2',
+    `workspace_id: ${workspaceId}`,
+    'brain:',
+    `  secrets_path: /${WORKSPACE_ID}`,
+    '  storage:',
+    `    bucket: ${bucket}`,
+    '    region: eu-central-1',
+    'functions: {}',
+    'hosts:',
+    '  codex: enabled',
+    'tool_uses: []',
+    '',
+  ].join('\n'), 'utf8');
+}
+
+test('T-ORD-1 — ingest under identity/namespace mismatch: handshake-only, zero S3, zero DML (acceptance 2)', opts, async () => {
+  const fixture = await provision();
+  try {
+    writeFileSync(join(fixture.cwd, 'brief.md'), '# Acme\n\nOrdering body.\n', 'utf8');
+
+    // (a) foreign workspace id in the registry → BRAIN_WORKSPACE_MISMATCH.
+    imposterRegistry(fixture.cwd, 'runtime-ingest-imposter', BUCKET);
+    const foreignAuthority = deriveBrainWorkspaceAuthority('runtime-ingest-imposter', brainConfig());
+    const spyA = allStatementSpy(foreignAuthority);
+    await assert.rejects(
+      executeBrainIngest({
+        cwd: fixture.cwd,
+        json: true,
+        manifest: manifest({ labels: [{ workspace: 'runtime-ingest-imposter' }] }),
+        bytesFile: 'brief.md',
+        makeObjectStore: () => fixture.store,
+        createVerifiedPool: spyA.createVerifiedPool,
+      }),
+      (error: unknown) => (error as { code?: unknown }).code === 'BRAIN_WORKSPACE_MISMATCH',
+    );
+    assert.deepEqual(fixture.store.createCalls, [], 'zero S3 writes under identity mismatch');
+    assert.deepEqual(fixture.store.readCalls, [], 'zero S3 reads under identity mismatch');
+    assert.deepEqual(spyA.content, [], 'zero non-handshake statements under identity mismatch');
+    assert.ok(spyA.handshake.length > 0, 'the spy must observe the handshake it proves stopped the flow');
+
+    // (b) namespace flip (bucket change) → BRAIN_NAMESPACE_MISMATCH, same seals.
+    imposterRegistry(fixture.cwd, WORKSPACE_ID, 'runtime-ingest-flipped');
+    const flippedAuthority = deriveBrainWorkspaceAuthority(WORKSPACE_ID, {
+      secrets_path: `/${WORKSPACE_ID}`,
+      storage: { bucket: 'runtime-ingest-flipped', region: 'eu-central-1', force_path_style: false },
+    });
+    const spyB = allStatementSpy(flippedAuthority);
+    // The store here carries the FLIPPED fingerprint (matching the flipped
+    // pool authority) so the sync activation equality passes and the refusal
+    // is proven to come from the PROTECTED-METADATA handshake itself.
+    const flippedStore = new MemoryBrainObjectStore(flippedAuthority.namespaceFingerprint);
+    await assert.rejects(
+      executeBrainIngest({
+        cwd: fixture.cwd,
+        json: true,
+        manifest: manifest(),
+        bytesFile: 'brief.md',
+        makeObjectStore: () => flippedStore,
+        createVerifiedPool: spyB.createVerifiedPool,
+      }),
+      (error: unknown) => (error as { code?: unknown }).code === 'BRAIN_NAMESPACE_MISMATCH',
+    );
+    assert.deepEqual(flippedStore.createCalls, []);
+    assert.deepEqual(flippedStore.readCalls, []);
+    assert.deepEqual(spyB.content, [], 'zero non-handshake statements under namespace mismatch');
+    assert.ok(spyB.handshake.length > 0);
+
+    // (c) activation guard: valid pool, but the STORE carries a foreign
+    // namespace fingerprint → refused before any store METHOD call. This is the
+    // pre-store ordering (activation.ts:89), distinct from the DB handshake.
+    imposterRegistry(fixture.cwd, WORKSPACE_ID, BUCKET);
+    const trueAuthority = deriveBrainWorkspaceAuthority(WORKSPACE_ID, brainConfig());
+    const foreignStore = new MemoryBrainObjectStore(`sha256:${'2'.repeat(64)}`);
+    const spyC = allStatementSpy(trueAuthority);
+    await assert.rejects(
+      executeBrainIngest({
+        cwd: fixture.cwd,
+        json: true,
+        manifest: manifest(),
+        bytesFile: 'brief.md',
+        makeObjectStore: () => foreignStore,
+        createVerifiedPool: spyC.createVerifiedPool,
+      }),
+      (error: unknown) => (error as { code?: unknown }).code === 'BRAIN_EXTRACTION_NAMESPACE_MISMATCH',
+    );
+    assert.deepEqual(foreignStore.createCalls, [], 'the activation guard fires before ANY store method');
+    assert.deepEqual(foreignStore.readCalls, []);
+    // The activation guard is the PRE-DB ordering (§11-A4 distinguishes it from
+    // the handshake ordering): it fires synchronously, before ANY statement —
+    // including the handshake itself.
+    assert.equal(spyC.handshake.length, 0, 'store-fingerprint refusal precedes even the handshake');
+    assert.deepEqual(spyC.content, []);
+
+    // Vacuity guard: the SAME spy shape fires on the accepted path.
+    const spyOk = allStatementSpy(trueAuthority);
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (...args: unknown[]): void => { lines.push(args.map(String).join(' ')); };
+    try {
+      const code = await executeBrainIngest({
+        cwd: fixture.cwd,
+        json: true,
+        manifest: manifest(),
+        bytesFile: 'brief.md',
+        makeObjectStore: () => fixture.store,
+        createVerifiedPool: spyOk.createVerifiedPool,
+      });
+      assert.equal(code, 0);
+    } finally {
+      console.log = log;
+    }
+    assert.ok(spyOk.handshake.length > 0, 'accepted path: handshake observed');
+    assert.ok(spyOk.content.length > 0, 'accepted path: content statements observed — the spy cannot rot into vacuity');
+    assert.equal(fixture.store.createCalls.length, 1, 'accepted path: exactly one object write');
+  } finally {
+    await fixture.teardown();
+  }
+});
+
+test('T-ORD-2 — mutation verbs under mismatch issue no DML at the verb level (acceptance 2)', opts, async () => {
+  const fixture = await provision();
+  try {
+    imposterRegistry(fixture.cwd, 'runtime-ingest-imposter', BUCKET);
+    const foreignAuthority = deriveBrainWorkspaceAuthority('runtime-ingest-imposter', brainConfig());
+
+    const verbs: readonly [string, (spy: StatementSpy) => Promise<number>][] = [
+      ['save', (spy) => executeBrainSave({
+        cwd: fixture.cwd, json: true, kind: 'person', slug: 'ord-two', fields: [],
+        createVerifiedPool: spy.createVerifiedPool,
+      })],
+      ['event', (spy) => executeBrainEvent({
+        cwd: fixture.cwd, json: true, kind: 'note', payload: { body: 'ordering' },
+        createVerifiedPool: spy.createVerifiedPool,
+      })],
+      ['record run', (spy) => executeBrainRecord({
+        cwd: fixture.cwd, json: true, recordKind: 'run',
+        payload: JSON.stringify({
+          runId: 'run-ord-2',
+          functionId: 'ordering',
+          agentId: 'prober',
+          planId: null,
+          host: 'codex',
+          hostVersion: '0.51.0',
+          requestSummary: 'ordering proof payload',
+          requestHash: `sha256:${'a'.repeat(64)}`,
+          startedAt: '2026-08-12T10:00:00.000Z',
+          completedAt: '2026-08-12T10:01:00.000Z',
+          outcome: 'succeeded',
+          privacy: 'internal',
+          trust: 'host-asserted',
+          sources: [],
+          tools: [],
+          actor: { actorId: 'ordering-fixture', assurance: 'host-attested', host: 'codex', sessionId: 'ord-2' },
+          provenance: { via: 'cli' },
+        }),
+        createVerifiedPool: spy.createVerifiedPool,
+      })],
+    ];
+    for (const [name, invoke] of verbs) {
+      const spy = allStatementSpy(foreignAuthority);
+      await assert.rejects(
+        invoke(spy),
+        (error: unknown) => (error as { code?: unknown }).code === 'BRAIN_WORKSPACE_MISMATCH',
+        `brain ${name} must refuse before any caller statement`,
+      );
+      // Zero non-handshake statements subsumes "no brain./brain_evidence. DML".
+      assert.deepEqual(spy.content, [], `brain ${name}: zero statements beyond the handshake`);
+      assert.ok(spy.handshake.length > 0, `brain ${name}: handshake observed`);
+    }
+
+    // Vacuity guard: the accepted path drives content statements through the
+    // same spy shape (admin credential holds INSERT, so save succeeds).
+    imposterRegistry(fixture.cwd, WORKSPACE_ID, BUCKET);
+    const trueAuthority = deriveBrainWorkspaceAuthority(WORKSPACE_ID, brainConfig());
+    const spyOk = allStatementSpy(trueAuthority);
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (...args: unknown[]): void => { lines.push(args.map(String).join(' ')); };
+    try {
+      const code = await executeBrainSave({
+        cwd: fixture.cwd, json: true, kind: 'person', slug: 'ord-accepted', fields: [],
+        createVerifiedPool: spyOk.createVerifiedPool,
+      });
+      assert.equal(code, 0);
+    } finally {
+      console.log = log;
+    }
+    assert.ok(spyOk.content.length > 0, 'accepted path: the spy observes content statements');
   } finally {
     await fixture.teardown();
   }

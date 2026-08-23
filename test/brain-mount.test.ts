@@ -1,14 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, truncateSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createBrainPool, withBrainClient } from '../src/lib/brain/connect.ts';
 import { runMigrations } from '../src/lib/brain/migrate.ts';
 import { ensureRuntimeRole } from '../src/lib/brain/roles.ts';
+import { RosterError } from '../src/lib/errors.ts';
 import { HAS_DB, createFreshDb, runtimeClient, type FreshDb } from './brain-helpers.ts';
 import { parseBrainArgs } from '../src/lib/brain-args.ts';
-import { mountFile, chunkFile } from '../src/lib/brain/mount.ts';
+import { mountFile, chunkFile, MAX_MOUNT_SOURCE_BYTES } from '../src/lib/brain/mount.ts';
 
 const opts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set' };
 
@@ -92,6 +93,44 @@ test('chunkFile: non-markdown uses fixed windows and empty frontmatter', () => {
   const { chunks, frontmatter } = chunkFile('/x/data.csv', csv);
   assert.deepEqual(frontmatter, {});
   assert.ok(chunks.length > 1);
+});
+
+// ---------- #364 r1 blocker 4: bounded mount-source read ----------
+
+test('mount: an input file over the 64 MiB cap is refused before any DB write', opts, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const dir = mkdtempSync(join(tmpdir(), 'brain-mount-oversize-'));
+  const oversize = join(dir, 'huge.md');
+  writeFileSync(oversize, '');
+  // Sparse file: the over-cap verdict comes from the fstat, so no 64 MiB is read.
+  truncateSync(oversize, MAX_MOUNT_SOURCE_BYTES + 1);
+  try {
+    await assert.rejects(
+      mountFile(rt, oversize),
+      (error: unknown) => error instanceof RosterError && error.code === 'BRAIN_MOUNT_INPUT_TOO_LARGE',
+    );
+    const docs = await rt.query<{ c: number }>(`SELECT count(*)::int AS c FROM brain.documents`);
+    assert.equal(docs.rows[0]!.c, 0, 'nothing mounted');
+  } finally {
+    await rt.end();
+    rmSync(dir, { recursive: true, force: true });
+    await teardown();
+  }
+});
+
+test('mount: an unreadable input path is refused with a bounded-reader error', opts, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  try {
+    await assert.rejects(
+      mountFile(rt, join(tmpdir(), `roster-mount-nonexistent-${Date.now()}.md`)),
+      (error: unknown) => error instanceof RosterError && error.code === 'BRAIN_MOUNT_INPUT_UNREADABLE',
+    );
+  } finally {
+    await rt.end();
+    await teardown();
+  }
 });
 
 // ---------- dedup idempotency ----------

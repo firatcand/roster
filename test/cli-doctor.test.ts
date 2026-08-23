@@ -22,7 +22,8 @@ import {
   renderRosterBootstrap,
   resolveActivationAssurance,
 } from '../src/lib/generated-artifacts.ts';
-import { deriveV2DoctorHosts } from '../src/commands/doctor.ts';
+import { appendKeysToEnvFile, deriveV2DoctorHosts } from '../src/commands/doctor.ts';
+import { RosterError } from '../src/lib/errors.ts';
 
 const BIN = resolve('src/bin/roster.ts');
 
@@ -419,6 +420,65 @@ test('doctor on non-win32: emits no workaround notice', () => {
     assert.doesNotMatch(doc.stdout, /codex-windows-19399/, 'no workaround on darwin');
   } finally {
     h.cleanup();
+  }
+});
+
+// ──────────────────────────────────────────────────────────────────────
+// #364 §11-A2 — appendKeysToEnvFile hardening: bounded no-follow read +
+// confined atomic write, with the 0o600 permission always re-asserted.
+// ──────────────────────────────────────────────────────────────────────
+
+test('appendKeysToEnvFile: creates a new .env atomically at 0o600 and appends only missing keys', () => {
+  if (process.platform === 'win32') return;
+  const ws = mkdtempSync(join(tmpdir(), 'roster-env-append-new-'));
+  try {
+    const envPath = join(ws, '.env');
+    const first = appendKeysToEnvFile(ws, ['ALPHA', 'BETA']);
+    assert.deepEqual(first.added.sort(), ['ALPHA', 'BETA']);
+    assert.equal((statSync(envPath).mode & 0o777).toString(8), '600', '.env must be created 0o600');
+    assert.match(readFileSync(envPath, 'utf8'), /^ALPHA=\nBETA=\n$/);
+
+    const second = appendKeysToEnvFile(ws, ['ALPHA', 'GAMMA']);
+    assert.deepEqual(second.added, ['GAMMA']);
+    assert.deepEqual(second.skipped, ['ALPHA']);
+    assert.match(readFileSync(envPath, 'utf8'), /GAMMA=/);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('appendKeysToEnvFile: re-asserts 0o600 on an existing loosened .env (atomic rename never weakens it)', () => {
+  if (process.platform === 'win32') return;
+  const ws = mkdtempSync(join(tmpdir(), 'roster-env-append-perm-'));
+  try {
+    const envPath = join(ws, '.env');
+    writeFileSync(envPath, 'EXISTING=1\n');
+    chmodSync(envPath, 0o644);
+    appendKeysToEnvFile(ws, ['NEWKEY']);
+    assert.equal((statSync(envPath).mode & 0o777).toString(8), '600', 'an existing 0644 .env must be tightened to 0600');
+    assert.match(readFileSync(envPath, 'utf8'), /EXISTING=1\nNEWKEY=\n$/);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('appendKeysToEnvFile: refuses a symlinked .env instead of following it', () => {
+  if (process.platform === 'win32') return;
+  const ws = mkdtempSync(join(tmpdir(), 'roster-env-append-symlink-'));
+  const decoyDir = mkdtempSync(join(tmpdir(), 'roster-env-decoy-'));
+  try {
+    const decoy = join(decoyDir, 'secrets.env');
+    writeFileSync(decoy, 'STOLEN=1\n');
+    symlinkSync(decoy, join(ws, '.env'));
+    assert.throws(
+      () => appendKeysToEnvFile(ws, ['INJECT']),
+      (error: unknown) => error instanceof RosterError && error.code === 'UNSAFE_ENV_FILE',
+    );
+    // The symlink target was never written through.
+    assert.equal(readFileSync(decoy, 'utf8'), 'STOLEN=1\n', 'the decoy must be untouched');
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+    rmSync(decoyDir, { recursive: true, force: true });
   }
 });
 

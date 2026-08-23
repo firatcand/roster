@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBrainPool, withBrainClient } from '../src/lib/brain/connect.ts';
@@ -25,6 +26,8 @@ import {
   getFile,
   listFiles,
   rmFile,
+  writeAllSync,
+  MAX_BRAIN_FS_PUT_BYTES,
 } from '../src/lib/brain/fs.ts';
 import { HAS_DB, createFreshDb, runtimeClient, type FreshDb } from './brain-helpers.ts';
 
@@ -202,6 +205,56 @@ test('fs put: entity-missing is a warning, not an error (file still stored)', op
   }
 });
 
+// #364 §11-A2 — `fs put` reads its input through the bounded/capped reader.
+test('fs put: an input file over the 64 MiB cap is refused before any DB or S3 write', opts, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const store = new MemoryFileStore();
+  // A sparse file whose STAT size exceeds the cap — over-cap is decided from the
+  // fstat, so no 64 MiB of bytes are ever read.
+  const dir = mkdtempSync(join(tmpdir(), 'brain-fs-oversize-'));
+  const oversize = join(dir, 'huge.md');
+  writeFileSync(oversize, '');
+  truncateSync(oversize, MAX_BRAIN_FS_PUT_BYTES + 1);
+  try {
+    await assert.rejects(
+      putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'big', file: oversize }),
+      (error: unknown) => {
+        assert.ok(error instanceof RosterError);
+        assert.equal(error.code, 'BRAIN_FS_INPUT_TOO_LARGE');
+        return true;
+      },
+    );
+    const rows = await rt.query<{ c: number }>(`SELECT count(*)::int AS c FROM brain.files`);
+    assert.equal(rows.rows[0]!.c, 0, 'nothing recorded in the ledger');
+  } finally {
+    await rt.end();
+    rmSync(dir, { recursive: true, force: true });
+    await teardown();
+  }
+});
+
+test('fs put: an unreadable input path is refused with a bounded-reader error', opts, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const store = new MemoryFileStore();
+  try {
+    await assert.rejects(
+      putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, {
+        kind: 'concept', slug: 'ghost', file: join(tmpdir(), `roster-nonexistent-${Date.now()}.md`),
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof RosterError);
+        assert.equal(error.code, 'BRAIN_FS_INPUT_UNREADABLE');
+        return true;
+      },
+    );
+  } finally {
+    await rt.end();
+    await teardown();
+  }
+});
+
 // ---------- getFile ----------
 
 test('fs get: round-trips bytes to a local path and verifies the hash', opts, async () => {
@@ -220,6 +273,210 @@ test('fs get: round-trips bytes to a local path and verifies the hash', opts, as
     await rt.end();
     rmSync(file, { force: true });
     rmSync(outDir, { recursive: true, force: true });
+    await teardown();
+  }
+});
+
+// #364 r1 blocker 5 — the write loops to completion (a short write never
+// silently truncates): the fetched file's on-disk size equals the object length.
+test('fs get: writes the complete object (byte count equals the object length)', opts, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const store = new MemoryFileStore();
+  // A body large enough that a single writeSync could, in principle, short-write.
+  const body = 'x'.repeat(5_000_000) + '\n';
+  const file = tmpFile('big.md', body);
+  const outDir = mkdtempSync(join(tmpdir(), 'brain-fs-complete-'));
+  const outPath = join(outDir, 'fetched.md');
+  try {
+    await putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'big', file });
+    const res = await getFile(rt, store, { kind: 'concept', slug: 'big', filename: 'big.md', out: outPath });
+    assert.equal(res.hashMatches, true);
+    assert.equal(res.bytes, Buffer.byteLength(body), 'the reported byte count equals the object length');
+    assert.equal(statSync(outPath).size, Buffer.byteLength(body), 'the on-disk file holds every byte');
+  } finally {
+    await rt.end();
+    rmSync(file, { force: true });
+    rmSync(outDir, { recursive: true, force: true });
+    await teardown();
+  }
+});
+
+// #364 r1 blocker 5 — the omitted-`--out` default (`./<filename>`) is confined
+// to the current directory and stays leaf-symlink-safe.
+test('fs get: the default output lands in the current directory and refuses a symlinked default leaf', { ...opts, skip: opts.skip || (process.platform === 'win32' ? 'POSIX only (symlinks/cwd)' : false) }, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const store = new MemoryFileStore();
+  const file = tmpFile('note.md', '# default out\ncwd-confined body\n');
+  const cwdDir = mkdtempSync(join(tmpdir(), 'brain-fs-cwd-'));
+  const decoyDir = mkdtempSync(join(tmpdir(), 'brain-fs-cwd-decoy-'));
+  const originalCwd = process.cwd();
+  try {
+    await putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'note', file });
+    process.chdir(cwdDir);
+    // process.cwd() resolves symlinks (macOS /tmp -> /private/tmp); compare
+    // against the realpath the process actually reports.
+    const cwd = process.cwd();
+
+    // (a) omitted --out lands at ./<filename> in the current directory.
+    const res = await getFile(rt, store, { kind: 'concept', slug: 'note', filename: 'note.md' });
+    assert.equal(res.outPath, join(cwd, 'note.md'), 'the default output resolves under the cwd');
+    assert.equal(readFileSync(join(cwd, 'note.md'), 'utf8'), '# default out\ncwd-confined body\n');
+    rmSync(join(cwd, 'note.md'));
+
+    // (b) a symlink planted at the default leaf is refused (O_NOFOLLOW).
+    symlinkSync(join(decoyDir, 'stolen.md'), join(cwd, 'note.md'));
+    await assert.rejects(
+      getFile(rt, store, { kind: 'concept', slug: 'note', filename: 'note.md' }),
+      (error: unknown) => error instanceof RosterError && error.code === 'BRAIN_FS_OUTPUT_UNSAFE',
+    );
+    assert.equal(existsSync(join(decoyDir, 'stolen.md')), false, 'the default write must not divert through the symlink');
+  } finally {
+    process.chdir(originalCwd);
+    await rt.end();
+    rmSync(file, { force: true });
+    rmSync(cwdDir, { recursive: true, force: true });
+    rmSync(decoyDir, { recursive: true, force: true });
+    await teardown();
+  }
+});
+
+// #364 r2 blockers 4+5 — non-regular destinations and write-progress guards.
+
+test('fs get: a reader-less FIFO at the default output path is refused cleanly, never a hang', { ...opts, skip: opts.skip || (process.platform === 'win32' ? 'POSIX only (FIFOs)' : false), timeout: 30_000 }, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const store = new MemoryFileStore();
+  const file = tmpFile('pipe.md', '# fifo probe\nbytes\n');
+  const cwdDir = mkdtempSync(join(tmpdir(), 'brain-fs-fifo-'));
+  const originalCwd = process.cwd();
+  try {
+    await putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'pipe', file });
+    process.chdir(cwdDir);
+    const fifoPath = join(process.cwd(), 'pipe.md');
+    const mk = spawnSync('mkfifo', [fifoPath]);
+    assert.equal(mk.status, 0, 'mkfifo must succeed on POSIX');
+    // No reader attached: the O_NONBLOCK write-open fails ENXIO immediately —
+    // a clean BRAIN_FS_OUTPUT_UNSAFE, never a blocked open (test timeout is the
+    // hang bound).
+    await assert.rejects(
+      getFile(rt, store, { kind: 'concept', slug: 'pipe', filename: 'pipe.md' }),
+      (error: unknown) => error instanceof RosterError && error.code === 'BRAIN_FS_OUTPUT_UNSAFE',
+    );
+    assert.equal(lstatSync(fifoPath).isFIFO(), true, 'the planted FIFO is left intact, never written through');
+  } finally {
+    process.chdir(originalCwd);
+    await rt.end();
+    rmSync(file, { force: true });
+    rmSync(cwdDir, { recursive: true, force: true });
+    await teardown();
+  }
+});
+
+test('fs get: a FIFO WITH a reader is refused by the regular-file re-proof, bytes never diverted', { ...opts, skip: opts.skip || (process.platform === 'win32' ? 'POSIX only (FIFOs)' : false), timeout: 30_000 }, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const store = new MemoryFileStore();
+  const file = tmpFile('drain.md', '# fifo reader probe\nbytes\n');
+  const outDir = mkdtempSync(join(tmpdir(), 'brain-fs-fifo-reader-'));
+  const fifoPath = join(outDir, 'drain.md');
+  let readerFd: number | undefined;
+  try {
+    await putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'drain', file });
+    const mk = spawnSync('mkfifo', [fifoPath]);
+    assert.equal(mk.status, 0, 'mkfifo must succeed on POSIX');
+    // Attach an IN-PROCESS nonblocking reader (POSIX: O_RDONLY|O_NONBLOCK on a
+    // FIFO returns immediately without a writer) so the production write-open
+    // SUCCEEDS — the refusal must then come from the fstat regular-file
+    // re-proof, before any byte is written. In-process, so no child-process
+    // timing can flake the test under full-suite load.
+    readerFd = openSync(fifoPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+    await assert.rejects(
+      getFile(rt, store, { kind: 'concept', slug: 'drain', filename: 'drain.md', out: fifoPath }),
+      (error: unknown) => error instanceof RosterError && error.code === 'BRAIN_FS_OUTPUT_UNSAFE',
+    );
+    // No fetched byte diverted through the FIFO: a nonblocking read finds the
+    // pipe empty (EAGAIN) or at EOF (0 bytes).
+    const probe = Buffer.alloc(64);
+    let drainedBytes = 0;
+    try {
+      drainedBytes = readSync(readerFd, probe, 0, probe.length, null);
+    } catch (err) {
+      assert.equal((err as NodeJS.ErrnoException).code, 'EAGAIN', 'an empty pipe reads EAGAIN under O_NONBLOCK');
+    }
+    assert.equal(drainedBytes, 0, 'no fetched byte may divert through the FIFO');
+  } finally {
+    if (readerFd !== undefined) closeSync(readerFd);
+    await rt.end();
+    rmSync(file, { force: true });
+    rmSync(outDir, { recursive: true, force: true });
+    await teardown();
+  }
+});
+
+// r2 blocker 5 — the write loop's partial and zero-progress paths, unit-proven
+// through the injectable writeSync seam (no real descriptor needed: fd -1 is
+// never touched by the fakes).
+test('writeAllSync: loops partial writes to completion and refuses zero progress', () => {
+  const bytes = Buffer.from('abcdefghij'); // 10 bytes
+  // Partial-then-complete: 4 + 3 + 3 across three calls.
+  const seen: Array<{ offset: number; length: number }> = [];
+  const partial = [4, 3, 3];
+  let call = 0;
+  const total = writeAllSync(-1, bytes, (_fd, _buf, offset, length) => {
+    seen.push({ offset, length });
+    return Math.min(partial[call++] ?? 0, length);
+  });
+  assert.equal(total, 10, 'every byte is written across partial writes');
+  assert.deepEqual(seen, [
+    { offset: 0, length: 10 },
+    { offset: 4, length: 6 },
+    { offset: 7, length: 3 },
+  ], 'each retry resumes at the exact offset with the exact remainder');
+
+  // Partial-then-ZERO: refuses immediately (finite loop, no spin).
+  let zeroCalls = 0;
+  assert.throws(
+    () => writeAllSync(-1, bytes, (_fd, _buf, _offset, length) => {
+      zeroCalls += 1;
+      return zeroCalls === 1 ? Math.min(4, length) : 0;
+    }),
+    (error: unknown) => error instanceof RosterError && error.code === 'BRAIN_FS_OUTPUT_INCOMPLETE',
+  );
+  assert.equal(zeroCalls, 2, 'the zero-progress return refuses on its first occurrence');
+});
+
+// #364 §11-A2/§12-B2 — `fs get` writes through the leaf-safe confined writer.
+test('fs get: refuses to write through a symlink planted at the output leaf', { ...opts, skip: opts.skip || (process.platform === 'win32' ? 'POSIX only (symlinks)' : false) }, async () => {
+  const { fresh, password, teardown } = await provision();
+  const rt = await runtimeClient(fresh.url, password, fresh.role);
+  const store = new MemoryFileStore();
+  const file = tmpFile('post.md', '# RRF\nleaf-safe bytes\n');
+  const outDir = mkdtempSync(join(tmpdir(), 'brain-fs-symlink-'));
+  const decoyDir = mkdtempSync(join(tmpdir(), 'brain-fs-decoy-'));
+  const decoyTarget = join(decoyDir, 'stolen.md');
+  const outPath = join(outDir, 'fetched.md');
+  // A planted symlink at the destination leaf pointing OUT to a decoy file.
+  symlinkSync(decoyTarget, outPath);
+  try {
+    await putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'rrf', file });
+    await assert.rejects(
+      getFile(rt, store, { kind: 'concept', slug: 'rrf', filename: 'post.md', out: outPath }),
+      (error: unknown) => {
+        assert.ok(error instanceof RosterError);
+        assert.equal(error.code, 'BRAIN_FS_OUTPUT_UNSAFE');
+        return true;
+      },
+    );
+    // The symlink was never followed: the decoy target was never created.
+    assert.equal(existsSync(decoyTarget), false, 'the bytes must not divert through the symlink');
+    assert.equal(lstatSync(outPath).isSymbolicLink(), true, 'the planted symlink is left intact');
+  } finally {
+    await rt.end();
+    rmSync(file, { force: true });
+    rmSync(outDir, { recursive: true, force: true });
+    rmSync(decoyDir, { recursive: true, force: true });
     await teardown();
   }
 });
