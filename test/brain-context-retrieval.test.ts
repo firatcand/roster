@@ -40,6 +40,7 @@ import {
   structuredRecordBody,
   type RetrievalCorpus,
 } from './support/brain-retrieval-corpus.ts';
+import { mintStructuredRecordVersion } from './support/structured-record-fixture.ts';
 
 const options = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set', timeout: 240_000 };
 
@@ -1258,18 +1259,25 @@ async function headLegacyId(corpus: RetrievalCorpus, sourceVersionId: string): P
   return row.rows[0]!.legacy_id;
 }
 
+// #383 PR B: entities/facts refuse an uncited INSERT from EVERY ordinary DML
+// writer, the owner included, and `mergeEntities` now demands a citation of its
+// own. These merge-view fixtures seed rows directly, so each one mints ONE real
+// structured-record version through the production ingest path and threads it —
+// a hand-written lifecycle row would derive a source id without the workspace
+// and prove the view against state the product cannot produce.
 async function insertMergeFacts(
   client: pg.PoolClient,
   entityId: string,
   entries: readonly Readonly<{ value: string; recordedAt: string }>[],
+  cite: string,
 ): Promise<FactRow[]> {
   const out: FactRow[] = [];
   for (const entry of entries) {
     const row = await client.query<{ id: string; slug: string }>(
-      `INSERT INTO brain.facts (entity_id, key, value, recorded_at)
-       VALUES ($1::bigint, 'hq', to_jsonb($2::text), $3::timestamptz)
+      `INSERT INTO brain.facts (entity_id, key, value, recorded_at, source_version_id)
+       VALUES ($1::bigint, 'hq', to_jsonb($2::text), $3::timestamptz, $4)
        RETURNING id::text AS id, (SELECT slug FROM brain.entities WHERE id = $1::bigint) AS slug`,
-      [entityId, entry.value, entry.recordedAt],
+      [entityId, entry.value, entry.recordedAt, cite],
     );
     out.push({
       id: row.rows[0]!.id,
@@ -1283,6 +1291,9 @@ async function insertMergeFacts(
 
 test('merge-view parity — resolved_current_facts selects the merged-away member head', options, async (t) => {
   const corpus = await createRetrievalCorpus();
+  const cite = await mintStructuredRecordVersion(corpus.db.url, {
+    stableKey: 'retrieval/merge-view-parity',
+  });
   const client = await corpus.adminPool.connect();
   try {
     // STEP 1 — B (`org/acme`) gets TWO `hq` facts whose id order and
@@ -1292,9 +1303,10 @@ test('merge-view parity — resolved_current_facts selects the merged-away membe
     const entityIds = new Map<string, string>();
     for (const slug of ['acme', 'acme-inc']) {
       const inserted = await client.query<{ id: string }>(
-        `INSERT INTO brain.entities (kind, slug, title, body) VALUES ('org', $1, $1, '{}'::jsonb)
+        `INSERT INTO brain.entities (kind, slug, title, body, source_version_id)
+         VALUES ('org', $1, $1, '{}'::jsonb, $2)
          RETURNING id::text AS id`,
-        [slug],
+        [slug, cite],
       );
       entityIds.set(slug, inserted.rows[0]!.id);
     }
@@ -1303,10 +1315,10 @@ test('merge-view parity — resolved_current_facts selects the merged-away membe
     const bFacts = await insertMergeFacts(client, b, [
       { value: 'Hamburg', recordedAt: '2024-03-03T00:00:00.000Z' },
       { value: 'Berlin', recordedAt: '2024-01-01T00:00:00.000Z' },
-    ]);
+    ], cite);
     const aFacts = await insertMergeFacts(client, a, [
       { value: 'Munich', recordedAt: '2023-01-01T00:00:00.000Z' },
-    ]);
+    ], cite);
     const [b1, b2] = bFacts;
     const a1 = aFacts[0]!;
     assert.equal(BigInt(b2!.id) > BigInt(b1!.id), true, 'B2 must hold the greater within-source id');
@@ -1329,7 +1341,12 @@ test('merge-view parity — resolved_current_facts selects the merged-away membe
     // STEP 3 — merge A AWAY into B. The winner belongs to the NON-canonical
     // member, so an implementation that reads the canonical entity's own fact
     // fails right here.
-    await mergeEntities(client, { kind: 'org', fromSlug: 'acme-inc', intoSlug: 'acme' });
+    await mergeEntities(client, {
+      kind: 'org',
+      fromSlug: 'acme-inc',
+      intoSlug: 'acme',
+      sourceVersionId: cite,
+    });
 
     // STEP 4 — property M1: the view selects the globally greatest facts.id
     // across ALL merged members, not the greatest per member.
@@ -1488,15 +1505,21 @@ test('merge-view parity — resolved_current_facts selects the merged-away membe
 
     await t.test('STEP 10 — a transitive merge repeats the property, and no resolved edge view exists', async () => {
       const cRow = await client.query<{ id: string }>(
-        `INSERT INTO brain.entities (kind, slug, title, body)
-         VALUES ('org', 'acme-holding', 'acme-holding', '{}'::jsonb) RETURNING id::text AS id`,
+        `INSERT INTO brain.entities (kind, slug, title, body, source_version_id)
+         VALUES ('org', 'acme-holding', 'acme-holding', '{}'::jsonb, $1) RETURNING id::text AS id`,
+        [cite],
       );
       const c = cRow.rows[0]!.id;
       // The greatest facts.id now sits on the MIDDLE member of the chain.
       const middle = await insertMergeFacts(client, b, [
         { value: 'Leipzig', recordedAt: '2020-01-01T00:00:00.000Z' },
-      ]);
-      await mergeEntities(client, { kind: 'org', fromSlug: 'acme', intoSlug: 'acme-holding' });
+      ], cite);
+      await mergeEntities(client, {
+        kind: 'org',
+        fromSlug: 'acme',
+        intoSlug: 'acme-holding',
+        sourceVersionId: cite,
+      });
       const transitive = await client.query<{ id: string }>(
         `SELECT id::text AS id FROM brain.resolved_current_facts
           WHERE canonical_id = $1::bigint AND key = 'hq'`,
@@ -1522,11 +1545,16 @@ test('merge-view parity — resolved_current_facts selects the merged-away membe
 
 test('v1 version-ordering parity — current_facts and current_edges resolve by ascending id', options, async () => {
   const corpus = await createRetrievalCorpus();
+  const cite = await mintStructuredRecordVersion(corpus.db.url, {
+    stableKey: 'retrieval/version-ordering-parity',
+  });
   const client = await corpus.adminPool.connect();
   try {
     const entity = await client.query<{ id: string }>(
-      `INSERT INTO brain.entities (kind, slug, title, body) VALUES ('org', 'ordering', 'ordering', '{}'::jsonb)
+      `INSERT INTO brain.entities (kind, slug, title, body, source_version_id)
+       VALUES ('org', 'ordering', 'ordering', '{}'::jsonb, $1)
        RETURNING id::text AS id`,
+      [cite],
     );
     const entityId = entity.rows[0]!.id;
     const ids: string[] = [];
@@ -1536,9 +1564,10 @@ test('v1 version-ordering parity — current_facts and current_edges resolve by 
       ['third', '2024-02-01T00:00:00.000Z'],
     ] as const) {
       const row = await client.query<{ id: string }>(
-        `INSERT INTO brain.facts (entity_id, key, value, recorded_at) VALUES ($1, 'k', to_jsonb($2::text), $3::timestamptz)
+        `INSERT INTO brain.facts (entity_id, key, value, recorded_at, source_version_id)
+         VALUES ($1, 'k', to_jsonb($2::text), $3::timestamptz, $4)
          RETURNING id::text AS id`,
-        [entityId, value, recordedAt],
+        [entityId, value, recordedAt, cite],
       );
       ids.push(row.rows[0]!.id);
     }
@@ -1560,8 +1589,10 @@ test('v1 version-ordering parity — current_facts and current_edges resolve by 
     );
 
     const other = await client.query<{ id: string }>(
-      `INSERT INTO brain.entities (kind, slug, title, body) VALUES ('person', 'ada', 'ada', '{}'::jsonb)
+      `INSERT INTO brain.entities (kind, slug, title, body, source_version_id)
+       VALUES ('person', 'ada', 'ada', '{}'::jsonb, $1)
        RETURNING id::text AS id`,
+      [cite],
     );
     const edgeIds: string[] = [];
     for (const [props, recordedAt] of [
