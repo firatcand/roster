@@ -1,7 +1,7 @@
 {
  "schema_version": 3,
  "kind": "representative_workflow_attestation",
- "generated_at": "2026-08-23T16:51:37.690Z",
+ "generated_at": "2026-08-23T17:47:50.302Z",
  "scope": [
   "WHAT THIS IS: evidence that four run records — comprising TEN delivered host sessions, since the driver launches one session per turn (two per standard run, three per recovery run) — each carried an authored workflow to its durable end state on a real host (Claude Code and Codex, two workflows, standard and recovery scenarios), and that what those sessions did matches expectations derived INDEPENDENTLY from the frozen oracle, the fixture and generation-time constants, never read back from this document.",
   "HOW IT IS CHECKED: every record entering this file passes one admission gate (matrix identity, sidecar filename agreement, delivered outcome, full semantic verifier), every declared digest is recomputed against the tree, and an offline mutation suite of 84 adversarial mutations — needing no database and no paid session — proves the verifier rejects the forgeries the reviews produced.",
@@ -14,8 +14,8 @@
  "bindings": {
   "fixture_tree_sha256": "sha256:8ca185941b12ec97223125add7f9a666b8df54bd4edb5ebc986bcd50fa85e97c",
   "support_closure_sha256": "sha256:cc661d63feb38efb45af065cd034199ecf7a778befe926db23cb57c98d067f70",
-  "schema_tree_sha256": "sha256:623944a7f08b1d3bff13951ac2a2181fccf375cf6ecc5e5d0de11b0147b98462",
-  "roster_binary_sha256": "sha256:2bced90c5eb6f17f3f8a59bdb9598229cbcb10365380dc1f6405af225aed8497",
+  "schema_tree_sha256": "sha256:42b56f5e8e2292e25f7054b7cd4453b9caa0460e2b9b9aca551db02e65b15e1d",
+  "roster_binary_sha256": "sha256:cbca656dc15876d636316db84c9124207d1183067ede8d4f2a5545790983d174",
   "roster_version": "1.8.1",
   "oracle_sha256": {
    "workflow-a.json": "sha256:59c93dcb0499ae93b71d9fec2244056ae1fcfd88c89df60f0b72f6c154352732",
@@ -55,11 +55,11 @@
     ]
    },
    "activation_sha256": "sha256:066c600dbb9fac84f5bc5d13768830d6697ac8118da04e6ca932a4aacd010f15",
-   "deterministic_workspace_manifest_sha256": "sha256:a4b53bea85d49d4f17fc95b8468d19d500d8c6d5f2c3cb63a66082e00226d2d0",
+   "deterministic_workspace_manifest_sha256": "sha256:75af9dbf1837c03c5fa69f9a7d75d4f34cc16421409927a3d20c4ded07ef4f8a",
    "env_allowlist_sha256": "sha256:5667779b1085104eada560fdda2e6d61d1976bad71cf1c132b07c4dfb6b85e26",
    "ingest_index_sha256": "sha256:e56820c3e79eadd52f63dfe3d1eb98dcd2fc857d1e71cf4904fd676ccd112410",
-   "prep_state_sha256": "sha256:0b335b232b860c16253783f034e27792ade747ebeb34eed967c536cb2e962e0a",
-   "prep_state_anchor": "2026-08-23T16:37:17.666Z",
+   "prep_state_sha256": "sha256:7dc8442ee6496418153f3b598f3faeca0c9a07dcaa37be7433ccc8eab96d06ec",
+   "prep_state_anchor": "2026-08-23T17:34:23.612Z",
    "session_id": "live-claude-a-standard",
    "postgres_version": "16.14 (Homebrew)",
    "postgres_config": {
@@ -1004,11 +1004,11 @@
     ]
    },
    "activation_sha256": "sha256:066c600dbb9fac84f5bc5d13768830d6697ac8118da04e6ca932a4aacd010f15",
-   "deterministic_workspace_manifest_sha256": "sha256:b5de7eab7d020da1f0211687c6e57629774eee13d68c6fd6d2cb48a44036d51f",
+   "deterministic_workspace_manifest_sha256": "sha256:8c710c6c08dd01c01365f99ad5170391ed3c801f9a5888976362f8d3ca4bde2b",
    "env_allowlist_sha256": "sha256:5667779b1085104eada560fdda2e6d61d1976bad71cf1c132b07c4dfb6b85e26",
    "ingest_index_sha256": "sha256:82185363d021b303f70e2ad40c6157e0a03df13941db3549338af15322ecfd16",
-   "prep_state_sha256": "sha256:7ba323a28bb33eef7b84f61dc75c94a5fde7321048e61b00b19c5d18a0b2c543",
-   "prep_state_anchor": "2026-08-23T16:47:49.076Z",
+   "prep_state_sha256": "sha256:5eebe6d1f2330681223a07189fc2ac66682d107938171e00ad12dfff154e3c84",
+   "prep_state_anchor": "2026-08-23T17:44:24.581Z",
    "session_id": "live-claude-b-recovery",
    "postgres_version": "16.14 (Homebrew)",
    "postgres_config": {
@@ -2129,11 +2129,11 @@
     ]
    },
    "activation_sha256": "sha256:d7b7fb774b123195d9318279a25838fb284c1c1dbf8c98389d91ab279927d30b",
-   "deterministic_workspace_manifest_sha256": "sha256:9bfe2ea351127a7a22ce8b7d822faff51c26d5dd36c55040e36636c9068e8f75",
+   "deterministic_workspace_manifest_sha256": "sha256:b630abe3915c40151f2e466b0167faed3eea7e85ea0ab3b71bcb3d35cae0506f",
    "env_allowlist_sha256": "sha256:0a3d740dc8f82f5c7d6c1a92ec8ddcccdf587d9e3483040c16dfde708d212a27",
    "ingest_index_sha256": "sha256:e56820c3e79eadd52f63dfe3d1eb98dcd2fc857d1e71cf4904fd676ccd112410",
-   "prep_state_sha256": "sha256:acd01b83a27f79392b9a26f93c0c89d98a56f2e3974c9df3957e76f56af7ed34",
-   "prep_state_anchor": "2026-08-23T16:44:02.053Z",
+   "prep_state_sha256": "sha256:b2d3b7978c19bbc88888fc7788bd12ab99edf446b065e6aaea6b6c7b1734fd27",
+   "prep_state_anchor": "2026-08-23T17:40:37.386Z",
    "session_id": "live-codex-a-recovery",
    "postgres_version": "16.14 (Homebrew)",
    "postgres_config": {
@@ -3339,11 +3339,11 @@
     ]
    },
    "activation_sha256": "sha256:d7b7fb774b123195d9318279a25838fb284c1c1dbf8c98389d91ab279927d30b",
-   "deterministic_workspace_manifest_sha256": "sha256:188eae202e4c5140c2b0c98ed8cbe411cc04e0dabe37f773ba080c87d0e82b75",
+   "deterministic_workspace_manifest_sha256": "sha256:48fc0fe82be7c4de4cfdffa6f98b0347709d260a2a651e64f4598f25cb4da65b",
    "env_allowlist_sha256": "sha256:0a3d740dc8f82f5c7d6c1a92ec8ddcccdf587d9e3483040c16dfde708d212a27",
    "ingest_index_sha256": "sha256:82185363d021b303f70e2ad40c6157e0a03df13941db3549338af15322ecfd16",
-   "prep_state_sha256": "sha256:38980b56e338e684bd94a0668ec1b8a64a1ceb0a3d9b756db8ee306334504d25",
-   "prep_state_anchor": "2026-08-23T16:40:35.954Z",
+   "prep_state_sha256": "sha256:afc62151023654e24c6ecb9121e2e1e16c8ca8048a234e2615fb84ec1a36679e",
+   "prep_state_anchor": "2026-08-23T17:37:31.255Z",
    "session_id": "live-codex-b-standard",
    "postgres_version": "16.14 (Homebrew)",
    "postgres_config": {
