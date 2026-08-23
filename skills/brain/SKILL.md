@@ -55,13 +55,29 @@ taxonomy, tags-as-edges convention, dedup discipline, when-to-link branch); foll
 1. **Extract** the noun and map it to a `kind` from `RESOLVER.md`.
 2. **Dedup before create** — `roster brain get --kind <k> --slug <s>` first. When
    `save` warns "possible duplicate of: …", evaluate it and
-   `roster brain merge <from> <into>` if it is the same thing. Never leave a near-duplicate.
-3. **Save with provenance** — `roster brain save --kind <k> --slug <s> --field key=value
-   --source "<where it came from>"`. Every fact carries a `--source`.
+   `roster brain merge <from> <into> --source-version "$SOURCE_VERSION"` if it is the same
+   thing. Never leave a near-duplicate.
+3. **Save with a citation and provenance** — every semantic write is a **two-step**.
+   Mint the citation once per piece of material, then cite it on every write derived
+   from it:
+
+   ```bash
+   # --bytes-file is required for every origin except workspace-file, and the path
+   # is workspace-relative.
+   printf '%s' "$RECORD_JSON" > ingest/<name>.record.json
+   SOURCE_VERSION=$(roster brain ingest --manifest-file ingest/<name>.json \
+     --bytes-file ingest/<name>.record.json --json \
+     | jq -r '.ingest.source_version_id')
+   roster brain save --kind <k> --slug <s> --field key=value \
+     --source "<where it came from>" --source-version "$SOURCE_VERSION"
+   ```
+
+   `--source-version` is **required** on `save`, `event`, and `merge` — a command without
+   it fails to parse. Every fact also carries a `--source`.
 4. **Link** asserted relationships, **kind-qualified** (bare slugs are ambiguous):
    `roster brain link <src> <rel> <dst> --kind-src <kind> --kind-dst <kind>`.
 5. **Tag** for retrieval — a `tag` is a `tag` entity-kind + a `tagged` edge (no schema
-   change): `roster brain save --kind tag --slug <kebab-tag>`, then
+   change): `roster brain save --kind tag --slug <kebab-tag> --source-version "$SOURCE_VERSION"`, then
    `roster brain link <entity> tagged <kebab-tag> --kind-src <entity-kind> --kind-dst tag`.
 
 **On-demand corpus pass (a notes dump, transcript, or page worth a dedicated pass):**
@@ -75,18 +91,23 @@ Everything stays on the host subscription and the `roster brain` verbs.
 | Goal | Command |
 |------|---------|
 | Provision / inspect | `roster brain init` · `roster brain doctor` |
-| Mint an immutable source version | `roster brain ingest --manifest-file <ws path> [--bytes-file <ws path>]` |
-| Save an entity + facts | `roster brain save --kind <k> --slug <s> --field key=value` |
+| Mint an immutable source version | `roster brain ingest --manifest-file <ws path> --bytes-file <ws path>` (`--bytes-file` may be omitted only when `source.kind` is `workspace-file`) |
+| Save an entity + facts | `roster brain save --kind <k> --slug <s> --field key=value --source-version sha256:<64 hex>` |
 | Read an entity (truth + timeline) | `roster brain get --kind <k> --slug <s>` |
-| Record something that happened | `roster brain event --kind <event-kind> [--slug <entity-slug>] --data '{…}'` |
-| Link two entities | `roster brain link <src> <rel> <dst>` |
-| Merge a duplicate | `roster brain merge <from> <into>` |
+| Record something that happened | `roster brain event --kind <event-kind> [--slug <entity-slug>] --data '{…}' --source-version sha256:<64 hex>` |
+| Link two entities (uncited — #397) | `roster brain link <src> <rel> <dst>` |
+| Merge a duplicate | `roster brain merge <from> <into> --source-version sha256:<64 hex>` |
 | Cited retrieval | `roster context <function>/<agent> --query "<text>"` |
 | Record portable work evidence | `roster brain record run\|artifact\|feedback\|decision --payload '{…}'` |
 | Store a file | `roster brain fs put --kind <k> --slug <s> <file>` |
 | Fetch a stored file | `roster brain fs get --kind <k> --slug <s> <filename> [--out <path>]` |
 | List stored files | `roster brain fs ls [--kind <k> [--slug <s>]]` |
 | Remove a stored file (tombstone) | `roster brain fs rm --kind <k> --slug <s> <filename>` |
+| Rotate the runtime credential | `roster brain init --rotate-runtime-credential` |
+
+`save`, `event`, and `merge` refuse without `--source-version`; `link` refuses the flag
+entirely, because `brain.edges` carries no citation column yet and every `link` output is
+labelled `"cited": false, "citation_owner": "397"`.
 
 Add `--json` to any verb for machine-readable output. The legacy `mount`, `table`,
 `sql`, `config`, `reindex`, `gc`, `export`, and `import` spellings are recognized but
@@ -102,7 +123,18 @@ and tracked Infisical path, then stops before database access. The host must gen
 43-128 character unpadded base64url password (at least 32 random bytes), build the full
 workspace-specific URL with that reported role, and store it at that Infisical path as
 `ROSTER_BRAIN_URL`. Rerun init under ambient injection to provision the database.
-Roster never mints, prints, returns, or stores the runtime password or URL. The brain
+Roster never mints, prints, returns, or stores the runtime password or URL.
+
+To **rotate** that credential later, stage the new URL ambiently in
+`ROSTER_BRAIN_URL_NEXT` and run `roster brain init --rotate-runtime-credential` (the flag
+makes init do *only* the rotation — no migrations, no role creation, no re-grants). Two
+recovery modes exist for a lost credential: `--recovery-provider-reset` after the provider
+console resets the role (it accepts the provider-issued interim password once and replaces
+it with the staged one), and `--recovery-admin` where the admin still holds authority over
+the role. Rotation prints `rotated`/`verified` and never a credential fragment; promote the
+staged value in your secret store afterwards.
+
+The brain
 is indivisible: `roster.yaml` must declare both `brain.secrets_path` and
 `brain.storage` (bucket + region), or every Brain verb fails closed with
 `BRAIN_CONFIGURATION_INCOMPLETE` without contacting either store. Full walkthrough:
@@ -112,9 +144,14 @@ the **Set up the brain** section of the Roster HOWTO.
 
 - Append-only: you can never UPDATE or DELETE through the runtime role — corrections
   supersede. Don't try to work around it. Files are append-only too: the ledger never
-  erases history, so `roster brain fs rm` writes a tombstone row and deletes the object
-  rather than rewriting the past. File *bytes* are mutable, but only through the
-  `roster brain fs` verbs.
+  erases history, so `roster brain fs rm` writes a tombstone row and **retains the
+  object bytes** (`"bytes_retained": true`) rather than rewriting the past. Tombstoning
+  therefore needs no object-storage credential at all. File *bytes* are written only
+  through the `roster brain fs` verbs.
+- Semantic writes are broker-only: the runtime role holds no INSERT on
+  `brain.entities`/`facts`/`events`/`entity_merges` and reaches them exclusively through
+  the cited brokers. A bad citation fails with `BRAIN_CITATION_INVALID` and a `reason` of
+  `missing`, `unknown-version`, or `not-structured-record`.
 - Never put secrets (API keys, tokens) into the brain. The object-storage namespace is
   tracked non-secret configuration in `roster.yaml` under `brain.storage`; the
   credentials (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`) are ambient-only and

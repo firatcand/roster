@@ -68,6 +68,10 @@ test('doctor green on a healthy DB (case 9)', opts, async () => {
     assert.equal(report.company_content_read, false);
     assert.deepEqual(report.checks.filter((c) => c.name.startsWith('canonical-id-no-drift')), []);
     assert.deepEqual(report.checks.filter((c) => c.name.startsWith('s3-file-drift')), []);
+    // #383 PR B (AC-2/AC-7): the semantic write path is broker-only and PUBLIC
+    // executes no brain function.
+    const brokerOnly = report.checks.find((c) => c.name.startsWith('brain-semantic-broker-only'));
+    assert.equal(brokerOnly?.ok, true, brokerOnly?.detail);
   } finally {
     await pool.end();
     await teardown();
@@ -541,5 +545,65 @@ test('stock-PG16 bootstrap-granted membership remains, but doctor passes — mem
     } finally {
       await root.end();
     }
+  }
+});
+
+// #383 PR B: the broker-only check must catch a raw semantic INSERT grant, an
+// unapproved executable surface, and a PUBLIC-executable brain function — the
+// last one including the `proacl IS NULL` default, which is what round-2 B4 was
+// about.
+test('doctor red when the semantic write path is reopened (case 2/#383)', opts, async () => {
+  const { fresh, teardown } = await provision();
+  const pool = createBrainPool('admin', fresh.url);
+  const brokerOnly = (report: { checks: { name: string; ok: boolean; detail: string }[] }) =>
+    report.checks.find((c) => c.name === `brain-semantic-broker-only [${fresh.role}]`)!;
+  try {
+    assert.equal(brokerOnly(await runDoctor(pool, fresh.role)).ok, true);
+
+    await pool.query(`GRANT INSERT (kind, slug) ON brain.entities TO ${fresh.role}`);
+    const columnGrant = brokerOnly(await runDoctor(pool, fresh.role));
+    assert.equal(columnGrant.ok, false, columnGrant.detail);
+    assert.match(columnGrant.detail, /brain\.entities\.(kind|slug) INSERT/u);
+    await pool.query(`REVOKE INSERT ON brain.entities FROM ${fresh.role}`);
+    assert.equal(brokerOnly(await runDoctor(pool, fresh.role)).ok, true);
+
+    // A NULL proacl means the PostgreSQL default is in force, i.e. PUBLIC CAN
+    // execute — the exact case a naive "no explicit PUBLIC grant" check misses.
+    await pool.query(
+      `CREATE FUNCTION brain.unrevoked_helper() RETURNS integer LANGUAGE sql AS $fn$ SELECT 1 $fn$`,
+    );
+    const publicExecute = brokerOnly(await runDoctor(pool, fresh.role));
+    assert.equal(publicExecute.ok, false, publicExecute.detail);
+    assert.match(publicExecute.detail, /PUBLIC EXECUTE on brain\.unrevoked_helper\(\)/u);
+    assert.match(publicExecute.detail, /unexpected EXECUTE on brain\.unrevoked_helper\(\)/u);
+    await pool.query(`DROP FUNCTION brain.unrevoked_helper()`);
+    assert.equal(brokerOnly(await runDoctor(pool, fresh.role)).ok, true);
+
+    // A missing broker reads as a finding, never a cast exception.
+    await pool.query(
+      `ALTER FUNCTION brain.append_event_cited(bigint, text, jsonb, text, text) RENAME TO append_event_moved`,
+    );
+    const missing = brokerOnly(await runDoctor(pool, fresh.role));
+    assert.equal(missing.ok, false, missing.detail);
+    assert.match(missing.detail, /missing EXECUTE on brain\.append_event_cited/u);
+    await pool.query(
+      `ALTER FUNCTION brain.append_event_moved(bigint, text, jsonb, text, text) RENAME TO append_event_cited`,
+    );
+
+    // The check was once armed by save_entity_cited's mere existence, so removing
+    // THAT broker deleted the whole audit while doctor stayed green. It is armed
+    // by the migration ledger now: dropping the old sentinel must go RED.
+    await pool.query(
+      `DROP FUNCTION brain.save_entity_cited(text, text, text, jsonb, text, numeric, text, text)`,
+    );
+    const report = await runDoctor(pool, fresh.role);
+    const sentinelGone = report.checks.find((c) => c.name === `brain-semantic-broker-only [${fresh.role}]`);
+    assert.ok(sentinelGone, 'the audit must still run once its migration has been applied');
+    assert.equal(sentinelGone.ok, false, sentinelGone.detail);
+    assert.match(sentinelGone.detail, /missing EXECUTE on brain\.save_entity_cited/u);
+    assert.equal(report.ok, false, 'doctor must be red when an expected broker is gone');
+  } finally {
+    await pool.end();
+    await teardown();
   }
 });

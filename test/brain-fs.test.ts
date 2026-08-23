@@ -543,7 +543,7 @@ test('fs ls: lists current files, filterable by kind/slug, hides tombstones', op
     assert.equal(onlyConcept[0]!.filename, 'a.md');
 
     // Remove one → it drops out of ls.
-    await rmFile(rt, store, { kind: 'concept', slug: 'rrf', filename: 'a.md' });
+    await rmFile(rt, { kind: 'concept', slug: 'rrf', filename: 'a.md' });
     const afterRm = await listFiles(rt, {});
     assert.equal(afterRm.length, 1);
     assert.equal(afterRm[0]!.filename, 'b.md');
@@ -557,7 +557,8 @@ test('fs ls: lists current files, filterable by kind/slug, hides tombstones', op
 
 // ---------- rmFile ----------
 
-test('fs rm: tombstones the ledger and deletes the object; ledger history retained', opts, async () => {
+// #383 PR B (AC-7): removal TOMBSTONES without deleting object bytes.
+test('fs rm: tombstones the ledger and retains the object; ledger history retained', opts, async () => {
   const { fresh, password, teardown } = await provision();
   const rt = await runtimeClient(fresh.url, password, fresh.role);
   const store = new MemoryFileStore();
@@ -567,9 +568,15 @@ test('fs rm: tombstones the ledger and deletes the object; ledger history retain
     const put = await putFile(rt, store, cfg, { kind: 'concept', slug: 'rrf', file });
     assert.ok(await store.head(put.s3Key), 'object present after put');
 
-    const res = await rmFile(rt, store, { kind: 'concept', slug: 'rrf', filename: 'post.md', actor: 'ops' });
-    assert.equal(res.s3Deleted, true);
-    assert.equal(await store.head(put.s3Key), null, 'S3 object deleted');
+    const res = await rmFile(rt, { kind: 'concept', slug: 'rrf', filename: 'post.md', actor: 'ops' });
+    assert.equal(res.bytesRetained, true);
+    assert.ok(await store.head(put.s3Key), 'object bytes retained after the tombstone');
+
+    // The tombstone is what removes it from every reader's view.
+    const cf = await rt.query<{ c: number }>(
+      `SELECT count(*)::int AS c FROM brain.current_files WHERE kind='concept' AND slug='rrf'`,
+    );
+    assert.equal(cf.rows[0]!.c, 0, 'tombstoned out of the current view');
 
     // Ledger keeps both events.
     const ops = await rt.query<{ op: string }>(
@@ -586,10 +593,9 @@ test('fs rm: tombstones the ledger and deletes the object; ledger history retain
 test('fs rm: removing a nonexistent file errors', opts, async () => {
   const { fresh, password, teardown } = await provision();
   const rt = await runtimeClient(fresh.url, password, fresh.role);
-  const store = new MemoryFileStore();
   try {
     await assert.rejects(
-      rmFile(rt, store, { kind: 'concept', slug: 'nope', filename: 'ghost.md' }),
+      rmFile(rt, { kind: 'concept', slug: 'nope', filename: 'ghost.md' }),
       /not found|no current file/i,
     );
   } finally {
@@ -629,7 +635,7 @@ class DelayedStore implements FileStore {
   }
 }
 
-test('fs put/rm concurrency: the current head never points at deleted S3 bytes', opts, async () => {
+test('fs put/rm concurrency: the current head always points at present S3 bytes', opts, async () => {
   const { fresh, password, teardown } = await provision();
   const connA = await runtimeClient(fresh.url, password, fresh.role);
   const connB = await runtimeClient(fresh.url, password, fresh.role);
@@ -643,7 +649,7 @@ test('fs put/rm concurrency: the current head never points at deleted S3 bytes',
     // Race an overwrite (conn A) against a remove (conn B) on the same address.
     await Promise.allSettled([
       putFile(connA, store, cfg, { kind: 'concept', slug: 'race', file: v2 }),
-      rmFile(connB, store, { kind: 'concept', slug: 'race', filename: 'post.md' }),
+      rmFile(connB, { kind: 'concept', slug: 'race', filename: 'post.md' }),
     ]);
 
     // Invariant: whatever the outcome, if a current head exists it must point at
@@ -656,9 +662,10 @@ test('fs put/rm concurrency: the current head never points at deleted S3 bytes',
       const obj = await store.get(head.rows[0]!.s3_key);
       assert.ok(obj, 'a current head must point at bytes that exist in S3');
     } else {
-      // Tombstoned outcome: the object must be gone.
+      // Tombstoned outcome: since #383 PR B the bytes are RETAINED — the ledger
+      // tombstone alone removes the file from every reader's view.
       const key = deriveKey('ws/', { kind: 'concept', slug: 'race', filename: 'post.md' });
-      assert.equal(await store.head(key), null, 'a removed file must have its S3 object deleted');
+      assert.ok(await store.head(key), 'a tombstoned file keeps its immutable object');
     }
   } finally {
     await connA.end();
@@ -669,18 +676,19 @@ test('fs put/rm concurrency: the current head never points at deleted S3 bytes',
   }
 });
 
-test('fs rm: a failed S3 delete still leaves a durable tombstone (removed from view)', opts, async () => {
+// #383 PR B: rm never touches object storage, so a store whose del() throws is
+// irrelevant — the point of the case is now that del() is never called at all,
+// which is why `fs rm` drops from S3-live to declared-only.
+test('fs rm: never calls the object store and still leaves a durable tombstone', opts, async () => {
   const { fresh, password, teardown } = await provision();
   const rt = await runtimeClient(fresh.url, password, fresh.role);
   const inner = new MemoryFileStore();
-  // A store whose del() always throws — stands in for a crash/failure during the
-  // delete phase. The tombstone (committed in phase 1) must survive regardless.
   const store: FileStore = {
     put: (k, b, o) => inner.put(k, b, o),
     get: (k) => inner.get(k),
     head: (k) => inner.head(k),
     del: async () => {
-      throw new Error('simulated S3 delete failure');
+      throw new Error('fs rm must never delete object bytes');
     },
   };
   const cfg = { bucket: 'test-brain-files', prefix: 'ws/' };
@@ -688,16 +696,16 @@ test('fs rm: a failed S3 delete still leaves a durable tombstone (removed from v
   try {
     const put = await putFile(rt, store, cfg, { kind: 'concept', slug: 'crash', file });
 
-    const res = await rmFile(rt, store, { kind: 'concept', slug: 'crash', filename: 'post.md' });
-    assert.equal(res.s3Deleted, false, 'delete failed');
+    const res = await rmFile(rt, { kind: 'concept', slug: 'crash', filename: 'post.md' });
+    assert.equal(res.bytesRetained, true);
 
-    // Tombstone is durable: gone from current_files + search, even though the S3
-    // object is orphaned (doctor will flag it, a re-run retries the delete).
+    // Tombstone is durable: gone from current_files + search, with the immutable
+    // object retained for lineage and recovery.
     const cf = await rt.query<{ c: number }>(
       `SELECT count(*)::int AS c FROM brain.current_files WHERE kind='concept' AND slug='crash'`,
     );
-    assert.equal(cf.rows[0]!.c, 0, 'file removed from view despite the object delete failure');
-    assert.ok(await inner.head(put.s3Key), 'the orphaned object is still present');
+    assert.equal(cf.rows[0]!.c, 0, 'file removed from view by the tombstone alone');
+    assert.ok(await inner.head(put.s3Key), 'the object bytes are retained');
   } finally {
     await rt.end();
     rmSync(file, { force: true });
@@ -719,7 +727,7 @@ test('fs get/rm concurrency: a get racing an rm never reports false drift', opts
     // Race a get (conn A) against an rm (conn B).
     const [get] = await Promise.allSettled([
       getFile(connA, store, { kind: 'concept', slug: 'grrace', filename: 'post.md', out: join(outDir, 'g.md') }),
-      rmFile(connB, store, { kind: 'concept', slug: 'grrace', filename: 'post.md' }),
+      rmFile(connB, { kind: 'concept', slug: 'grrace', filename: 'post.md' }),
     ]);
 
     // The get either succeeded (won the lock, fetched real bytes) or failed with
@@ -758,7 +766,7 @@ test('fs put: overwrite supersedes the ledger head; rm then re-put restores it',
     );
     assert.equal(head.rows[0]!.content_hash, second.contentHash, 'ledger head is the overwrite');
 
-    await rmFile(rt, store, { kind: 'concept', slug: 'rrf', filename: 'post.md' });
+    await rmFile(rt, { kind: 'concept', slug: 'rrf', filename: 'post.md' });
     const gone = await rt.query<{ c: number }>(
       `SELECT count(*)::int AS c FROM brain.current_files WHERE kind='concept' AND slug='rrf'`,
     );

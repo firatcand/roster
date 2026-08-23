@@ -36,13 +36,16 @@ thing genuinely doesn't model as any of the above.
 ## Decision tree
 
 1. **Is this a new attribute of something that already exists?**
-   → `roster brain save --kind <k> --slug <s> --field key=value` (upserts the entity,
-   appends the fact). Run `roster brain get --kind <k> --slug <s>` first to confirm it
-   exists and avoid a near-duplicate (save will warn you if it looks like one).
+   → `roster brain save --kind <k> --slug <s> --field key=value --source-version sha256:…`
+   (upserts the entity, appends the fact). Run `roster brain get --kind <k> --slug <s>`
+   first to confirm it exists and avoid a near-duplicate (save will warn you if it looks
+   like one). `--source-version` is **required**: mint one with `roster brain ingest` and
+   reuse it for every write derived from the same material.
 2. **Is this a relationship between two entities?**
-   → `roster brain link <src-slug> <rel> <dst-slug>`.
+   → `roster brain link <src-slug> <rel> <dst-slug>` (edges are recorded **uncited** —
+   edge citation ships in #397, and every `link` output says so).
 3. **Is this something that happened (a metric reading, a note, a correction)?**
-   → `roster brain event --kind <event-kind> [--slug <entity-slug>] --data '{…}'` (`--slug` optionally ties the event to an entity).
+   → `roster brain event --kind <event-kind> [--slug <entity-slug>] --data '{…}' --source-version sha256:…` (`--slug` optionally ties the event to an entity).
 4. **Did you learn the team was wrong about something?**
    → write the correction immediately (a new `save`/`event` supersedes — nothing is
    deleted; history stays).
@@ -75,7 +78,8 @@ create**:
 - Run `roster brain get --kind <k> --slug <s>` (and `roster context <function>/<agent>
   --query "<name>"` for cited retrieval across the brain).
 - `save` self-checks too: when it warns `possible duplicate of: …`, evaluate it. If it is
-  the same real thing, `roster brain merge <from-slug> <into-slug>` instead of leaving two.
+  the same real thing, `roster brain merge <from-slug> <into-slug> --source-version sha256:…`
+  instead of leaving two.
 - Prefer a stable, predictable slug so the same thing always lands on the same entity.
 
 Never skip the check to avoid friction — a near-duplicate costs more later than the lookup now.
@@ -101,7 +105,7 @@ Tags are not a new column — they are modeled in the graph you already have:
 - applying it is an **edge** `(<entity>) -[tagged]-> (tag:<name>)`
 
 ```
-roster brain save --kind tag --slug competitor
+roster brain save --kind tag --slug competitor --source-version sha256:…
 roster brain link acme tagged competitor --kind-src company --kind-dst tag
 ```
 

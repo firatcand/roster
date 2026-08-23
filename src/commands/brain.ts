@@ -7,6 +7,7 @@ import {
   openVerifiedAdminPool,
   openVerifiedRuntimePool,
   resolveBrainDoctorRoleName,
+  rotateWorkspaceRuntimeCredential,
 } from '../lib/brain/connect.ts';
 import { assertBrainActivationComplete } from '../lib/brain-activation-config.ts';
 import type { VerifiedBrainPool } from '../lib/brain/workspace-authority.ts';
@@ -35,7 +36,7 @@ import {
 } from '../lib/brain/object-store.ts';
 import { MAX_SOURCE_BYTES, type SourceIngestInput } from '../lib/brain/source-contracts.ts';
 import { saveEntity } from '../lib/brain/save.ts';
-import type { EvidenceRecordVerb, FactPair } from '../lib/brain-args.ts';
+import type { BrainRotationMode, EvidenceRecordVerb, FactPair } from '../lib/brain-args.ts';
 import { appendEvent } from '../lib/brain/event.ts';
 import { createLink } from '../lib/brain/link.ts';
 import { mergeEntities } from '../lib/brain/merge.ts';
@@ -114,6 +115,55 @@ export async function executeBrainInit(opts: BrainInitOptions): Promise<number> 
     console.log('');
     console.log(chalk.dim('  Company knowledge enters the Brain through roster brain ingest,'));
     console.log(chalk.dim('  which mints an immutable source version for it.'));
+    console.log('');
+  }
+  return EXIT_OK;
+}
+
+export type BrainRotateOptions = {
+  cwd: string;
+  json: boolean;
+  silent: boolean;
+  mode: BrainRotationMode;
+  role?: string;
+};
+
+// #383 (AC-6): `--rotate-runtime-credential` makes init do ONLY the rotation —
+// no migrations, no role creation, no grant re-application — so a rotation can
+// never be an init side effect in either direction. Nothing is written to the
+// database: two of the three modes hold only the runtime credential, and a
+// ledger written by one mode out of three would be an audit that silently omits
+// the common path. The receipt is this output plus the exit code.
+export async function executeBrainRotate(opts: BrainRotateOptions): Promise<number> {
+  const result = await guardBrainProvider(() => rotateWorkspaceRuntimeCredential({
+    cwd: opts.cwd,
+    mode: opts.mode,
+    ...(opts.role === undefined ? {} : { role: opts.role }),
+  }));
+  if (opts.json) {
+    console.log(JSON.stringify({
+      ok: true,
+      rotated: result.rotated,
+      verified: result.verified,
+      role_name: result.roleName,
+      path: result.path,
+      promote_from: result.promoteFrom,
+      promote_to: result.promoteTo,
+      secrets_path: result.secretsPath,
+      unchanged_check: result.unchangedCheck,
+    }, null, 2));
+  } else if (!opts.silent) {
+    console.log('');
+    console.log(chalk.bold('roster brain init --rotate-runtime-credential'));
+    console.log(`  ${chalk.green('✓')} runtime role ${result.roleName} rotated (${result.path}) and verified`);
+    if (result.path === 'provider-reset-adopt') {
+      console.log(`  ${chalk.yellow('⚠')} recovery mode — the interim provider-issued credential has been replaced`);
+      console.log(`    with the staged credential. Promote it and revoke the interim value at the provider.`);
+    }
+    console.log(
+      `  ${chalk.dim('·')} the staged credential is now live; promote it in your secret store at `
+      + `${result.secretsPath} and clear ${result.promoteFrom}`,
+    );
     console.log('');
   }
   return EXIT_OK;
@@ -426,6 +476,27 @@ export async function executeBrainIngest(opts: BrainIngestOptions): Promise<numb
   }
 }
 
+// The dup warning is copy-pasted by agents, so it must PARSE and be SAFE to
+// paste: `--source-version` is mandatory on merge, and a bare interpolated slug
+// breaks both properties — a slug with a space reparses as three positionals,
+// and one with shell metacharacters executes them. Slugs are caller-supplied
+// (`--slug` is free text), so they are single-quoted with the POSIX '\'' idiom,
+// which makes every byte literal to the shell. Exported so the contract is
+// asserted directly rather than only through a live save.
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+// The flags come FIRST and `--` closes them, because shell-quoting alone does not
+// make a slug safe to paste: quoting stops the SHELL from splitting or expanding
+// it, but `-acme` still reaches parseMerge as a token beginning with '-' and is
+// read as an unknown flag. Slugs are free text (`brain.entities.slug` is `text`),
+// so a leading dash is a legal slug, and a remediation that fails on it is exactly
+// as broken as one that fails on a space.
+export function duplicateMergeHint(slug: string): string {
+  return `roster brain merge --source-version <sha256:…> -- ${shellQuote(slug)} <into-slug>`;
+}
+
 export type BrainSaveOptions = RuntimeVerbOptions & {
   kind: string;
   slug: string;
@@ -434,6 +505,7 @@ export type BrainSaveOptions = RuntimeVerbOptions & {
   source?: string;
   confidence?: number;
   actor?: string;
+  sourceVersion: string;
 };
 
 export async function executeBrainSave(opts: BrainSaveOptions): Promise<number> {
@@ -446,11 +518,17 @@ export async function executeBrainSave(opts: BrainSaveOptions): Promise<number> 
       source: opts.source,
       confidence: opts.confidence,
       actor: opts.actor,
+      sourceVersionId: opts.sourceVersion,
     }),
     opts.createVerifiedPool,
   );
   if (opts.json) {
-    console.log(JSON.stringify({ ok: true, ...result }, null, 2));
+    console.log(JSON.stringify({
+      ok: true,
+      ...result,
+      source_version_id: opts.sourceVersion,
+      cited: true,
+    }, null, 2));
   } else {
     console.log(
       `${chalk.green('✓')} ${opts.kind}/${opts.slug} ${result.created ? 'created' : 'exists'}; +${result.factIds.length} fact(s)`,
@@ -461,7 +539,8 @@ export async function executeBrainSave(opts: BrainSaveOptions): Promise<number> 
         .map((c) => `${c.kind}/${c.slug} (${c.similarity.toFixed(2)})`)
         .join(', ');
       console.log(
-        `  ${chalk.yellow('⚠')} possible duplicate of: ${top} — run ${chalk.bold(`roster brain merge ${opts.slug} <into-slug>`)} if so`,
+        `  ${chalk.yellow('⚠')} possible duplicate of: ${top} — run `
+        + `${chalk.bold(duplicateMergeHint(opts.slug))} if so`,
       );
     }
   }
@@ -473,6 +552,7 @@ export type BrainMergeOptions = RuntimeVerbOptions & {
   intoSlug: string;
   kind?: string;
   actor?: string;
+  sourceVersion: string;
 };
 
 export async function executeBrainMerge(opts: BrainMergeOptions): Promise<number> {
@@ -482,11 +562,17 @@ export async function executeBrainMerge(opts: BrainMergeOptions): Promise<number
       intoSlug: opts.intoSlug,
       kind: opts.kind,
       actor: opts.actor,
+      sourceVersionId: opts.sourceVersion,
     }),
     opts.createVerifiedPool,
   );
   if (opts.json) {
-    console.log(JSON.stringify({ ok: true, ...result }, null, 2));
+    console.log(JSON.stringify({
+      ok: true,
+      ...result,
+      source_version_id: opts.sourceVersion,
+      cited: true,
+    }, null, 2));
   } else {
     console.log(
       `${chalk.green('✓')} merged ${opts.fromSlug} → ${opts.intoSlug}; canonical #${result.canonicalId}; +${result.aliasesAdded} alias(es)`,
@@ -500,16 +586,27 @@ export type BrainEventOptions = RuntimeVerbOptions & {
   slug?: string;
   payload: unknown;
   actor?: string;
+  sourceVersion: string;
 };
 
 export async function executeBrainEvent(opts: BrainEventOptions): Promise<number> {
-  const result = await withVerifiedRuntimeClient(
-    opts.cwd,
-    (client) => appendEvent(client, { kind: opts.kind, slug: opts.slug, payload: opts.payload, actor: opts.actor }),
+  const result = await withVerifiedRuntimeClient(opts.cwd, (client) =>
+    appendEvent(client, {
+      kind: opts.kind,
+      slug: opts.slug,
+      payload: opts.payload,
+      actor: opts.actor,
+      sourceVersionId: opts.sourceVersion,
+    }),
     opts.createVerifiedPool,
   );
   if (opts.json) {
-    console.log(JSON.stringify({ ok: true, ...result }, null, 2));
+    console.log(JSON.stringify({
+      ok: true,
+      ...result,
+      source_version_id: opts.sourceVersion,
+      cited: true,
+    }, null, 2));
   } else {
     console.log(`${chalk.green('✓')} event '${opts.kind}' #${result.eventId}`);
   }
@@ -622,6 +719,27 @@ export async function executeBrainFs(opts: BrainFsOptions): Promise<number> {
     return EXIT_OK;
   }
 
+  // #383 (AC-7): removal is a pure ledger tombstone since PR B, so it needs no
+  // object-storage client and no ambient object-storage credential.
+  if (opts.op === 'rm') {
+    const res = await withVerifiedRuntimeClient(opts.cwd, (client) =>
+      rmFile(client, { kind: opts.kind, slug: opts.slug, filename: opts.filename, actor: opts.actor }));
+    if (opts.json) {
+      console.log(JSON.stringify({
+        ok: true,
+        op: 'rm',
+        kind: opts.kind,
+        slug: opts.slug,
+        filename: opts.filename,
+        tombstoned: true,
+        bytes_retained: res.bytesRetained,
+      }, null, 2));
+    } else {
+      console.log(`${chalk.green('✓')} tombstoned ${opts.kind}/${opts.slug}/${opts.filename}; object bytes retained`);
+    }
+    return EXIT_OK;
+  }
+
   const activation = assertBrainActivationComplete(opts.cwd, {
     postgres: 'runtime',
     objectStorage: 'live',
@@ -648,76 +766,55 @@ export async function executeBrainFs(opts: BrainFsOptions): Promise<number> {
 async function runFsOperation(
   client: pg.PoolClient,
   store: FileStore,
-  opts: Exclude<BrainFsOptions, { op: 'ls' }>,
+  opts: Exclude<BrainFsOptions, { op: 'ls' } | { op: 'rm' }>,
   target: FilesTarget,
   namespaceFingerprint: string,
 ): Promise<number> {
-  {
-    if (opts.op === 'put') {
-      const res = await putFile(client, store, target, opts);
-      if (opts.json) {
-        console.log(JSON.stringify({
-          ok: true,
-          op: 'put',
-          kind: opts.kind,
-          slug: opts.slug,
-          filename: opts.filename ?? res.s3Key.slice(res.s3Key.lastIndexOf('/') + 1),
-          content_hash: `sha256:${res.contentHash}`,
-          size_bytes: res.sizeBytes,
-          entity_exists: res.entityExists,
-          superseded: res.supersededUri !== null,
-          namespace_fingerprint: namespaceFingerprint,
-        }, null, 2));
-      } else {
-        console.log(`${chalk.green('✓')} put ${opts.kind}/${opts.slug}`);
-        if (!res.entityExists) {
-          console.log(`  ${chalk.yellow('⚠')} entity ${opts.kind}/${opts.slug} not found in brain (file stored anyway)`);
-        }
-        if (res.supersededUri !== null) console.log(`  ${chalk.dim('·')} superseded the previous namespace object`);
-      }
-      return EXIT_OK;
-    }
-
-    if (opts.op === 'get') {
-      const res = await getFile(client, store, { ...opts, expectedBucket: target.bucket });
-      const outPath = relative(opts.cwd, res.outPath);
-      if (opts.json) {
-        console.log(JSON.stringify({
-          ok: true,
-          op: 'get',
-          kind: opts.kind,
-          slug: opts.slug,
-          filename: opts.filename,
-          out_path: outPath,
-          size_bytes: res.bytes,
-          hash_matches: res.hashMatches,
-        }, null, 2));
-      } else {
-        console.log(`${chalk.green('✓')} wrote ${outPath} (${res.bytes}B)`);
-        if (!res.hashMatches) {
-          console.log(`  ${chalk.yellow('⚠')} content hash mismatch — the stored object differs from what the ledger recorded`);
-        }
-      }
-      return EXIT_OK;
-    }
-
-    const res = await rmFile(client, store, opts);
+  if (opts.op === 'put') {
+    const res = await putFile(client, store, target, opts);
     if (opts.json) {
       console.log(JSON.stringify({
         ok: true,
-        op: 'rm',
+        op: 'put',
         kind: opts.kind,
         slug: opts.slug,
-        filename: opts.filename,
-        tombstoned: true,
-        object_deleted: res.s3Deleted,
+        filename: opts.filename ?? res.s3Key.slice(res.s3Key.lastIndexOf('/') + 1),
+        content_hash: `sha256:${res.contentHash}`,
+        size_bytes: res.sizeBytes,
+        entity_exists: res.entityExists,
+        superseded: res.supersededUri !== null,
+        namespace_fingerprint: namespaceFingerprint,
       }, null, 2));
     } else {
-      const del = res.s3Deleted ? 'object deleted' : chalk.yellow('object delete failed — run brain doctor');
-      console.log(`${chalk.green('✓')} tombstoned ${opts.kind}/${opts.slug}/${opts.filename}; ${del}`);
+      console.log(`${chalk.green('✓')} put ${opts.kind}/${opts.slug}`);
+      if (!res.entityExists) {
+        console.log(`  ${chalk.yellow('⚠')} entity ${opts.kind}/${opts.slug} not found in brain (file stored anyway)`);
+      }
+      if (res.supersededUri !== null) console.log(`  ${chalk.dim('·')} superseded the previous namespace object`);
     }
     return EXIT_OK;
   }
+
+  const res = await getFile(client, store, { ...opts, expectedBucket: target.bucket });
+  const outPath = relative(opts.cwd, res.outPath);
+  if (opts.json) {
+    console.log(JSON.stringify({
+      ok: true,
+      op: 'get',
+      kind: opts.kind,
+      slug: opts.slug,
+      filename: opts.filename,
+      out_path: outPath,
+      size_bytes: res.bytes,
+      hash_matches: res.hashMatches,
+    }, null, 2));
+  } else {
+    console.log(`${chalk.green('✓')} wrote ${outPath} (${res.bytes}B)`);
+    if (!res.hashMatches) {
+      console.log(`  ${chalk.yellow('⚠')} content hash mismatch — the stored object differs from what the ledger recorded`);
+    }
+  }
+  return EXIT_OK;
 }
 
 export type BrainRecordOptions = {

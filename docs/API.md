@@ -431,20 +431,45 @@ Every verb runs through verified workspace authority. All verbs accept `--json`.
 | Verb | Purpose |
 |------|---------|
 | `brain init` | Provision schema + the derived restricted runtime role (admin URL). Prints the non-secret role name and the tracked secret path — never a connection string. |
+| `brain init --rotate-runtime-credential [--recovery-provider-reset \| --recovery-admin]` | Make the credential staged in `ROSTER_BRAIN_URL_NEXT` the live runtime password, then verify it against the same database. The flag makes init do **only** the rotation — no migrations, no role creation, no re-grants — so rotation can never be an init side effect. Prints `rotated`/`verified`/`path`, never a credential or a fragment of one. |
 | `brain doctor` | Audit append-only safety + report pending migrations. Reads protected metadata only: it never reads company content and never contacts object storage. |
 | `brain ingest (--manifest <json> \| --manifest-file <ws path>) [--bytes-file <ws path>]` | Mint an immutable source version + its extraction (admin URL, object storage live). The manifest is a JSON object shaped like the source-ingest contract minus `bytes`; `--bytes-file` may be omitted only when `source.kind` is `workspace-file`. |
-| `brain save --kind <k> --slug <s> [--title t] [--field key=value …] [--data '{json}']` | Upsert an entity + append facts. |
+| `brain save --kind <k> --slug <s> --source-version sha256:<64 hex> [--title t] [--field key=value …] [--data '{json}']` | Upsert an entity + append facts through `brain.save_entity_cited`. `--source-version` is **required** and must name an immutable `structured-record` source version minted by `brain ingest`. |
 | `brain get --kind <k> --slug <s>` | Entity truth (latest facts) + timeline (events, edges). |
-| `brain event --kind <event-kind> [--slug <entity-slug>] --data '{json}'` | Append an event (metric snapshot, note, correction); `--slug` optionally attaches it to an entity. |
+| `brain event --kind <event-kind> --source-version sha256:<64 hex> [--slug <entity-slug>] --data '{json}'` | Append an event (metric snapshot, note, correction) through `brain.append_event_cited`; `--slug` optionally attaches it to an entity. |
 | `brain link <src-slug> <rel> <dst-slug>` | Create a typed edge between two entities. Recorded **uncited** — edge citation ships in #397, and every output says so (`"cited": false`). |
-| `brain merge <from-slug> <into-slug>` | Resolve a duplicate (append-only merge; from-slug becomes an alias). |
+| `brain merge --source-version sha256:<64 hex> [--] <from-slug> <into-slug>` | Resolve a duplicate through `brain.merge_entities_cited` (append-only merge; from-slug becomes an alias). `--source-version` is **required**, as on `save` and `event`. Slugs are free text, so `--` is honoured as the POSIX end-of-flags separator: put the flags before it and any slug — including one beginning with `-` — is read as a positional. |
 | `brain fs put --kind <k> --slug <s> [--filename <name>] [--actor <a>] <file>` | Upload a file into the tracked `brain.storage` namespace + append a ledger row. |
 | `brain fs get --kind <k> --slug <s> <filename> [--out <path>]` | Download the file bytes (verifies the stored hash). A ledger row under a namespace the workspace no longer declares is refused with `BRAIN_FS_FOREIGN_BUCKET`. |
 | `brain fs ls [--kind <k> [--slug <s>]]` | List current (non-tombstoned) files; `--slug` requires `--kind`. Ledger only — no object-storage access. |
-| `brain fs rm --kind <k> --slug <s> <filename>` | Tombstone the file in the ledger + delete the object; history is retained. |
+| `brain fs rm --kind <k> --slug <s> <filename>` | Tombstone the file in the ledger. The immutable object **bytes are retained** (`"bytes_retained": true`), so removal needs no object-storage credential at all and the full history stays recoverable. |
 | `brain record run\|artifact\|feedback\|decision (--payload <json> \| --file <ws path>)` | Append portable work evidence. |
 | `brain query "<text>"` | **Fails closed** with `BRAIN_RETRIEVAL_NOT_READY` until cited retrieval ships (#352). Use `roster context <function>/<agent> --query "…"` for cited evidence. |
 | `brain mount` · `table` · `sql` · `config` · `reindex` · `gc` · `export` · `import` | **Recognized but fail closed** with `BRAIN_LEGACY_COMMAND_DISABLED`. These spellings predate workspace-verified Brain authority; removal is #363's. |
+
+**Semantic writes are two-step and broker-only.** The runtime role holds no INSERT on
+`brain.entities`, `brain.facts`, `brain.events`, or `brain.entity_merges`; it reaches
+them exclusively through three admin-owned `SECURITY DEFINER` brokers. First mint an
+immutable citation on the admin path — `roster brain ingest` with a
+`structured-record` source — then pass its `source_version_id` to `save`, `event`, and
+`merge` as `--source-version`. A bad citation fails with `BRAIN_CITATION_INVALID` and a
+`reason` of `missing`, `unknown-version`, or `not-structured-record`. `brain link` takes
+no `--source-version` (passing one is a parse error naming #397) because `brain.edges`
+carries no citation column yet.
+
+**Rotating the runtime credential.** Stage the new URL ambiently in
+`ROSTER_BRAIN_URL_NEXT`, then run `roster brain init --rotate-runtime-credential`. Three
+modes: the default `runtime-self` uses `ALTER ROLE CURRENT_USER` on the previously
+authenticated runtime role (a role may always change its own password, so no admin
+authority is involved); `--recovery-provider-reset` accepts a provider-console-issued
+interim password once and immediately replaces it with the conforming staged one;
+`--recovery-admin` uses the admin credential where it still holds authority over the
+role, and refuses with `BRAIN_ROTATION_ADMIN_AUTHORITY_UNAVAILABLE` **without attempting
+the ALTER** where it does not. The staged URL must name the same role and the same
+database — host and port are deliberately not compared, because managed Postgres exposes
+one database through several hostnames; identity is proven by the database name plus the
+stamped `database_authority_id`. Roster writes nothing to your secret store: promote the
+staged value there yourself once the command reports `rotated`/`verified`.
 
 Object-storage bucket, region, endpoint, and prefix are tracked non-secret
 configuration in `roster.yaml` under `brain.storage`; only credentials are

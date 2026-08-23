@@ -184,6 +184,10 @@ export function legacyEntityIdentity(entityKind: string, slug: string): string {
   return legacyRecordStableKey({ kind: 'entity', entityKind, slug });
 }
 
+// #383 PR B: brain.entities refuses an uncited INSERT from EVERY ordinary DML
+// writer including the owner, so the citation is a required argument rather than
+// an optional one — a fixture that forgot it would fail at the database, and
+// making it optional would only move that failure further from its cause.
 export async function insertMergeFixtureEntities(
   client: pg.PoolClient | pg.Client,
   rows: readonly Readonly<{
@@ -191,12 +195,14 @@ export async function insertMergeFixtureEntities(
     slug: string;
     title: string;
   }>[],
+  sourceVersionId: string,
 ): Promise<Map<string, string>> {
   const ids = new Map<string, string>();
   for (const row of rows) {
     const inserted = await client.query<{ id: string }>(
-      `INSERT INTO brain.entities (kind, slug, title, body) VALUES ($1, $2, $3, '{}'::jsonb) RETURNING id::text AS id`,
-      [row.kind, row.slug, row.title],
+      `INSERT INTO brain.entities (kind, slug, title, body, source_version_id)
+       VALUES ($1, $2, $3, '{}'::jsonb, $4) RETURNING id::text AS id`,
+      [row.kind, row.slug, row.title, sourceVersionId],
     );
     ids.set(`${row.kind}/${row.slug}`, inserted.rows[0]!.id);
   }

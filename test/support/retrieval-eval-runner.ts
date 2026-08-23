@@ -27,6 +27,7 @@ import {
   insertMergeFixtureEntities,
   type RetrievalCorpus,
 } from './brain-retrieval-corpus.ts';
+import { mintStructuredRecordVersion } from './structured-record-fixture.ts';
 import {
   createMinioBrainObjectStore,
   freshMinioBucketName,
@@ -396,6 +397,12 @@ async function insertAliasGroundTruth(
 ): Promise<Map<string, string>> {
   const client = await corpus.adminPool.connect();
   try {
+    // #383 PR B: the alias ground truth is seeded through a raw INSERT, so it
+    // carries a real structured-record citation minted through the production
+    // ingest path — the same one every other legacy fixture threads.
+    const cite = await mintStructuredRecordVersion(corpus.db.url, {
+      stableKey: 'retrieval-gold/alias-ground-truth',
+    });
     const ids = await insertMergeFixtureEntities(
       client,
       gold.corpus.aliases.map((entry) => ({
@@ -403,6 +410,7 @@ async function insertAliasGroundTruth(
         slug: entry.canonicalSlug,
         title: entry.canonicalTitle,
       })),
+      cite,
     );
     for (const entry of gold.corpus.aliases) {
       const entityId = ids.get(`${entry.entityKind}/${entry.canonicalSlug}`)!;

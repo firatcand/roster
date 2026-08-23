@@ -61,6 +61,7 @@ import { executeContext } from '../commands/context.ts';
 import { parseBrainArgs } from '../lib/brain-args.ts';
 import {
   executeBrainInit,
+  executeBrainRotate,
   executeBrainDoctor,
   executeBrainIngest,
   executeBrainSave,
@@ -170,7 +171,8 @@ function printHelp(version: string): void {
     `  roster brain init            ${chalk.dim('Bind a configured workspace Brain using ambient admin/runtime credentials')}`,
     `  roster brain doctor          ${chalk.dim('Audit brain append-only safety + report pending migrations (metadata only)')}`,
     `  roster brain ingest          ${chalk.dim('Mint an immutable source version + extraction (--manifest <json> | --manifest-file <ws path>, --bytes-file <ws path>; admin URL)')}`,
-    `  roster brain save/get/event/link/merge  ${chalk.dim('Append-only write/read verbs (runtime role)')}`,
+    `  roster brain init --rotate-runtime-credential  ${chalk.dim('Rotate ONLY the runtime credential from the staged ROSTER_BRAIN_URL_NEXT (--recovery-provider-reset | --recovery-admin)')}`,
+    `  roster brain save/get/event/link/merge  ${chalk.dim('Append-only write/read verbs (runtime role); save/event/merge require --source-version sha256:<64 hex>')}`,
     `  roster brain record run|artifact|feedback|decision  ${chalk.dim('Append portable work evidence (--payload <json> | --file <workspace path>)')}`,
     `  roster brain fs put|get|ls|rm  ${chalk.dim('Object-storage file store keyed by --kind/--slug, in the tracked brain.storage namespace (runtime role)')}`,
     `  roster brain query "<text>"  ${chalk.dim('Fails closed until cited retrieval ships (#352) — use roster context for cited evidence')}`,
@@ -919,6 +921,15 @@ async function dispatchBrain(args: readonly string[]): Promise<number> {
 
   const cwd = process.cwd();
   if (parsed.subcommand === 'init') {
+    if (parsed.rotation !== undefined) {
+      return await executeBrainRotate({
+        cwd,
+        json: parsed.json,
+        silent: parsed.silent,
+        mode: parsed.rotation,
+        role: parsed.role,
+      });
+    }
     return await executeBrainInit({
       cwd,
       json: parsed.json,
@@ -955,6 +966,7 @@ async function dispatchBrain(args: readonly string[]): Promise<number> {
       source: parsed.source,
       confidence: parsed.confidence,
       actor: parsed.actor,
+      sourceVersion: parsed.sourceVersion,
     });
   }
   if (parsed.subcommand === 'event') {
@@ -965,6 +977,7 @@ async function dispatchBrain(args: readonly string[]): Promise<number> {
       slug: parsed.slug,
       payload: parsed.payload,
       actor: parsed.actor,
+      sourceVersion: parsed.sourceVersion,
     });
   }
   if (parsed.subcommand === 'link') {
@@ -988,6 +1001,7 @@ async function dispatchBrain(args: readonly string[]): Promise<number> {
       intoSlug: parsed.intoSlug,
       kind: parsed.entKind,
       actor: parsed.actor,
+      sourceVersion: parsed.sourceVersion,
     });
   }
   if (parsed.subcommand === 'get') {

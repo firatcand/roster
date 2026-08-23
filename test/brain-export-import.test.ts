@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import pg from 'pg';
 import { createBrainPool } from '../src/lib/brain/connect.ts';
 import { runMigrations } from '../src/lib/brain/migrate.ts';
-import { saveEntity } from '../src/lib/brain/save.ts';
-import { appendEvent } from '../src/lib/brain/event.ts';
+import { saveEntity as saveEntityCited, type SaveInput } from '../src/lib/brain/save.ts';
+import { appendEvent as appendEventCited, type EventInput } from '../src/lib/brain/event.ts';
 import { createLink } from '../src/lib/brain/link.ts';
 import { mountFile } from '../src/lib/brain/mount.ts';
 import { createTable } from '../src/lib/brain/table.ts';
@@ -15,8 +15,30 @@ import { exportBrain } from '../src/lib/brain/export.ts';
 import { importBrain } from '../src/lib/brain/import.ts';
 import { snapshotTable } from '../src/lib/brain/backup-shared.ts';
 import { HAS_DB, createFreshDb } from './brain-helpers.ts';
+import { mintStructuredRecordVersion } from './support/structured-record-fixture.ts';
 
 const opts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set' };
+
+// #383 PR B (risk R7, resolution (a)): entities/facts/events/entity_merges cite an
+// immutable structured-record source version, so the round trip keeps its full
+// coverage by exporting and importing the lifecycle tables too — CORE_TABLE_ORDER
+// now restores them first. `cite` is content-derived, so the id minted in the
+// source database is the same id the restored target carries.
+let cite = '';
+
+function saveEntity(
+  client: pg.PoolClient | pg.Client,
+  input: Omit<SaveInput, 'sourceVersionId'>,
+): ReturnType<typeof saveEntityCited> {
+  return saveEntityCited(client, { ...input, sourceVersionId: cite });
+}
+
+function appendEvent(
+  client: pg.PoolClient | pg.Client,
+  input: Omit<EventInput, 'sourceVersionId'>,
+): ReturnType<typeof appendEventCited> {
+  return appendEventCited(client, { ...input, sourceVersionId: cite });
+}
 
 const LIFECYCLE_OBJECT_HASH = 'a'.repeat(64);
 const LIFECYCLE_OBJECT_ID = `sha256:${LIFECYCLE_OBJECT_HASH}`;
@@ -48,7 +70,8 @@ async function initBrain(url: string): Promise<pg.Pool> {
 // Populate a brain with a representative mix: core entities/facts/events/edges,
 // a mounted document, an agent-created table, and fidelity edge cases
 // (SQL NULL vs JSONB null, bigint/jsonb numbers > 2^53).
-async function populate(pool: pg.Pool): Promise<void> {
+async function populate(pool: pg.Pool, adminUrl: string): Promise<void> {
+  cite = await mintStructuredRecordVersion(adminUrl);
   const client = await pool.connect();
   try {
     const acme = await saveEntity(client, {
@@ -66,9 +89,18 @@ async function populate(pool: pg.Pool): Promise<void> {
 
     // Fidelity edge cases inserted raw so JS number limits don't corrupt them.
     const entId = acme.entityId ?? (await client.query(`SELECT id FROM brain.entities WHERE slug='acme'`)).rows[0]!.id;
-    await client.query(`INSERT INTO brain.facts (entity_id, key, value) VALUES ($1, 'sqlnull', NULL)`, [entId]);
-    await client.query(`INSERT INTO brain.facts (entity_id, key, value) VALUES ($1, 'jsonnull', 'null'::jsonb)`, [entId]);
-    await client.query(`INSERT INTO brain.facts (entity_id, key, value) VALUES ($1, 'bignum', '9007199254740993'::jsonb)`, [entId]);
+    await client.query(
+      `INSERT INTO brain.facts (entity_id, key, value, source_version_id) VALUES ($1, 'sqlnull', NULL, $2)`,
+      [entId, cite],
+    );
+    await client.query(
+      `INSERT INTO brain.facts (entity_id, key, value, source_version_id) VALUES ($1, 'jsonnull', 'null'::jsonb, $2)`,
+      [entId, cite],
+    );
+    await client.query(
+      `INSERT INTO brain.facts (entity_id, key, value, source_version_id) VALUES ($1, 'bignum', '9007199254740993'::jsonb, $2)`,
+      [entId, cite],
+    );
 
     // Agent-created table through the broker, with all broker types + a bigint > 2^53.
     await createTable(client, 'metrics', [
@@ -94,8 +126,8 @@ async function populate(pool: pg.Pool): Promise<void> {
       [entId],
     );
     await client.query(
-      `INSERT INTO brain.entity_merges (from_id, into_id, actor) VALUES ($1, $2, 'tester')`,
-      [globexId, entId],
+      `INSERT INTO brain.entity_merges (from_id, into_id, actor, source_version_id) VALUES ($1, $2, 'tester', $3)`,
+      [globexId, entId, cite],
     );
 
     // File-ledger rows (ROS-157): a put + a tombstone, so both ops round-trip.
@@ -247,7 +279,7 @@ for (const format of ['jsonl', 'sql'] as const) {
     const src = await initBrain(srcDb.url);
     const dst = await initBrain(dstDb.url);
     try {
-      await populate(src);
+      await populate(src, srcDb.url);
       const exp = await exportBrain(src, { outDir: dir, format, exportedAt: '2026-06-26T00:00:00.000Z' });
       assert.equal(exp.format, format);
       assert.ok(exp.totalRows > 0);
@@ -274,7 +306,9 @@ for (const format of ['jsonl', 'sql'] as const) {
       // Identity continuity: a fresh insert after restore must not collide.
       const maxId = (await dst.query(`SELECT max(id)::text AS m FROM brain.entities`)).rows[0]!.m as string;
       const next = await dst.query(
-        `INSERT INTO brain.entities (kind, slug, title) VALUES ('company','newco','New') RETURNING id::text AS id`,
+        `INSERT INTO brain.entities (kind, slug, title, source_version_id)
+           VALUES ('company','newco','New', $1) RETURNING id::text AS id`,
+        [cite],
       );
       assert.equal(BigInt(next.rows[0]!.id), BigInt(maxId) + 1n, 'sequence resumes at max(id)+1');
     } finally {
@@ -304,7 +338,7 @@ test('brain backup is stable across source and target session formatting setting
     await dst.query(`SET TIME ZONE 'Europe/Istanbul'`);
     await dst.query(`SET DateStyle = 'German, DMY'`);
     await dst.query(`SET extra_float_digits = 1`);
-    await populate(src);
+    await populate(src, srcDb.url);
 
     await exportBrain(src, { outDir: dir, format: 'jsonl', exportedAt: '2026-06-26T00:00:00.000Z' });
     await importBrain(dst, dir);
@@ -329,7 +363,7 @@ test('brain backup round-trips lifecycle tables with semantic primary keys', opt
   const dst = await initBrain(dstDb.url);
   const sqlDst = await initBrain(sqlDb.url);
   try {
-    await populate(src);
+    await populate(src, srcDb.url);
     await populateLifecycle(src);
     const capture = await src.connect();
     const statements: string[] = [];
@@ -353,13 +387,17 @@ test('brain backup round-trips lifecycle tables with semantic primary keys', opt
       format: 'sql',
       exportedAt: '2026-08-06T00:00:00.000Z',
     });
+    // Two of each: populate() mints the structured-record version every cited
+    // entity/fact/event/merge points at, populateLifecycle() adds its own.
     const counts = new Map(exp.tables.map((table) => [table.name, table.rowCount]));
-    assert.equal(counts.get('source_objects'), 1);
-    assert.equal(counts.get('logical_sources'), 1);
-    assert.equal(counts.get('source_versions'), 1);
-    assert.equal(counts.get('source_version_labels'), 3);
+    assert.equal(counts.get('source_objects'), 2);
+    assert.equal(counts.get('logical_sources'), 2);
+    assert.equal(counts.get('source_versions'), 2);
+    // 3 from populateLifecycle + the 1 workspace label the real ingest path
+    // writes for the fixture's citation.
+    assert.equal(counts.get('source_version_labels'), 4);
     assert.equal(counts.get('source_tombstones'), 0);
-    assert.equal(counts.get('ingest_intents'), 1);
+    assert.equal(counts.get('ingest_intents'), 2);
 
     const sql = readFileSync(join(dir, 'dump.sql'), 'utf8');
     assert.doesNotMatch(sql, /\bsetval\s*\(/iu);
@@ -402,7 +440,11 @@ test('brain backup round-trips lifecycle tables with semantic primary keys', opt
       assert.deepEqual(await tableRows(dst, name), await tableRows(src, name), `table ${name} parity`);
       assert.deepEqual(await tableRows(sqlDst, name), await tableRows(src, name), `dump table ${name} parity`);
     }
-    const labels = await tableRows(dst, 'source_version_labels');
+    // Scoped to populateLifecycle's own version: the citation minted for the
+    // cited entities carries its own workspace label and would otherwise sort in
+    // ahead of these three.
+    const labels = (await tableRows(dst, 'source_version_labels'))
+      .filter((row) => row[0] === LIFECYCLE_VERSION_ID);
     assert.deepEqual(
       labels.map((row) => row.slice(1, 4)),
       [
@@ -430,10 +472,14 @@ test('brain import refuses a non-empty target', opts, async () => {
   const src = await initBrain(srcDb.url);
   const dst = await initBrain(dstDb.url);
   try {
-    await populate(src);
+    await populate(src, srcDb.url);
     await exportBrain(src, { outDir: dir, format: 'jsonl', exportedAt: '2026-06-26T00:00:00.000Z' });
-    // Seed the target with a row.
-    await dst.query(`INSERT INTO brain.entities (kind, slug, title) VALUES ('company','pre','Pre')`);
+    // Seed the target with a row (cited from the target's own minted version).
+    const dstCite = await mintStructuredRecordVersion(dstDb.url, { stableKey: 'roster.test.non-empty-target' });
+    await dst.query(
+      `INSERT INTO brain.entities (kind, slug, title, source_version_id) VALUES ('company','pre','Pre', $1)`,
+      [dstCite],
+    );
     await assert.rejects(importBrain(dst, dir), /not empty/i);
   } finally {
     await src.end();
@@ -451,7 +497,7 @@ test('brain import refuses a schema-version mismatch', opts, async () => {
   const src = await initBrain(srcDb.url);
   const dst = await initBrain(dstDb.url);
   try {
-    await populate(src);
+    await populate(src, srcDb.url);
     await exportBrain(src, { outDir: dir, format: 'jsonl', exportedAt: '2026-06-26T00:00:00.000Z' });
     // Tamper the manifest to look like a different (newer) schema.
     const mpath = join(dir, 'manifest.json');
@@ -475,7 +521,7 @@ test('brain import never executes dump.sql — a corrupt dump.sql cannot affect 
   const src = await initBrain(srcDb.url);
   const dst = await initBrain(dstDb.url);
   try {
-    await populate(src);
+    await populate(src, srcDb.url);
     await exportBrain(src, { outDir: dir, format: 'sql', exportedAt: '2026-06-26T00:00:00.000Z' });
     // Sabotage dump.sql with a statement that would DROP data if executed.
     const dumpPath = join(dir, 'dump.sql');
@@ -499,7 +545,7 @@ test('brain import rejects a manifest with an injected column cast', opts, async
   const src = await initBrain(srcDb.url);
   const dst = await initBrain(dstDb.url);
   try {
-    await populate(src);
+    await populate(src, srcDb.url);
     await exportBrain(src, { outDir: dir, format: 'jsonl', exportedAt: '2026-06-26T00:00:00.000Z' });
     const mpath = join(dir, 'manifest.json');
     const manifest = JSON.parse(readFileSync(mpath, 'utf8'));
@@ -587,7 +633,7 @@ test('brain import rejects an incomplete backup (missing data file)', opts, asyn
   const src = await initBrain(srcDb.url);
   const dst = await initBrain(dstDb.url);
   try {
-    await populate(src);
+    await populate(src, srcDb.url);
     await exportBrain(src, { outDir: dir, format: 'jsonl', exportedAt: '2026-06-26T00:00:00.000Z' });
     rmSync(join(dir, 'facts.jsonl'));
     await assert.rejects(importBrain(dst, dir), /incomplete backup/i);
@@ -609,7 +655,7 @@ test('brain import rejects malformed JSONL rows', opts, async () => {
   const src = await initBrain(srcDb.url);
   const dst = await initBrain(dstDb.url);
   try {
-    await populate(src);
+    await populate(src, srcDb.url);
     await exportBrain(src, { outDir: dir, format: 'jsonl', exportedAt: '2026-06-26T00:00:00.000Z' });
     // A row with the wrong arity.
     writeFileSync(join(dir, 'entities.jsonl'), '["1","2026-01-01T00:00:00Z"]\n');
@@ -630,7 +676,7 @@ test('rejected brain import rolls identity sequence restarts back atomically', o
   const src = await initBrain(srcDb.url);
   const dst = await initBrain(dstDb.url);
   try {
-    await populate(src);
+    await populate(src, srcDb.url);
     await exportBrain(src, { outDir: dir, format: 'jsonl', exportedAt: '2026-06-26T00:00:00.000Z' });
     const manifestPath = join(dir, 'manifest.json');
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -639,8 +685,11 @@ test('rejected brain import rolls identity sequence restarts back atomically', o
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
 
     await assert.rejects(importBrain(dst, dir), /import verification failed/iu);
+    const rejectedCite = await mintStructuredRecordVersion(dstDb.url, { stableKey: 'roster.test.after-reject' });
     const next = await dst.query(
-      `INSERT INTO brain.entities (kind, slug) VALUES ('company', 'after-reject') RETURNING id::text AS id`,
+      `INSERT INTO brain.entities (kind, slug, source_version_id)
+         VALUES ('company', 'after-reject', $1) RETURNING id::text AS id`,
+      [rejectedCite],
     );
     assert.equal(next.rows[0]!.id, '1');
   } finally {
@@ -664,7 +713,12 @@ test('brain export of an empty brain imports cleanly (empty-table sequence reset
     const imp = await importBrain(dst, dir);
     assert.equal(imp.totalRows, 0);
     // First insert into a restored-empty table starts at 1.
-    const r = await dst.query(`INSERT INTO brain.entities (kind, slug) VALUES ('company','first') RETURNING id::text AS id`);
+    const emptyCite = await mintStructuredRecordVersion(dstDb.url, { stableKey: 'roster.test.empty-import' });
+    const r = await dst.query(
+      `INSERT INTO brain.entities (kind, slug, source_version_id)
+         VALUES ('company','first', $1) RETURNING id::text AS id`,
+      [emptyCite],
+    );
     assert.equal(r.rows[0]!.id, '1');
   } finally {
     await src.end();

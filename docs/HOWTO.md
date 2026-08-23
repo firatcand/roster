@@ -400,10 +400,45 @@ The **runtime** role (`ROSTER_BRAIN_URL`) is what agents use day-to-day — it c
 
 ```bash
 infisical run --env dev --path /<brain-secrets-path> -- \
-  roster brain ingest --manifest-file ./ingest/acme-brief.json --bytes-file ./ingest/acme-brief.md --json
+  roster brain ingest --manifest-file ingest/acme-brief.json --bytes-file ingest/acme-brief.md --json
 ```
 
-The manifest is one bounded JSON object shaped like the source-ingest contract minus `bytes`; `--bytes-file` may be omitted only when `source.kind` is `workspace-file`, in which case the bytes are read from `source.workspacePath`. The output carries content-addressed identities only — never the manifest, the bytes, or an object key.
+The manifest is one bounded JSON object shaped like the source-ingest contract minus `bytes`; `--bytes-file` may be omitted **only** when `source.kind` is `workspace-file`, in which case the bytes are read from `source.workspacePath`. A `structured-record` ingest therefore always passes `--bytes-file`. Both paths are workspace-relative and must be **canonical**: `ingest/acme-brief.json`, never `./ingest/…`, `ingest//…`, or an absolute path — a `.` or `..` component is refused with `PATH_ESCAPE` before anything is read. The output carries content-addressed identities only — never the manifest, the bytes, or an object key.
+
+**Every semantic write cites a source version — the two-step.** `save`, `event`, and `merge` no longer insert into the brain directly: the runtime role holds no INSERT on `brain.entities`, `brain.facts`, `brain.events`, or `brain.entity_merges` and reaches them only through admin-owned brokers that demand an immutable `structured-record` citation.
+
+```bash
+# Step 1 (admin path): mint the citation.
+SOURCE_VERSION=$(infisical run --env dev --path /<brain-secrets-path> -- \
+  roster brain ingest --manifest-file ingest/acme-brief.json \
+  --bytes-file ingest/acme-brief.record.json --json \
+  | jq -r '.ingest.source_version_id')
+
+# Step 2 (runtime path): every write derived from that material cites it.
+infisical run --env dev --path /<brain-secrets-path> -- \
+  roster brain save --kind company --slug acme --field hq=SF --source-version "$SOURCE_VERSION"
+```
+
+`--source-version` is required on `save`, `event`, and `merge`, and is refused on `link` — `brain.edges` has no citation column yet (#397), so every `link` output is labelled `"cited": false, "citation_owner": "397"`. A citation that is absent, unknown, or points at a non-`structured-record` source fails with `BRAIN_CITATION_INVALID` and a `reason` of `missing`, `unknown-version`, or `not-structured-record`. `roster brain fs rm` writes a tombstone and **retains the object bytes**, so removal needs no object-storage credential.
+
+**Rotating the runtime credential.** Rotation is explicit and can never be an init side effect: `--rotate-runtime-credential` makes `init` do *only* the rotation (no migrations, no role creation, no re-grants). Generate a new conforming password, stage the complete URL ambiently as `ROSTER_BRAIN_URL_NEXT`, and run:
+
+```bash
+# Default: the previously authenticated runtime role changes its OWN password.
+infisical run --env dev --path /<brain-secrets-path> -- \
+  roster brain init --rotate-runtime-credential --json
+
+# Recovery A — the runtime credential is lost and the provider console reset the role.
+# Roster accepts that non-conforming interim password once and adopts the staged one.
+infisical run --env dev --path /<brain-secrets-path> -- \
+  roster brain init --rotate-runtime-credential --recovery-provider-reset --json
+
+# Recovery B — self-hosted/stock-PG16, where the admin still holds authority over the role.
+infisical run --env dev --path /<brain-secrets-path> -- \
+  roster brain init --rotate-runtime-credential --recovery-admin --json
+```
+
+The staged URL must name the same derived role and the same database; host and port are deliberately not compared, because managed Postgres exposes one database through several hostnames (a pooler endpoint and a direct one), and identity is proven by the database name plus the stamped `database_authority_id`. Roster never writes your secret store: once the command reports `rotated`/`verified`, promote the staged value at `brain.secrets_path` and clear `ROSTER_BRAIN_URL_NEXT`. Nothing is printed but the role name, the path, and the mode. If the rotation lands but verification fails, `BRAIN_ROTATION_VERIFICATION_FAILED` says plainly that the staged value is already live and must be promoted immediately — Roster never held the old password and cannot roll back. Where the admin has no authority over the role (the managed-Postgres one-way door), `--recovery-admin` refuses with `BRAIN_ROTATION_ADMIN_AUTHORITY_UNAVAILABLE` **without attempting** the change; use `--recovery-provider-reset` instead.
 
 Day-to-day use is the `/brain` skill and the `roster brain` verbs (full reference in [API.md](API.md) §Brain). Where each piece of knowledge goes is governed by `brain/RESOLVER.md` in your workspace.
 

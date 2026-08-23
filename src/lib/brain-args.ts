@@ -50,8 +50,23 @@ export type FactPair = { key: string; value: unknown };
 export const EVIDENCE_RECORD_VERBS = ['run', 'artifact', 'feedback', 'decision'] as const;
 export type EvidenceRecordVerb = (typeof EVIDENCE_RECORD_VERBS)[number];
 
+// #383 §7.5: rotation is an explicit `init` flag with three honest modes, never
+// an init side effect. `runtime-self` is the default; the two recovery modes read
+// DIFFERENT ambient credentials, so the selection is explicit rather than
+// inferred.
+export const BRAIN_ROTATION_MODES = ['runtime-self', 'provider-reset-adopt', 'admin-alter'] as const;
+export type BrainRotationMode = (typeof BRAIN_ROTATION_MODES)[number];
+
 export type ParsedBrainArgs =
-  | { kind: 'ok'; subcommand: 'init'; json: boolean; silent: boolean; embeddings: boolean; role: string }
+  | {
+      kind: 'ok';
+      subcommand: 'init';
+      json: boolean;
+      silent: boolean;
+      embeddings: boolean;
+      role: string;
+      rotation?: BrainRotationMode;
+    }
   | { kind: 'ok'; subcommand: 'doctor'; json: boolean; silent: boolean; role: string }
   | {
       kind: 'ok';
@@ -72,6 +87,7 @@ export type ParsedBrainArgs =
       source?: string;
       confidence?: number;
       actor?: string;
+      sourceVersion: string;
     }
   | {
       kind: 'ok';
@@ -81,6 +97,7 @@ export type ParsedBrainArgs =
       slug?: string;
       payload: unknown;
       actor?: string;
+      sourceVersion: string;
     }
   | {
       kind: 'ok';
@@ -102,6 +119,7 @@ export type ParsedBrainArgs =
       intoSlug: string;
       entKind?: string;
       actor?: string;
+      sourceVersion: string;
     }
   | { kind: 'ok'; subcommand: 'get'; json: boolean; entKind: string; slug: string }
   | { kind: 'ok'; subcommand: 'table'; json: boolean; op: 'create'; name: string; columns: { name: string; type: string }[] }
@@ -159,6 +177,22 @@ function fanOutData(verb: string, raw: string, into: FactPair[]): ParsedBrainArg
     into.push({ key, value });
   }
   return null;
+}
+
+// Parse-level validation only: existence and source kind are the database's job
+// (the runtime-operations migration's insert-only trigger and the cited broker
+// guards). The pattern
+// is the column CHECK at 011:57.
+const SOURCE_VERSION_ID = /^sha256:[a-f0-9]{64}$/u;
+
+function requireSourceVersion(verb: string, value: string | undefined): string | ParsedBrainArgs {
+  if (value === undefined) {
+    return err(`'brain ${verb}' requires --source-version <sha256:…>; mint one with 'roster brain ingest'`);
+  }
+  if (!SOURCE_VERSION_ID.test(value)) {
+    return err(`'brain ${verb}': --source-version must be sha256:<64 hex>`);
+  }
+  return value;
 }
 
 function readValue(rest: readonly string[], i: number, verb: string, flag: string): { value: string; next: number } | ParsedBrainArgs {
@@ -448,12 +482,18 @@ function parseInitDoctor(first: 'init' | 'doctor', rest: readonly string[]): Par
   let json = false;
   let silent = false;
   let embeddings = false;
+  let rotate = false;
+  let providerReset = false;
+  let recoveryAdmin = false;
   let role = RUNTIME_ROLE;
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!;
     if (arg === '--json') json = true;
     else if (arg === '--silent') silent = true;
     else if (arg === '--embeddings' && first === 'init') embeddings = true;
+    else if (arg === '--rotate-runtime-credential' && first === 'init') rotate = true;
+    else if (arg === '--recovery-provider-reset' && first === 'init') providerReset = true;
+    else if (arg === '--recovery-admin' && first === 'init') recoveryAdmin = true;
     else if (arg === '--role') {
       const v = readValue(rest, i, first, '--role');
       if ('kind' in v) return v;
@@ -464,8 +504,26 @@ function parseInitDoctor(first: 'init' | 'doctor', rest: readonly string[]): Par
     } else if (arg.startsWith('-')) return err(`unknown flag for 'brain ${first}': ${arg}`);
     else return err(`'brain ${first}' takes no positional arguments`);
   }
-  if (first === 'init') return { kind: 'ok', subcommand: 'init', json, silent, embeddings, role };
-  return { kind: 'ok', subcommand: 'doctor', json, silent, role };
+  if (first === 'doctor') return { kind: 'ok', subcommand: 'doctor', json, silent, role };
+  if (providerReset && recoveryAdmin) {
+    return err(`'brain init': --recovery-provider-reset and --recovery-admin are mutually exclusive`);
+  }
+  if (!rotate && providerReset) {
+    return err(`'brain init': --recovery-provider-reset requires --rotate-runtime-credential`);
+  }
+  if (!rotate && recoveryAdmin) {
+    return err(`'brain init': --recovery-admin requires --rotate-runtime-credential`);
+  }
+  // The rotation flag makes init do ONLY the rotation, so an embeddings hint
+  // would be a lie rather than a harmless extra.
+  if (rotate && embeddings) {
+    return err(`'brain init': --rotate-runtime-credential cannot be combined with --embeddings`);
+  }
+  if (!rotate) return { kind: 'ok', subcommand: 'init', json, silent, embeddings, role };
+  const rotation: BrainRotationMode = providerReset
+    ? 'provider-reset-adopt'
+    : recoveryAdmin ? 'admin-alter' : 'runtime-self';
+  return { kind: 'ok', subcommand: 'init', json, silent, embeddings, role, rotation };
 }
 
 function parseSave(rest: readonly string[]): ParsedBrainArgs {
@@ -476,12 +534,15 @@ function parseSave(rest: readonly string[]): ParsedBrainArgs {
   let source: string | undefined;
   let actor: string | undefined;
   let confidence: number | undefined;
+  let sourceVersion: string | undefined;
   const fields: FactPair[] = [];
 
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!;
     if (arg === '--json') json = true;
-    else if (arg === '--kind') {
+    else if (arg === '--source-version') {
+      const v = readValue(rest, i, 'save', '--source-version'); if ('kind' in v) return v; sourceVersion = v.value; i = v.next;
+    } else if (arg === '--kind') {
       const v = readValue(rest, i, 'save', '--kind'); if ('kind' in v) return v; entKind = v.value; i = v.next;
     } else if (arg === '--slug') {
       const v = readValue(rest, i, 'save', '--slug'); if ('kind' in v) return v; slug = v.value; i = v.next;
@@ -513,7 +574,21 @@ function parseSave(rest: readonly string[]): ParsedBrainArgs {
 
   if (entKind === undefined) return err(`'brain save': --kind is required`);
   if (slug === undefined) return err(`'brain save': --slug is required`);
-  return { kind: 'ok', subcommand: 'save', json, entKind, slug, title, fields, source, confidence, actor };
+  const cited = requireSourceVersion('save', sourceVersion);
+  if (typeof cited !== 'string') return cited;
+  return {
+    kind: 'ok',
+    subcommand: 'save',
+    json,
+    entKind,
+    slug,
+    title,
+    fields,
+    source,
+    confidence,
+    actor,
+    sourceVersion: cited,
+  };
 }
 
 function parseEvent(rest: readonly string[]): ParsedBrainArgs {
@@ -521,12 +596,15 @@ function parseEvent(rest: readonly string[]): ParsedBrainArgs {
   let entKind: string | undefined;
   let slug: string | undefined;
   let actor: string | undefined;
+  let sourceVersion: string | undefined;
   let payload: unknown = null;
 
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!;
     if (arg === '--json') json = true;
-    else if (arg === '--kind') {
+    else if (arg === '--source-version') {
+      const v = readValue(rest, i, 'event', '--source-version'); if ('kind' in v) return v; sourceVersion = v.value; i = v.next;
+    } else if (arg === '--kind') {
       const v = readValue(rest, i, 'event', '--kind'); if ('kind' in v) return v; entKind = v.value; i = v.next;
     } else if (arg === '--slug') {
       const v = readValue(rest, i, 'event', '--slug'); if ('kind' in v) return v; slug = v.value; i = v.next;
@@ -541,7 +619,9 @@ function parseEvent(rest: readonly string[]): ParsedBrainArgs {
   }
 
   if (entKind === undefined) return err(`'brain event': --kind is required`);
-  return { kind: 'ok', subcommand: 'event', json, entKind, slug, payload, actor };
+  const cited = requireSourceVersion('event', sourceVersion);
+  if (typeof cited !== 'string') return cited;
+  return { kind: 'ok', subcommand: 'event', json, entKind, slug, payload, actor, sourceVersion: cited };
 }
 
 function parseLink(rest: readonly string[]): ParsedBrainArgs {
@@ -565,6 +645,10 @@ function parseLink(rest: readonly string[]): ParsedBrainArgs {
       const v = readValue(rest, i, 'link', '--props'); if ('kind' in v) return v;
       try { props = JSON.parse(v.value); } catch { return err(`'brain link': --props must be valid JSON`); }
       i = v.next;
+    } else if (arg === '--source-version') {
+      // brain.edges carries no citation column; #397 owns that migration, so the
+      // flag is refused rather than silently ignored.
+      return err(`'brain link': --source-version is not accepted yet; edge citation ships in #397`);
     } else if (arg.startsWith('-')) return err(`unknown flag for 'brain link': ${arg}`);
     else positionals.push(arg);
   }
@@ -586,19 +670,33 @@ function parseLink(rest: readonly string[]): ParsedBrainArgs {
   };
 }
 
+// `merge` is the one verb whose positionals are caller-supplied entity slugs, and
+// `brain.entities.slug` is free `text` — a slug may legally begin with '-'. Every
+// other slug reaches the CLI as a flag VALUE (`--slug`), which readValue guards,
+// but here it is a bare positional that `arg.startsWith('-')` would read as an
+// unknown flag. So merge honours the POSIX `--` end-of-flags separator: after it,
+// every remaining token is a positional whatever it looks like. `duplicateMergeHint`
+// emits it, which is what makes that copy-paste remediation correct for the slugs
+// it is handed rather than only for the well-behaved ones.
 function parseMerge(rest: readonly string[]): ParsedBrainArgs {
   let json = false;
   let entKind: string | undefined;
   let actor: string | undefined;
+  let sourceVersion: string | undefined;
+  let endOfFlags = false;
   const positionals: string[] = [];
 
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!;
-    if (arg === '--json') json = true;
+    if (endOfFlags) positionals.push(arg);
+    else if (arg === '--') endOfFlags = true;
+    else if (arg === '--json') json = true;
     else if (arg === '--kind') {
       const v = readValue(rest, i, 'merge', '--kind'); if ('kind' in v) return v; entKind = v.value; i = v.next;
     } else if (arg === '--actor') {
       const v = readValue(rest, i, 'merge', '--actor'); if ('kind' in v) return v; actor = v.value; i = v.next;
+    } else if (arg === '--source-version') {
+      const v = readValue(rest, i, 'merge', '--source-version'); if ('kind' in v) return v; sourceVersion = v.value; i = v.next;
     } else if (arg.startsWith('-')) return err(`unknown flag for 'brain merge': ${arg}`);
     else positionals.push(arg);
   }
@@ -606,6 +704,8 @@ function parseMerge(rest: readonly string[]): ParsedBrainArgs {
   if (positionals.length !== 2) {
     return err(`'brain merge' takes 2 positional args: <from-slug> <into-slug>`);
   }
+  const cited = requireSourceVersion('merge', sourceVersion);
+  if (typeof cited !== 'string') return cited;
   return {
     kind: 'ok',
     subcommand: 'merge',
@@ -614,6 +714,7 @@ function parseMerge(rest: readonly string[]): ParsedBrainArgs {
     intoSlug: positionals[1]!,
     entKind,
     actor,
+    sourceVersion: cited,
   };
 }
 

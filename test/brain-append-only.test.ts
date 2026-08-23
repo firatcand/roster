@@ -5,10 +5,11 @@ import { createBrainPool, withBrainClient } from '../src/lib/brain/connect.ts';
 import { runMigrations } from '../src/lib/brain/migrate.ts';
 import { ensureRuntimeRole } from '../src/lib/brain/roles.ts';
 import { HAS_DB, createFreshDb, runtimeClient, type FreshDb } from './brain-helpers.ts';
+import { mintStructuredRecordVersion } from './support/structured-record-fixture.ts';
 
 const opts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set' };
 
-type Setup = { fresh: FreshDb; password: string; teardown: () => Promise<void> };
+type Setup = { fresh: FreshDb; password: string; cite: string; teardown: () => Promise<void> };
 
 async function provision(): Promise<Setup> {
   const fresh = await createFreshDb();
@@ -17,9 +18,11 @@ async function provision(): Promise<Setup> {
     await runMigrations(pool);
     const role = await withBrainClient(pool, (c) => ensureRuntimeRole(c, fresh.role));
     assert.ok(role.password, 'role should be created with a password');
+    const cite = await mintStructuredRecordVersion(fresh.url);
     return {
       fresh,
       password: role.password!,
+      cite,
       teardown: async () => {
         await fresh.drop();
       },
@@ -33,10 +36,13 @@ async function provision(): Promise<Setup> {
 }
 
 test('runtime role rejected on UPDATE / DELETE / TRUNCATE / DROP (case 1)', opts, async () => {
-  const { fresh, password, teardown } = await provision();
+  const { fresh, password, cite, teardown } = await provision();
   const admin = new pg.Client({ connectionString: fresh.url });
   await admin.connect();
-  await admin.query(`INSERT INTO brain.entities (kind, slug, title) VALUES ('person', 'a', 't')`);
+  await admin.query(
+    `INSERT INTO brain.entities (kind, slug, title, source_version_id) VALUES ('person', 'a', 't', $1)`,
+    [cite],
+  );
   await admin.end();
 
   const rt = await runtimeClient(fresh.url, password, fresh.role);
@@ -62,37 +68,72 @@ test('runtime cannot CREATE TABLE brain.evil (case 2)', opts, async () => {
   }
 });
 
+// #383 PR B re-classes this case. The UNIQUE(kind, slug) constraint is a TABLE
+// property, so it is exercised on the admin path with citations (the broker's
+// ON CONFLICT DO NOTHING + re-SELECT would never raise). The runtime half is now
+// strictly stronger than the old duplicate-key proof: a raw runtime INSERT into
+// brain.entities is refused on PRIVILEGE, before any trigger fires.
 test('UNIQUE(kind, slug) rejects duplicate entity insert (case 5)', opts, async () => {
-  const { fresh, password, teardown } = await provision();
+  const { fresh, password, cite, teardown } = await provision();
+  const admin = new pg.Client({ connectionString: fresh.url });
+  await admin.connect();
   const rt = await runtimeClient(fresh.url, password, fresh.role);
   try {
-    await rt.query(`INSERT INTO brain.entities (kind, slug, title) VALUES ('person', 'dup', 'one')`);
+    await admin.query(
+      `INSERT INTO brain.entities (kind, slug, title, source_version_id) VALUES ('person', 'dup', 'one', $1)`,
+      [cite],
+    );
     await assert.rejects(
-      rt.query(`INSERT INTO brain.entities (kind, slug, title) VALUES ('person', 'dup', 'two')`),
+      admin.query(
+        `INSERT INTO brain.entities (kind, slug, title, source_version_id) VALUES ('person', 'dup', 'two', $1)`,
+        [cite],
+      ),
       /duplicate key|unique/i,
     );
+    await assert.rejects(
+      rt.query(`INSERT INTO brain.entities (kind, slug, title) VALUES ('person', 'raw', 'nope')`),
+      /permission denied/i,
+    );
   } finally {
+    await admin.end();
     await rt.end();
     await teardown();
   }
 });
 
+// #383 PR B re-classes this case too. `id GENERATED ALWAYS` is a table property
+// and is proven on the admin path; the runtime half becomes the stronger claim
+// that a raw runtime INSERT of ANY column shape is refused on privilege, so no
+// spoofed column can even reach the citation trigger.
 test('runtime cannot spoof id / recorded_at (case 6)', opts, async () => {
-  const { fresh, password, teardown } = await provision();
+  const { fresh, password, cite, teardown } = await provision();
+  const admin = new pg.Client({ connectionString: fresh.url });
+  await admin.connect();
   const rt = await runtimeClient(fresh.url, password, fresh.role);
   try {
     await assert.rejects(
-      rt.query(`INSERT INTO brain.entities (id, kind, slug) VALUES (999, 'person', 'spoof')`),
-      /permission denied|cannot insert|GENERATED ALWAYS/i,
+      admin.query(
+        `INSERT INTO brain.entities (id, kind, slug, source_version_id) VALUES (999, 'person', 'spoof', $1)`,
+        [cite],
+      ),
+      /cannot insert|GENERATED ALWAYS/i,
     );
-    await assert.rejects(
-      rt.query(`INSERT INTO brain.entities (recorded_at, kind, slug) VALUES (now(), 'person', 'spoof2')`),
-      /permission denied/i,
+    for (const shape of [
+      `INSERT INTO brain.entities (id, kind, slug) VALUES (999, 'person', 'spoof')`,
+      `INSERT INTO brain.entities (recorded_at, kind, slug) VALUES (now(), 'person', 'spoof2')`,
+      `INSERT INTO brain.entities (kind, slug) VALUES ('person', 'clean')`,
+    ]) {
+      await assert.rejects(rt.query(shape), /permission denied|cannot insert|GENERATED ALWAYS/i, shape);
+    }
+    const ok = await admin.query(
+      `INSERT INTO brain.entities (kind, slug, source_version_id) VALUES ('person', 'clean', $1)
+         RETURNING id, recorded_at`,
+      [cite],
     );
-    const ok = await rt.query(`INSERT INTO brain.entities (kind, slug) VALUES ('person', 'clean') RETURNING id, recorded_at`);
     assert.ok(ok.rows[0]!.id);
     assert.ok(ok.rows[0]!.recorded_at);
   } finally {
+    await admin.end();
     await rt.end();
     await teardown();
   }
@@ -177,14 +218,24 @@ test('runtime cannot mutate the protected workspace identity (workspace_identity
   }
 });
 
-test('runtime can INSERT + SELECT facts and read current_facts view', opts, async () => {
-  const { fresh, password, teardown } = await provision();
+// #383 PR B: the runtime role writes facts THROUGH brain.save_entity_cited and
+// still reads brain.current_facts. Two broker calls carrying the same field key
+// preserve the original latest-value-wins assertion.
+test('runtime writes facts through the cited broker and reads current_facts', opts, async () => {
+  const { fresh, password, cite, teardown } = await provision();
   const rt = await runtimeClient(fresh.url, password, fresh.role);
   try {
-    const e = await rt.query(`INSERT INTO brain.entities (kind, slug) VALUES ('person', 'v') RETURNING id`);
-    const eid = e.rows[0]!.id;
-    await rt.query(`INSERT INTO brain.facts (entity_id, key, value) VALUES ($1, 'role', '"a"'::jsonb)`, [eid]);
-    await rt.query(`INSERT INTO brain.facts (entity_id, key, value) VALUES ($1, 'role', '"b"'::jsonb)`, [eid]);
+    const first = await rt.query<{ entity_id: string }>(
+      `SELECT entity_id FROM brain.save_entity_cited('person', 'v', NULL,
+         '[{"key":"role","value":"a"}]'::jsonb, NULL, NULL, NULL, $1)`,
+      [cite],
+    );
+    const eid = first.rows[0]!.entity_id;
+    await rt.query(
+      `SELECT entity_id FROM brain.save_entity_cited('person', 'v', NULL,
+         '[{"key":"role","value":"b"}]'::jsonb, NULL, NULL, NULL, $1)`,
+      [cite],
+    );
     const cur = await rt.query(`SELECT value FROM brain.current_facts WHERE entity_id = $1 AND key = 'role'`, [eid]);
     assert.equal(cur.rows[0]!.value, 'b');
   } finally {

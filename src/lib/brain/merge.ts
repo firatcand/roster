@@ -1,10 +1,12 @@
 import type pg from 'pg';
+import { mapCitationFailure } from './save.ts';
 
 export type MergeInput = {
   fromSlug: string;
   intoSlug: string;
   kind?: string;
   actor?: string;
+  sourceVersionId: string;
 };
 
 export type MergeResult = {
@@ -35,11 +37,13 @@ async function resolveBySlug(
   return r.rows[0]!;
 }
 
-// The advisory lock, cycle guard, append-only merge/alias inserts, and the
-// canonical-cache refresh all live in the admin-owned SECURITY DEFINER function
-// brain.merge_entities (migration 008), so a merge cannot be bypassed by a raw
-// entity_merges INSERT (the runtime role no longer holds that grant). This
-// wrapper only resolves slugs and shapes the result / cycle message.
+// The citation guard, advisory lock, cycle guard, append-only merge/alias
+// inserts, and the canonical-cache refresh all live in the admin-owned SECURITY
+// DEFINER function brain.merge_entities_cited (the runtime-operations migration,
+// which drops the
+// uncited 3-arg broker), so a merge cannot be bypassed by a raw entity_merges
+// INSERT (the runtime role no longer holds that grant). This wrapper only
+// resolves slugs and shapes the result / cycle message.
 export async function mergeEntities(
   client: pg.PoolClient | pg.Client,
   input: MergeInput,
@@ -54,14 +58,14 @@ export async function mergeEntities(
   let r;
   try {
     r = await client.query<{ merge_id: string; aliases_added: number; canonical_id: string }>(
-      `SELECT merge_id, aliases_added, canonical_id FROM brain.merge_entities($1, $2, $3)`,
-      [from.id, into.id, input.actor ?? null],
+      `SELECT merge_id, aliases_added, canonical_id FROM brain.merge_entities_cited($1, $2, $3, $4)`,
+      [from.id, into.id, input.actor ?? null, input.sourceVersionId],
     );
   } catch (err) {
     if (err instanceof Error && /would create a cycle/.test(err.message)) {
       throw new Error(`merge '${input.fromSlug}' -> '${input.intoSlug}' would create a cycle`);
     }
-    throw err;
+    throw mapCitationFailure(err);
   }
 
   const row = r.rows[0]!;

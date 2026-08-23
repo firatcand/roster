@@ -125,7 +125,7 @@ test('checkFileDrift: an etag mismatch (out-of-band edit) fails', opts, async ()
   }
 });
 
-test('checkFileDrift: a prefix change orphans the old object even though the address is re-put', opts, async () => {
+test('checkFileDrift: a prefix change retains the old object even though the address is re-put', opts, async () => {
   const { fresh, password, teardown } = await provision(true);
   const rt = await runtimeClient(fresh.url, password, fresh.role);
   const store = new MemoryFileStore();
@@ -133,14 +133,18 @@ test('checkFileDrift: a prefix change orphans the old object even though the add
   try {
     // Put at prefix ws/, then re-put the SAME address at prefix ws2/ (same
     // bucket) — the config-change guard tombstones the old ws/ URI and leaves its
-    // object behind. The address' latest event is now a 'put' at ws2/.
+    // object behind. The address' latest event is now a 'put' at ws2/. Since #383
+    // PR B a retained tombstoned object is the CORRECT state, not drift; deleting
+    // it is what would be flagged.
     const v1 = await putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'moved', file });
     await putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws2/' }, { kind: 'concept', slug: 'moved', file });
 
-    assert.ok(await store.head(v1.s3Key), 'the old-prefix object is still in S3 (orphan)');
+    assert.ok(await store.head(v1.s3Key), 'the old-prefix object is retained');
+    assert.equal((await driftCheck(fresh, store)).ok, true, 'a retained tombstoned object is not drift');
 
+    await store.del(v1.s3Key);
     const res = await driftCheck(fresh, store);
-    assert.equal(res.ok, false, 'the orphaned old-prefix object is flagged');
+    assert.equal(res.ok, false, 'losing the tombstoned bytes out of band IS drift');
     assert.match(res.detail, new RegExp(v1.s3Key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   } finally {
     await rt.end();
@@ -149,23 +153,27 @@ test('checkFileDrift: a prefix change orphans the old object even though the add
   }
 });
 
-test('checkFileDrift: an object left behind after rm (orphan) fails', opts, async () => {
+test('checkFileDrift: a tombstoned object must still be present; a deleted one fails', opts, async () => {
   const { fresh, password, teardown } = await provision(true);
   const rt = await runtimeClient(fresh.url, password, fresh.role);
   const store = new MemoryFileStore();
   const file = tmpFile('post.md', '# rm\nbody\n');
   try {
     const put = await putFile(rt, store, { bucket: 'test-brain-files', prefix: 'ws/' }, { kind: 'concept', slug: 'orphan', file });
-    // Tombstone in the ledger directly, but leave the S3 object in place (a
-    // failed delete). Doctor must flag the orphan.
+    // Tombstone in the ledger directly. Since #383 PR B the object bytes stay,
+    // so this is the healthy state.
     await rt.query(
       `INSERT INTO brain.files (kind, slug, filename, op, source_path, bucket, s3_key)
        VALUES ('concept','orphan','post.md','rm',$1,'test-brain-files',$2)`,
       [put.sourcePath, put.s3Key],
     );
+    assert.equal((await driftCheck(fresh, store)).ok, true, 'retained tombstoned bytes reconcile');
+
+    // An out-of-band delete of those bytes loses lineage #384's backfill needs.
+    await store.del(put.s3Key);
     const res = await driftCheck(fresh, store);
     assert.equal(res.ok, false);
-    assert.match(res.detail, /orphan/i);
+    assert.match(res.detail, /tombstoned bytes missing/i);
   } finally {
     await rt.end();
     rmSync(file, { force: true });

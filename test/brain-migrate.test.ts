@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBrainPool } from '../src/lib/brain/connect.ts';
-import { loadMigrations, pendingMigrations, runMigrations } from '../src/lib/brain/migrate.ts';
+import { loadMigrations, pendingMigrations, runMigrations, schemaDir } from '../src/lib/brain/migrate.ts';
 import { HAS_DB, createFreshDb } from './brain-helpers.ts';
 
 const opts = { skip: HAS_DB ? false : 'ROSTER_BRAIN_ADMIN_URL not set' };
@@ -224,4 +224,24 @@ CREATE TABLE IF NOT EXISTS brain_meta.schema_migrations (filename text PRIMARY K
     rmSync(dir, { recursive: true, force: true });
     await fresh.drop();
   }
+});
+
+// #383 §3.1 (T11): validateRecordedMigrations requires the applied ledger to be
+// an exact ordered PREFIX of the numerically sorted on-disk set, so a merge that
+// creates a gap — landing N+1 while N is still on another branch — is a latent
+// corruption for every Brain that applies the higher number first. The shipped
+// schema directory must therefore always be the contiguous sequence 1..N. This
+// guard fails in CI on any branch, which is what makes the pre-merge renumber
+// step enforceable across every concurrent migration ticket; loadMigrations
+// itself refuses a DUPLICATE prefix, so the two failure modes are covered
+// between them. Deliberately derived from disk: hard-coding a number here would
+// go stale the first time a sibling migration merges first.
+test('the shipped Brain schema directory has no migration-number gaps', () => {
+  const prefixes = loadMigrations(schemaDir()).map((file) => Number(file.filename.slice(0, 3)));
+  assert.ok(prefixes.length > 0, 'the shipped schema directory must not be empty');
+  assert.deepEqual(
+    prefixes,
+    Array.from({ length: prefixes.length }, (_, index) => index + 1),
+    'migration prefixes must be the contiguous sequence 1..N with no gaps and no reordering',
+  );
 });
