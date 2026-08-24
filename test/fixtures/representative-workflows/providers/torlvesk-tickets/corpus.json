@@ -1,0 +1,40 @@
+{
+  "comment": "Synthetic vendor ticket archive for the fictional torlvesk:tickets surface. Vendor identities are DESCRIPTIVE ROLE STRINGS (analytics-data-vendor), never invented proper names; owner references are role strings, never personal names (see test/fixtures/context-gold/README.md, Invented-name audit). resolved_at values are fictional corpus dates, not evidence timestamps.",
+  "tickets": [
+    {
+      "ticket_id": "tk-2205",
+      "failure_signature": "empty nightly export after upstream format change",
+      "accepted_fix": "Pin the export schema version and replay the failed night once the vendor confirms the restored format; verification owned by the support rotation lead.",
+      "vendor_role": "analytics-data-vendor",
+      "resolved_at": "2026-03-18"
+    },
+    {
+      "ticket_id": "tk-2417",
+      "failure_signature": "nightly export delivery empty when format flag flips",
+      "accepted_fix": "Request the format flag rollback and backfill the missing nights from the vendor archive before closing.",
+      "vendor_role": "analytics-data-vendor",
+      "resolved_at": "2026-05-02"
+    },
+    {
+      "ticket_id": "tk-1980",
+      "failure_signature": "delayed weekly invoice statement",
+      "accepted_fix": "Re-send the statement request through the billing queue and note the delay against the response window.",
+      "vendor_role": "analytics-data-vendor",
+      "resolved_at": "2026-01-27"
+    },
+    {
+      "ticket_id": "tk-2101",
+      "failure_signature": "empty nightly export after format change",
+      "accepted_fix": "Restore the crash feed from the prior format and re-run the import for the affected nights.",
+      "vendor_role": "crash-reporting-vendor",
+      "resolved_at": "2026-02-14"
+    },
+    {
+      "ticket_id": "tk-2288",
+      "failure_signature": "checksum mismatch on weekly delivery",
+      "accepted_fix": "Request a fresh delivery with the corrected checksum manifest and verify before ingest.",
+      "vendor_role": "analytics-data-vendor",
+      "resolved_at": "2026-04-09"
+    }
+  ]
+}

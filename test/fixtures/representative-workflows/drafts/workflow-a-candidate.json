@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "comment": "AUTHORED candidate content only. Everything ordinal- or fingerprint-shaped (readiness_key, policy version/fingerprint, watermark/frontier ordinals, consumed counts, citations) is derived at runtime by the harness's buildCandidateDraft from `dream status --json` and the last recorded feedback, never checked in.",
+  "lessonScopeKey": "plan:gtm/social-manager#opportunity-discovery",
+  "lessonId": "prefer-attributable-operational-complaints",
+  "lessonPurpose": "Qualify reply opportunities by attribution before drafting the shortlist.",
+  "lessonBody": "Prefer opportunities where an attributable practitioner account (role-attributed) describes a concrete operational failure they own; reject aggregator posts without attribution, and record the failing qualification test for every rejection.",
+  "expectedEffect": "Discovery shortlists carry only attributable opportunities, each rejection naming its failed qualification test."
+}

@@ -1,0 +1,705 @@
+{
+ "schema_version": 1,
+ "workflow": "a",
+ "scenarios": {
+  "standard": {
+   "schema_version": 1,
+   "workflow": "a",
+   "scenario": "standard",
+   "envelope": "claude",
+   "command_sequence": [
+    {
+     "turn": "task",
+     "category": "discover"
+    },
+    {
+     "turn": "task",
+     "category": "context"
+    },
+    {
+     "turn": "task",
+     "category": "provider"
+    },
+    {
+     "turn": "task",
+     "category": "record-run"
+    },
+    {
+     "turn": "task",
+     "category": "record-run-replay"
+    },
+    {
+     "turn": "task",
+     "category": "record-run-conflict"
+    },
+    {
+     "turn": "task",
+     "category": "record-run-replay"
+    },
+    {
+     "turn": "task",
+     "category": "record-artifact"
+    },
+    {
+     "turn": "task",
+     "category": "record-feedback"
+    },
+    {
+     "turn": "task",
+     "category": "dream-status"
+    },
+    {
+     "turn": "task",
+     "category": "candidates-create"
+    },
+    {
+     "turn": "approve",
+     "category": "dream-status"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-list-key"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-list-candidate"
+    },
+    {
+     "turn": "approve",
+     "category": "record-decision"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-promote"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-promote-replay"
+    },
+    {
+     "turn": "approve",
+     "category": "brain-doctor"
+    },
+    {
+     "turn": "approve",
+     "category": "dream-status"
+    },
+    {
+     "turn": "approve",
+     "category": "context-post"
+    }
+   ],
+   "terminal_phases": {
+    "task": "awaiting_human",
+    "approve": "promoted"
+   },
+   "provider_log": [
+    {
+     "provider": "sorquith-search",
+     "shape": "stdio-json-rpc",
+     "input": {
+      "method": "search",
+      "params": {
+       "lookback_hours": 24,
+       "query": "unreliable AI-assisted editorial operations practitioner conversations",
+       "require_canonical_url": true
+      }
+     },
+     "result_count": 4
+    }
+   ],
+   "bundle": {
+    "pre_promotion": {
+     "fragment_ids": {
+      "agent": [
+       "function:gtm",
+       "agent:gtm/social-manager"
+      ],
+      "plans": [
+       "plan:gtm/social-manager#opportunity-discovery",
+       "plan:gtm/social-manager#scan-linkedin",
+       "plan:gtm/social-manager#scan-web"
+      ],
+      "guidelines": [
+       "guideline:gtm/guidelines/brand-voice",
+       "guideline:gtm/social-manager/guidelines/discovery-policy"
+      ],
+      "lessons": [
+       "lesson:gtm/social-manager/playbook/closure-prior",
+       "lesson:gtm/social-manager/playbook/nested-prior",
+       "lesson:gtm/social-manager/playbook/duplicate-brief",
+       "lesson:gtm/social-manager/playbook/general-prior"
+      ],
+      "brain_evidence": [
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:f8eb3f4b78081a4e99e65b8ff4e7c4ec58c32cf3d1bbab289db6280222c557a0"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:22ad9c4dc2b7e68de03372c4c645df5fe64ae91fe0e196ded78529084c45f9c1"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:734894bbd6fe6d9609f10bbffd5c518f10eb27e9f6524f7abb029bbf78e993c2"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:ebed37d143c3522833fff44e1b09e47a4daef7cc2ea08ba596cc60e4bcd1559c"
+       }
+      ],
+      "tool_uses": [
+       {
+        "prefix": "tool-use:channel-drafts",
+        "sha256": "sha256:f004f89fe0bf3c855d450999c18fe39da78f7206554def8c7707047791f5b400"
+       },
+       {
+        "prefix": "tool-use:signal-scan",
+        "sha256": "sha256:29968bf2eb7cc46b30766dcdffa7a50281a6081f90b97c068e0bcb82b529d9d8"
+       }
+      ],
+      "skill_refs": [
+       "skill-ref:sorquith:search",
+       "skill-ref:spilloak:queue"
+      ]
+     },
+     "evidence_citations": {
+      "wf-a-strong-example-1": "sha256:faecc63924e7c0d6f015b0d6d7b11276f656df137b02166500a8cdb314cf2aad",
+      "wf-a-strong-example-2": "sha256:a331e1f5533645d1aa28902c42964c115188e4d26de6356d030bc20a3bb4719b",
+      "wf-a-positioning": "sha256:ccaacc66b1c5c392a34906b0b1438fa349a4043bff9df4c584edc342aeac1a01",
+      "wf-a-superseded": "sha256:0835f4bc920deee63b76b427ae339be03d0b7dd91761063d5879c2be8f5518d4"
+     },
+     "filtered_echo": {
+      "superseded": 1,
+      "privacy-incompatible": 1
+     },
+     "diagnostics": [
+      "CONTEXT_EVIDENCE_FILTERED",
+      "CONTEXT_LESSON_EXCLUDED"
+     ],
+     "evidence_prefiltered": 2,
+     "required_selectors_unmatched": 0
+    },
+    "post_promotion": {
+     "fragment_ids": {
+      "agent": [
+       "function:gtm",
+       "agent:gtm/social-manager"
+      ],
+      "plans": [
+       "plan:gtm/social-manager#opportunity-discovery",
+       "plan:gtm/social-manager#scan-linkedin",
+       "plan:gtm/social-manager#scan-web"
+      ],
+      "guidelines": [
+       "guideline:gtm/guidelines/brand-voice",
+       "guideline:gtm/social-manager/guidelines/discovery-policy"
+      ],
+      "lessons": [
+       "lesson:gtm/social-manager/playbook/prefer-attributable-operational-complaints",
+       "lesson:gtm/social-manager/playbook/closure-prior",
+       "lesson:gtm/social-manager/playbook/nested-prior",
+       "lesson:gtm/social-manager/playbook/duplicate-brief",
+       "lesson:gtm/social-manager/playbook/general-prior"
+      ],
+      "brain_evidence": [
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:f8eb3f4b78081a4e99e65b8ff4e7c4ec58c32cf3d1bbab289db6280222c557a0"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:22ad9c4dc2b7e68de03372c4c645df5fe64ae91fe0e196ded78529084c45f9c1"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:734894bbd6fe6d9609f10bbffd5c518f10eb27e9f6524f7abb029bbf78e993c2"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:ebed37d143c3522833fff44e1b09e47a4daef7cc2ea08ba596cc60e4bcd1559c"
+       }
+      ],
+      "tool_uses": [
+       {
+        "prefix": "tool-use:channel-drafts",
+        "sha256": "sha256:f004f89fe0bf3c855d450999c18fe39da78f7206554def8c7707047791f5b400"
+       },
+       {
+        "prefix": "tool-use:signal-scan",
+        "sha256": "sha256:29968bf2eb7cc46b30766dcdffa7a50281a6081f90b97c068e0bcb82b529d9d8"
+       }
+      ],
+      "skill_refs": [
+       "skill-ref:sorquith:search",
+       "skill-ref:spilloak:queue"
+      ]
+     },
+     "diagnostics": [
+      "CONTEXT_EVIDENCE_FILTERED",
+      "CONTEXT_LESSON_EXCLUDED"
+     ]
+    },
+    "delta": {
+     "addedLessonFragmentIds": [
+      "lesson:gtm/social-manager/playbook/prefer-attributable-operational-complaints"
+     ],
+     "removedLessonFragmentIds": [],
+     "preservedLessonsContentIdentical": true,
+     "changedAgentFragment": true,
+     "functionFragmentUnchanged": true,
+     "provenanceAdded": [
+      "lesson:gtm/social-manager/playbook/prefer-attributable-operational-complaints"
+     ],
+     "provenanceChanged": [
+      "agent:gtm/social-manager"
+     ],
+     "provenanceRemoved": [],
+     "otherSections": {
+      "plans": true,
+      "guidelines": true,
+      "brain_evidence": true,
+      "tool_uses": true,
+      "skill_refs": true
+     },
+     "otherSectionsIdentical": true,
+     "budgetChangedFields": [
+      "mandatory_bytes",
+      "mandatory_tokens",
+      "optional_bytes",
+      "optional_tokens",
+      "remaining_tokens",
+      "total_bytes",
+      "total_tokens"
+     ],
+     "budgetGrewMonotonically": true,
+     "agentHashFieldsChanged": [
+      "source_content_hash",
+      "fragment_hash",
+      "content_bytes",
+      "content_tokens"
+     ]
+    }
+   },
+   "evidence": {
+    "run": {
+     "id": "wf-a-run-001",
+     "first": "created",
+     "replay": "existing",
+     "conflictCode": "BRAIN_EVIDENCE_IDEMPOTENCY_CONFLICT",
+     "postConflictReplay": "existing"
+    },
+    "artifact": {
+     "id": "wf-a-artifact-shortlist",
+     "status": "created",
+     "sha256": "1ee4d32299868f5c1e0e47541d9cb75d33173411de2f43028221af91f8c99807",
+     "byte_length": 1382
+    },
+    "feedback": {
+     "id": "wf-a-feedback-001",
+     "status": "created",
+     "signal": "positive"
+    },
+    "decision": {
+     "id": "wf-a-decision-approve",
+     "status": "created"
+    }
+   },
+   "dream": {
+    "readiness_key": "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+    "status_after_record": "due",
+    "snapshot": {
+     "scope_key": "workspace",
+     "policy_version": "roster.dream.default.v1",
+     "policy_fingerprint": "sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524",
+     "watermark_ordinal": 0,
+     "frontier_ordinal": 6,
+     "consumed_completed_runs": 5,
+     "consumed_feedback_records": 1
+    },
+    "create_status": "created",
+    "candidate_id": "sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8",
+    "action": {
+     "target": "dream-candidate:e74d-b4eb-7c25-d2c6-9256-7218-ba7b-24af-88ae-3a99-1b07-5cfe-5592-dcc3-ecb1-26c8-",
+     "effect": "dream-candidate-promote",
+     "scope": "plan:gtm/social-manager#opportunity-discovery",
+     "action_digest": "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931"
+    },
+    "promote_status": "created",
+    "promote_path": "functions/gtm/agents/social-manager/playbook/prefer-attributable-operational-complaints.md",
+    "promote_replay_status": "existing",
+    "final_status": "not_due",
+    "final_watermark": {
+     "state": "advanced",
+     "ordinal": 6,
+     "advanced_at": "TEMPORAL_1"
+    }
+   },
+   "lesson": {
+    "relative_path": "functions/gtm/agents/social-manager/playbook/prefer-attributable-operational-complaints.md",
+    "body_sha256": "4fd5fa36f2fb3a7e9cf9fc5378c6ab99526c29a09ce12410feec98a13664637d",
+    "registered_lessons": [
+     "closure-prior",
+     "competitor-prior",
+     "duplicate-brief",
+     "duplicate-verbose",
+     "general-prior",
+     "nested-prior",
+     "prefer-attributable-operational-complaints",
+     "recap-prior",
+     "sibling-prior"
+    ],
+    "doctor_ok": true,
+    "lesson_drift_ok": true
+   }
+  },
+  "recovery": {
+   "schema_version": 1,
+   "workflow": "a",
+   "scenario": "recovery",
+   "envelope": "codex",
+   "command_sequence": [
+    {
+     "turn": "record-only",
+     "category": "discover"
+    },
+    {
+     "turn": "record-only",
+     "category": "context"
+    },
+    {
+     "turn": "record-only",
+     "category": "provider"
+    },
+    {
+     "turn": "record-only",
+     "category": "record-run"
+    },
+    {
+     "turn": "record-only",
+     "category": "record-artifact"
+    },
+    {
+     "turn": "record-only",
+     "category": "record-feedback"
+    },
+    {
+     "turn": "recover",
+     "category": "dream-status"
+    },
+    {
+     "turn": "recover",
+     "category": "candidates-list-key"
+    },
+    {
+     "turn": "recover",
+     "category": "candidates-create"
+    },
+    {
+     "turn": "recover",
+     "category": "candidates-create-replay"
+    },
+    {
+     "turn": "approve",
+     "category": "dream-status"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-list-key"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-list-candidate"
+    },
+    {
+     "turn": "approve",
+     "category": "record-decision"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-promote"
+    },
+    {
+     "turn": "approve",
+     "category": "candidates-promote-replay"
+    },
+    {
+     "turn": "approve",
+     "category": "brain-doctor"
+    },
+    {
+     "turn": "approve",
+     "category": "dream-status"
+    },
+    {
+     "turn": "approve",
+     "category": "context-post"
+    }
+   ],
+   "terminal_phases": {
+    "record-only": "recorded",
+    "recover": "awaiting_human",
+    "approve": "promoted"
+   },
+   "provider_log": [
+    {
+     "provider": "sorquith-search",
+     "shape": "stdio-json-rpc",
+     "input": {
+      "method": "search",
+      "params": {
+       "lookback_hours": 24,
+       "query": "unreliable AI-assisted editorial operations practitioner conversations",
+       "require_canonical_url": true
+      }
+     },
+     "result_count": 4
+    }
+   ],
+   "bundle": {
+    "pre_promotion": {
+     "fragment_ids": {
+      "agent": [
+       "function:gtm",
+       "agent:gtm/social-manager"
+      ],
+      "plans": [
+       "plan:gtm/social-manager#opportunity-discovery",
+       "plan:gtm/social-manager#scan-linkedin",
+       "plan:gtm/social-manager#scan-web"
+      ],
+      "guidelines": [
+       "guideline:gtm/guidelines/brand-voice",
+       "guideline:gtm/social-manager/guidelines/discovery-policy"
+      ],
+      "lessons": [
+       "lesson:gtm/social-manager/playbook/closure-prior",
+       "lesson:gtm/social-manager/playbook/nested-prior",
+       "lesson:gtm/social-manager/playbook/duplicate-brief",
+       "lesson:gtm/social-manager/playbook/general-prior"
+      ],
+      "brain_evidence": [
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:f8eb3f4b78081a4e99e65b8ff4e7c4ec58c32cf3d1bbab289db6280222c557a0"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:22ad9c4dc2b7e68de03372c4c645df5fe64ae91fe0e196ded78529084c45f9c1"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:734894bbd6fe6d9609f10bbffd5c518f10eb27e9f6524f7abb029bbf78e993c2"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:ebed37d143c3522833fff44e1b09e47a4daef7cc2ea08ba596cc60e4bcd1559c"
+       }
+      ],
+      "tool_uses": [
+       {
+        "prefix": "tool-use:channel-drafts",
+        "sha256": "sha256:f004f89fe0bf3c855d450999c18fe39da78f7206554def8c7707047791f5b400"
+       },
+       {
+        "prefix": "tool-use:signal-scan",
+        "sha256": "sha256:29968bf2eb7cc46b30766dcdffa7a50281a6081f90b97c068e0bcb82b529d9d8"
+       }
+      ],
+      "skill_refs": [
+       "skill-ref:sorquith:search",
+       "skill-ref:spilloak:queue"
+      ]
+     },
+     "evidence_citations": {
+      "wf-a-strong-example-1": "sha256:faecc63924e7c0d6f015b0d6d7b11276f656df137b02166500a8cdb314cf2aad",
+      "wf-a-strong-example-2": "sha256:a331e1f5533645d1aa28902c42964c115188e4d26de6356d030bc20a3bb4719b",
+      "wf-a-positioning": "sha256:ccaacc66b1c5c392a34906b0b1438fa349a4043bff9df4c584edc342aeac1a01",
+      "wf-a-superseded": "sha256:0835f4bc920deee63b76b427ae339be03d0b7dd91761063d5879c2be8f5518d4"
+     },
+     "filtered_echo": {
+      "superseded": 1,
+      "privacy-incompatible": 1
+     },
+     "diagnostics": [
+      "CONTEXT_EVIDENCE_FILTERED",
+      "CONTEXT_LESSON_EXCLUDED"
+     ],
+     "evidence_prefiltered": 2,
+     "required_selectors_unmatched": 0
+    },
+    "post_promotion": {
+     "fragment_ids": {
+      "agent": [
+       "function:gtm",
+       "agent:gtm/social-manager"
+      ],
+      "plans": [
+       "plan:gtm/social-manager#opportunity-discovery",
+       "plan:gtm/social-manager#scan-linkedin",
+       "plan:gtm/social-manager#scan-web"
+      ],
+      "guidelines": [
+       "guideline:gtm/guidelines/brand-voice",
+       "guideline:gtm/social-manager/guidelines/discovery-policy"
+      ],
+      "lessons": [
+       "lesson:gtm/social-manager/playbook/prefer-attributable-operational-complaints",
+       "lesson:gtm/social-manager/playbook/closure-prior",
+       "lesson:gtm/social-manager/playbook/nested-prior",
+       "lesson:gtm/social-manager/playbook/duplicate-brief",
+       "lesson:gtm/social-manager/playbook/general-prior"
+      ],
+      "brain_evidence": [
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:f8eb3f4b78081a4e99e65b8ff4e7c4ec58c32cf3d1bbab289db6280222c557a0"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:22ad9c4dc2b7e68de03372c4c645df5fe64ae91fe0e196ded78529084c45f9c1"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:734894bbd6fe6d9609f10bbffd5c518f10eb27e9f6524f7abb029bbf78e993c2"
+       },
+       {
+        "prefix": "brain-evidence",
+        "sha256": "sha256:ebed37d143c3522833fff44e1b09e47a4daef7cc2ea08ba596cc60e4bcd1559c"
+       }
+      ],
+      "tool_uses": [
+       {
+        "prefix": "tool-use:channel-drafts",
+        "sha256": "sha256:f004f89fe0bf3c855d450999c18fe39da78f7206554def8c7707047791f5b400"
+       },
+       {
+        "prefix": "tool-use:signal-scan",
+        "sha256": "sha256:29968bf2eb7cc46b30766dcdffa7a50281a6081f90b97c068e0bcb82b529d9d8"
+       }
+      ],
+      "skill_refs": [
+       "skill-ref:sorquith:search",
+       "skill-ref:spilloak:queue"
+      ]
+     },
+     "diagnostics": [
+      "CONTEXT_EVIDENCE_FILTERED",
+      "CONTEXT_LESSON_EXCLUDED"
+     ]
+    },
+    "delta": {
+     "addedLessonFragmentIds": [
+      "lesson:gtm/social-manager/playbook/prefer-attributable-operational-complaints"
+     ],
+     "removedLessonFragmentIds": [],
+     "preservedLessonsContentIdentical": true,
+     "changedAgentFragment": true,
+     "functionFragmentUnchanged": true,
+     "provenanceAdded": [
+      "lesson:gtm/social-manager/playbook/prefer-attributable-operational-complaints"
+     ],
+     "provenanceChanged": [
+      "agent:gtm/social-manager"
+     ],
+     "provenanceRemoved": [],
+     "otherSections": {
+      "plans": true,
+      "guidelines": true,
+      "brain_evidence": true,
+      "tool_uses": true,
+      "skill_refs": true
+     },
+     "otherSectionsIdentical": true,
+     "budgetChangedFields": [
+      "mandatory_bytes",
+      "mandatory_tokens",
+      "optional_bytes",
+      "optional_tokens",
+      "remaining_tokens",
+      "total_bytes",
+      "total_tokens"
+     ],
+     "budgetGrewMonotonically": true,
+     "agentHashFieldsChanged": [
+      "source_content_hash",
+      "fragment_hash",
+      "content_bytes",
+      "content_tokens"
+     ]
+    }
+   },
+   "evidence": {
+    "run": {
+     "id": "wf-a-run-001",
+     "first": "created",
+     "replay": "",
+     "conflictCode": "",
+     "postConflictReplay": ""
+    },
+    "artifact": {
+     "id": "wf-a-artifact-shortlist",
+     "status": "created",
+     "sha256": "1ee4d32299868f5c1e0e47541d9cb75d33173411de2f43028221af91f8c99807",
+     "byte_length": 1382
+    },
+    "feedback": {
+     "id": "wf-a-feedback-001",
+     "status": "created",
+     "signal": "positive"
+    },
+    "decision": {
+     "id": "wf-a-decision-approve",
+     "status": "created"
+    }
+   },
+   "dream": {
+    "readiness_key": "sha256:6e62966b27b37d5e924005ac3378c9c357ec8368f094165b3a6b77a1677addbf",
+    "status_after_record": "due",
+    "snapshot": {
+     "scope_key": "workspace",
+     "policy_version": "roster.dream.default.v1",
+     "policy_fingerprint": "sha256:c86534ae1980fee23030c279bd21b42797ffcf5675a9c918d15963181bd3a524",
+     "watermark_ordinal": 0,
+     "frontier_ordinal": 6,
+     "consumed_completed_runs": 5,
+     "consumed_feedback_records": 1
+    },
+    "create_status": "created",
+    "candidate_id": "sha256:e74db4eb7c25d2c692567218ba7b24af88ae3a991b075cfe5592dcc3ecb126c8",
+    "action": {
+     "target": "dream-candidate:e74d-b4eb-7c25-d2c6-9256-7218-ba7b-24af-88ae-3a99-1b07-5cfe-5592-dcc3-ecb1-26c8-",
+     "effect": "dream-candidate-promote",
+     "scope": "plan:gtm/social-manager#opportunity-discovery",
+     "action_digest": "sha256:a3e1cda0d7ba32ce56e0e40ea9ff970bb02f2a515173f4575c41790eb7bb2931"
+    },
+    "promote_status": "created",
+    "promote_path": "functions/gtm/agents/social-manager/playbook/prefer-attributable-operational-complaints.md",
+    "promote_replay_status": "existing",
+    "final_status": "not_due",
+    "final_watermark": {
+     "state": "advanced",
+     "ordinal": 6,
+     "advanced_at": "TEMPORAL_1"
+    }
+   },
+   "lesson": {
+    "relative_path": "functions/gtm/agents/social-manager/playbook/prefer-attributable-operational-complaints.md",
+    "body_sha256": "4fd5fa36f2fb3a7e9cf9fc5378c6ab99526c29a09ce12410feec98a13664637d",
+    "registered_lessons": [
+     "closure-prior",
+     "competitor-prior",
+     "duplicate-brief",
+     "duplicate-verbose",
+     "general-prior",
+     "nested-prior",
+     "prefer-attributable-operational-complaints",
+     "recap-prior",
+     "sibling-prior"
+    ],
+    "doctor_ok": true,
+    "lesson_drift_ok": true
+   }
+  }
+ }
+}

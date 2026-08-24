@@ -1,0 +1,47 @@
+{
+  "comment": "Synthetic public-conversation corpus for the fictional sorquith:search surface. Identity-free rule: every author value is a DESCRIPTIVE ROLE LABEL, never a personal name, username, or @-handle (see test/fixtures/context-gold/README.md, Invented-name audit). Every canonical_url uses a reserved-TLD .test host built from generic descriptive words; no new invented proper names appear anywhere in this fixture.",
+  "results": [
+    {
+      "canonical_url": "https://practitioner-forum.example.test/threads/nightly-brief-rollbacks",
+      "author": "verified practitioner account (operations lead)",
+      "relevance_reason": "A role-attributed operations lead describes rolling back an assisted editorial pipeline after three unreliable nightly briefs and asks how others verify summaries before send.",
+      "posted_hours_ago": 5,
+      "match_terms": ["unreliable", "editorial", "operations", "practitioner"]
+    },
+    {
+      "canonical_url": "https://newsroom-boards.example.test/posts/edit-queue-drift",
+      "author": "newsroom tooling maintainer (role-attributed)",
+      "relevance_reason": "A tooling maintainer compares assisted editorial queues that silently drop revisions and asks for dependable review conversations.",
+      "posted_hours_ago": 11,
+      "match_terms": ["assisted", "editorial", "unreliable", "conversations"]
+    },
+    {
+      "canonical_url": "https://operations-notes.example.test/entries/assisted-summary-audit",
+      "author": "editorial operations practitioner (unnamed)",
+      "relevance_reason": "A practitioner publishes an audit of assisted summaries with the exact failure counts and invites corrections in public.",
+      "posted_hours_ago": 21,
+      "match_terms": ["editorial", "operations", "practitioner"]
+    },
+    {
+      "canonical_url": "https://industry-digest.example.test/issues/ops-desk-42",
+      "author": "industry newsletter author (unnamed)",
+      "relevance_reason": "A newsletter issue rounds up operations desks describing unreliable automation and links each origin conversation.",
+      "posted_hours_ago": 16,
+      "match_terms": ["unreliable", "operations", "conversations"]
+    },
+    {
+      "canonical_url": "https://practitioner-forum.example.test/threads/archived-briefing",
+      "author": "forum moderator (role-attributed)",
+      "relevance_reason": "An archived briefing thread about unreliable editorial operations, well outside any daily lookback window.",
+      "posted_hours_ago": 72,
+      "match_terms": ["unreliable", "editorial", "operations"]
+    },
+    {
+      "canonical_url": null,
+      "author": "anonymous board poster (no stable identity)",
+      "relevance_reason": "A board post describing unreliable editorial automation with no canonical public URL to attribute.",
+      "posted_hours_ago": 8,
+      "match_terms": ["editorial", "practitioner", "unreliable"]
+    }
+  ]
+}
