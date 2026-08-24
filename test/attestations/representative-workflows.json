@@ -12,7 +12,7 @@
   "KNOWN LIMIT 4 — UNDECLARED COMMANDS ARE FORBIDDEN, NOT JUDGED: every command a host runs must appear in the shim trace. There is no allowance list and no parsing of command text — an earlier design admitted 'read-only' commands by grammar, and that boundary was unsound because the text it judged was a lossy normalization (a second command on a second LINE was flattened into the first and never parsed). A run in which a host issues any command outside the declared set FAILS, including a harmless one; the remedy is to make the fixture ask for what it needs, never to re-admit a permissive rule."
  ],
  "bindings": {
-  "fixture_tree_sha256": "sha256:8ca185941b12ec97223125add7f9a666b8df54bd4edb5ebc986bcd50fa85e97c",
+  "fixture_tree_sha256": "sha256:9f608e89842dbf2f35c8c945808a74839438be18637b44bb9c1c21f8da87e37a",
   "support_closure_sha256": "sha256:cc661d63feb38efb45af065cd034199ecf7a778befe926db23cb57c98d067f70",
   "schema_tree_sha256": "sha256:42b56f5e8e2292e25f7054b7cd4453b9caa0460e2b9b9aca551db02e65b15e1d",
   "roster_binary_sha256": "sha256:cbca656dc15876d636316db84c9124207d1183067ede8d4f2a5545790983d174",

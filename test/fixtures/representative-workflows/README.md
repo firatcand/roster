@@ -310,6 +310,36 @@ names the helper and the action it prepares). Before this the helpers were
 constrained only by the unordered required-command multiset and were then
 filtered OUT of the ordered check.
 
+### Where T14b runs, and where it is skipped
+
+`T14b` proves the socket-form runtime URL — a PostgreSQL connection URL whose
+`host` query parameter names the cluster's socket directory — end to end, by
+building its OWN socket-only PostgreSQL cluster from whatever
+server binaries the machine provides. That cluster runs Brain's migrations, and
+migration `007_search_embeddings.sql` enables the `vector` extension — so the
+test's real precondition is a local PostgreSQL that can run Brain's migrations,
+not merely one that has `initdb`.
+
+| Environment | T14b | Why |
+|---|---|---|
+| Dev machine with pgvector installed alongside PostgreSQL | **runs** | the install provides every extension the migrations enable |
+| Dev machine without pgvector | skipped, with the reason naming the missing extension | its cluster cannot complete migration 007 |
+| GitHub `ubuntu-latest` CI | **skipped** | the runner's HOST PostgreSQL is a stock install with no pgvector; CI's pgvector lives only in the `pgvector/pgvector:pg16` service container, which is a different server that T14b does not use |
+
+What CI therefore does and does not cover: every other DB-backed test in this
+suite runs against the pgvector service container and is fully covered on CI;
+only the socket-form URL claim depends on a locally built cluster, and it is
+proven on any machine that has the capability. The precondition is derived from
+the schema tree (`brainMigrationExtensions()` parses `CREATE EXTENSION` out of
+`data/brain/schema/*.sql`), so a migration that adds an extension is covered
+automatically, and `T14b-pre` pins the whole rule against a synthetic
+installation that deliberately lacks pgvector.
+
+Scoping note: the live attestation driver builds the same kind of cluster and
+has the same requirement, but it is gated behind explicit opt-in environment
+variables on a machine that has the capability, so its gate is left unchanged
+(touching it would move the attestation's bound support closure).
+
 ## Implementation deviations from the approved plan (all disclosed)
 
 (1-13 were disclosed at implementation; 13-16 were added by the round-2

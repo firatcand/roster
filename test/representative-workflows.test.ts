@@ -12,7 +12,7 @@ import {
 } from '../src/lib/brain/dream-contracts.ts';
 import { normalizeDreamCandidate, type DreamCandidateDraft } from '../src/lib/brain/dream-candidate-contracts.ts';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { HAS_DB } from './brain-helpers.ts';
 import { deriveWorkspaceRuntimeRoleName } from '../src/lib/brain/roles.ts';
@@ -980,15 +980,102 @@ test('T16: the dated manifest parses under schema v1 and its markdown derives fr
 // product gap, never an improvised workaround.
 // ---------------------------------------------------------------------------
 
+// The extensions Brain's own migrations enable, read from the schema tree
+// rather than hard-coded — a migration that adds one is covered automatically.
+export function brainMigrationExtensions(): readonly string[] {
+  const schemaDir = join(REPOSITORY_ROOT, 'data', 'brain', 'schema');
+  const names = new Set<string>();
+  for (const file of readdirSync(schemaDir).sort()) {
+    if (!file.endsWith('.sql')) continue;
+    const sql = readFileSync(join(schemaDir, file), 'utf8');
+    for (const match of sql.matchAll(/CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?"?([A-Za-z0-9_]+)"?/giu)) {
+      names.add(match[1]!.toLowerCase());
+    }
+  }
+  return Object.freeze([...names].sort());
+}
+
+// Which of those a candidate PostgreSQL installation CANNOT provide. The check
+// is the same one the server performs: `CREATE EXTENSION x` opens
+// `<sharedir>/extension/x.control`, and reports `extension "x" is not
+// available` when that file is absent.
+export function missingBrainExtensions(binDir: string): readonly string[] {
+  const required = brainMigrationExtensions();
+  const shareDir = spawnSync(join(binDir, 'pg_config'), ['--sharedir'], { encoding: 'utf8' });
+  if ((shareDir.status ?? -1) !== 0 || shareDir.stdout.trim().length === 0) return required;
+  const extensionDir = join(shareDir.stdout.trim(), 'extension');
+  return Object.freeze(required.filter((name) => !existsSync(join(extensionDir, `${name}.control`))));
+}
+
+// T14b's real precondition is NOT "server binaries exist" — it is "a local
+// socket-capable PostgreSQL that can run Brain's migrations". GitHub's
+// ubuntu-latest DOES ship PostgreSQL server binaries, so the old guard passed
+// there, the cluster started, and migration 007's `CREATE EXTENSION vector`
+// then failed against the runner's stock host install — surfacing as an
+// opaque BRAIN_CONNECTION_FAILED/query-failed, because `brain.ts` redacts
+// every server-side error. CI's pgvector lives only in the
+// `pgvector/pgvector:pg16` SERVICE CONTAINER, which this cluster is not.
 const socketBinDir = findPostgresServerBinDir();
+const socketMissingExtensions = socketBinDir === null ? [] : missingBrainExtensions(socketBinDir);
 const socketOptions = {
   skip: !HAS_DB
     ? 'ROSTER_BRAIN_ADMIN_URL not set'
     : socketBinDir === null
       ? 'no local PostgreSQL server binaries (initdb/postgres) — the socket-only cluster cannot start'
-      : false,
+      : socketMissingExtensions.length > 0
+        ? `local PostgreSQL lacks the ${socketMissingExtensions.join(', ')} extension${socketMissingExtensions.length > 1 ? 's' : ''} — the socket-only cluster cannot run Brain migrations`
+        : false,
   timeout: 240_000,
 };
+
+test('T14b-pre: the socket-cluster precondition is Brain-migration capability, not just binaries', () => {
+  // The guard that let CI through checked only "initdb/postgres exist".
+  // ubuntu-latest ships those, so the cluster started and migration 007's
+  // `CREATE EXTENSION vector` failed against the runner's stock host install.
+  // The precondition is now the real capability, and this test pins it.
+  const required = brainMigrationExtensions();
+  assert.equal(required.includes('vector'), true, 'migration 007 enables vector');
+  assert.equal(required.includes('pg_trgm'), true, 'migration 005 enables pg_trgm');
+
+  // A fake installation that provides pg_trgm but NOT vector — exactly the
+  // shape of a stock PostgreSQL without the pgvector package.
+  const fake = mkdtempSync(join(tmpdir(), 'roster-fake-pg-'));
+  try {
+    const shareDir = join(fake, 'share');
+    mkdirSync(join(shareDir, 'extension'), { recursive: true });
+    mkdirSync(join(fake, 'bin'), { recursive: true });
+    for (const name of required.filter((extension) => extension !== 'vector')) {
+      writeFileSync(join(shareDir, 'extension', `${name}.control`), '# fake\n');
+    }
+    const pgConfig = join(fake, 'bin', 'pg_config');
+    writeFileSync(pgConfig, `#!/bin/sh\necho "${shareDir}"\n`);
+    chmodSync(pgConfig, 0o755);
+
+    assert.deepEqual(
+      [...missingBrainExtensions(join(fake, 'bin'))],
+      ['vector'],
+      'an install without pgvector must be reported as missing exactly vector',
+    );
+
+    // And when every control file is present, nothing is missing.
+    writeFileSync(join(shareDir, 'extension', 'vector.control'), '# fake\n');
+    assert.deepEqual([...missingBrainExtensions(join(fake, 'bin'))], []);
+  } finally {
+    rmSync(fake, { recursive: true, force: true });
+  }
+
+  // An installation whose pg_config cannot be run at all is treated as unable
+  // to satisfy any of them, never as "probably fine".
+  assert.deepEqual(
+    [...missingBrainExtensions(join(tmpdir(), 'roster-no-such-pg-bin'))],
+    [...required],
+  );
+
+  // Whatever this machine offers, the skip reason must NAME the capability.
+  if (typeof socketOptions.skip === 'string' && socketOptions.skip.includes('extension')) {
+    assert.match(socketOptions.skip, /cannot run Brain migrations/u);
+  }
+});
 
 test('T14b: the socket-form runtime URL works end-to-end against a socket-only cluster', socketOptions, async () => {
   const cluster = createSocketOnlyCluster();
